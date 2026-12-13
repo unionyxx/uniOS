@@ -208,6 +208,15 @@ void widget_slider_reset(WidgetSlider *slider)
     slider->dragging = false;
 }
 
+// Track geometry must match what the draw path renders so drag mapping lines
+// up with the visible bar (compact bars are thin and span the full width).
+static Rect slider_track_rect(const WidgetSlider *s)
+{
+    if (s->compact)
+        return gui_app_slider_compact_track_rect(s->rect.x, s->rect.y, s->rect.w, s->rect.h);
+    return gui_app_slider_track_rect(s->rect.x, s->rect.y, s->rect.w, s->rect.h);
+}
+
 int widget_slider_event(WidgetSlider *slider, const Event *ev, uint32_t max_value)
 {
     if (!slider || !ev || gui_rect_is_empty(slider->rect))
@@ -221,7 +230,7 @@ int widget_slider_event(WidgetSlider *slider, const Event *ev, uint32_t max_valu
 
     if (slider->dragging) {
         if (ev->type == EVT_MOUSE_MOVE || event_left_down(ev)) {
-            Rect track = gui_app_slider_track_rect(slider->rect.x, slider->rect.y, slider->rect.w, slider->rect.h);
+            Rect track = slider_track_rect(slider);
             uint32_t next = gui_app_slider_value_from_x(ev->mouse.x, &track, max_value);
             if (next == slider->value)
                 return WIDGET_NONE;
@@ -238,7 +247,7 @@ int widget_slider_event(WidgetSlider *slider, const Event *ev, uint32_t max_valu
     int changed = widget_hover_track(&slider->hovered, slider->rect, ev);
     if (event_left_down(ev) && widget_contains(slider->rect, ev->mouse.x, ev->mouse.y)) {
         slider->dragging = true;
-        Rect track = gui_app_slider_track_rect(slider->rect.x, slider->rect.y, slider->rect.w, slider->rect.h);
+        Rect track = slider_track_rect(slider);
         slider->value = gui_app_slider_value_from_x(ev->mouse.x, &track, max_value);
         changed = WIDGET_CHANGED;
     }
@@ -255,6 +264,11 @@ void widget_slider_draw_ex(Surface *s, const WidgetSlider *slider, const char *l
 {
     if (!s || !slider || gui_rect_is_empty(slider->rect))
         return;
+    if (slider->compact) {
+        gui_app_draw_slider_compact(s, slider->rect.x, slider->rect.y, slider->rect.w, slider->rect.h, slider->value,
+                                    max_value, slider->hovered || slider->dragging);
+        return;
+    }
     gui_app_draw_slider(s, slider->rect.x, slider->rect.y, slider->rect.w, slider->rect.h, label, slider->value,
                         max_value, slider->hovered || slider->dragging, value_text);
 }

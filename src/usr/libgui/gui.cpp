@@ -2860,6 +2860,55 @@ void gui_app_draw_slider(Surface *s, int x, int y, int w, int h, const char *lab
     gui_draw_rounded_rect(s, knob_x, knob_y, knob_d, knob_d, knob_d / 2, 0x14000000u);
 }
 
+int gui_app_slider_compact_h(void)
+{
+    return gui_scaled_metric(14);
+}
+
+Rect gui_app_slider_compact_track_rect(int x, int y, int w, int h)
+{
+    const int track_h = gui_scaled_metric(4);
+    int track_y = y + (h - track_h) / 2;
+    if (track_y < y)
+        track_y = y;
+    return gui_rect_make(x, track_y, w > 0 ? w : 0, track_h);
+}
+
+void gui_app_draw_slider_compact(Surface *s, int x, int y, int w, int h, uint32_t value, uint32_t max_value,
+                                 bool hovered)
+{
+    if (!s || w <= 0 || h <= 0)
+        return;
+    if (max_value == 0)
+        max_value = 1;
+    if (value > max_value)
+        value = max_value;
+
+    Rect track = gui_app_slider_compact_track_rect(x, y, w, h);
+    if (track.w <= 0 || track.h <= 0)
+        return;
+    int track_r = track.h / 2;
+    gui_fill_rounded_rect(s, track.x, track.y, track.w, track.h, track_r, gui_inset_wash_color());
+
+    uint64_t fill_w64 = ((uint64_t)value * track.w + max_value / 2u) / max_value;
+    int fill_w = (int)fill_w64;
+    if (fill_w > track.w)
+        fill_w = track.w;
+    if (fill_w > 0)
+        gui_fill_rounded_rect(s, track.x, track.y, fill_w, track.h, track_r, g_gui_style.accent);
+
+    // Small knob that grows slightly on hover/drag for a clear grab target.
+    int knob_d = gui_scaled_metric(hovered ? 14 : 12);
+    int knob_x = track.x + fill_w - knob_d / 2;
+    if (knob_x < track.x)
+        knob_x = track.x;
+    if (knob_x + knob_d > track.x + track.w)
+        knob_x = track.x + track.w - knob_d;
+    int knob_y = track.y + (track.h - knob_d) / 2;
+    gui_fill_rounded_rect(s, knob_x, knob_y + 1, knob_d, knob_d, knob_d / 2, 0x33000000u);
+    gui_fill_rounded_rect(s, knob_x, knob_y, knob_d, knob_d, knob_d / 2, COLOR_WHITE);
+}
+
 void gui_app_draw_segmented_choice(Surface *s, int x, int y, int w, int h, const char *const *labels, int count,
                                    int selected, int hovered_index)
 {

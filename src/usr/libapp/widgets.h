@@ -94,6 +94,7 @@ typedef struct WidgetSlider
     uint32_t value;
     bool hovered;
     bool dragging;
+    bool compact; // label-less thin track (media progress / volume bars)
 } WidgetSlider;
 
 void widget_slider_reset(WidgetSlider *s);

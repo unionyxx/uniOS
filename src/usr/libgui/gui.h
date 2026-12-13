@@ -412,6 +412,14 @@ uint32_t gui_app_slider_value_from_x(int mouse_x, const Rect *track, uint32_t ma
 // lets a caller show e.g. a position instead of a percentage.
 void gui_app_draw_slider(Surface *s, int x, int y, int w, int h, const char *label, uint32_t value, uint32_t max_value,
                          bool hovered, const char *value_text);
+// Compact label-less slider: a thin full-width track with a small knob, for
+// media progress / volume bars. Height is just the knob; pair with
+// gui_app_slider_compact_track_rect for hit-testing and the same
+// gui_app_slider_value_from_x for pointer->value mapping.
+int gui_app_slider_compact_h(void);
+Rect gui_app_slider_compact_track_rect(int x, int y, int w, int h);
+void gui_app_draw_slider_compact(Surface *s, int x, int y, int w, int h, uint32_t value, uint32_t max_value,
+                                 bool hovered);
 void gui_app_draw_segmented_choice(Surface *s, int x, int y, int w, int h, const char *const *labels, int count,
                                    int selected, int hovered_index);
 void gui_app_draw_text_field(Surface *s, int x, int y, int w, int h, const char *value, bool focused, bool hovered);
