@@ -84,3 +84,12 @@ static inline int shell_dock_reserved_h()
     return shell_dock_panel_h(0) + gui_scaled_metric(SHELL_DOCK_SHADOW_MARGIN_Y) + shell_dock_bottom_inset() +
            gui_scaled_metric(12);
 }
+
+// On-screen y of the dock glass panel's top edge. Mirrors the dock window
+// placement (bottom inset) plus the panel's offset inside its canvas. The
+// reserved height adds breathing room above the panel; a maximized window
+// fills down to the panel itself, not that gap.
+static inline int shell_dock_panel_top(int screen_h)
+{
+    return screen_h - shell_dock_window_h() - shell_dock_bottom_inset() + shell_dock_panel_y();
+}

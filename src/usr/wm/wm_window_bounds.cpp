@@ -128,10 +128,16 @@ void set_window_bounds(Window &w, int x, int y, int width, int height)
         width = min_width;
     if (height < min_height)
         height = min_height;
-    int margin = wm_desktop_margin();
+    // Maximized windows fill the work area edge to edge, down to the dock
+    // panel's top; every other state keeps the desktop margin gap and the
+    // reserved breathing room above the dock.
+    bool maximized = w.entry->state == WIN_MAXIMIZED;
+    int margin = maximized ? 0 : wm_desktop_margin();
     int min_y = wm_menubar_h() + margin;
+    int work_bottom =
+        maximized ? shell_dock_panel_top((int)g_screen.height) : (int)g_screen.height - wm_dock_reserved_h();
     int max_width = (int)g_screen.width - margin * 2;
-    int max_height = (int)g_screen.height - wm_dock_reserved_h() - min_y;
+    int max_height = work_bottom - min_y;
     if (max_width < min_width)
         max_width = min_width;
     if (max_height < min_height)
@@ -141,7 +147,7 @@ void set_window_bounds(Window &w, int x, int y, int width, int height)
     if (height > max_height)
         height = max_height;
     int max_x = (int)g_screen.width - width - margin;
-    int max_y = (int)g_screen.height - wm_dock_reserved_h() - height;
+    int max_y = work_bottom - height;
     if (max_x < margin)
         max_x = margin;
     if (max_y < min_y)

@@ -255,11 +255,14 @@ void maximize_window(int index)
     w.active = true;
     // Supersede any resize configure posted for the previous state.
     cancel_window_resize_configure(w);
-    // Fill the work area between the menubar and the dock, keeping the same
-    // desktop-margin gap on all four sides.
-    int margin = wm_desktop_margin();
-    set_window_bounds(w, margin, wm_menubar_h() + margin, (int)g_screen.width - margin * 2,
-                      (int)g_screen.height - wm_dock_reserved_h() - wm_menubar_h() - margin * 2);
+    // Fill the work area between the menubar and the dock edge to edge, down
+    // to the dock panel's top (not the reserved breathing room above it). The
+    // rounded corners, hairline frame and soft shadow are window chrome and
+    // stay; only the desktop margin gap is dropped. set_window_bounds clamps
+    // maximized windows to this same full work area.
+    int top = wm_menubar_h();
+    int bottom = shell_dock_panel_top((int)g_screen.height);
+    set_window_bounds(w, 0, top, (int)g_screen.width, bottom - top);
     close_context_menu();
     invalidate_window_visibility_cache();
     focus_window(index, true);
