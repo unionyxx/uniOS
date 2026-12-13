@@ -409,8 +409,11 @@ void xhci_register_interrupt_callback(uint8_t slot_id, uint8_t ep_num, XhciInter
 bool xhci_submit_interrupt_transfer(uint8_t slot_id, uint8_t ep_num, uint16_t length);
 bool xhci_interrupt_transfer_pending(uint8_t slot_id, uint8_t ep_num);
 
-// Event handling
-void xhci_poll_events();
+// Event handling. from_irq marks the interrupt-handler call: it always
+// acknowledges IMAN/USBSTS (moderation can raise IP after a poll already
+// consumed the events). Thread-context polls skip all MMIO when the event
+// ring is empty.
+void xhci_poll_events(bool from_irq = false);
 bool xhci_wait_for_event(uint32_t timeout_ms);
 
 // Debug

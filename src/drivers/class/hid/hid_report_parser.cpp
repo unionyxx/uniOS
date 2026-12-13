@@ -64,12 +64,21 @@ struct ReportCursor
 
 [[nodiscard]] static uint32_t hid_extract_bits(const uint8_t *data, uint16_t bit_offset, uint8_t bit_size)
 {
+    // Consume the remainder of each byte per iteration (up to 8 bits) instead
+    // of one bit: a boot-protocol report decode drops from ~56 iterations to
+    // ~8 in IRQ context. Only bytes the field actually spans are read.
     uint32_t value = 0;
-    for (uint8_t bit = 0; bit < bit_size; bit++) {
-        const uint16_t absolute_bit = static_cast<uint16_t>(bit_offset + bit);
-        const uint8_t byte = data[absolute_bit / 8];
-        if (byte & (1u << (absolute_bit & 7)))
-            value |= (1u << bit);
+    uint8_t produced = 0;
+    while (produced < bit_size) {
+        const uint16_t absolute_bit = static_cast<uint16_t>(bit_offset + produced);
+        const uint8_t shift = static_cast<uint8_t>(absolute_bit & 7u);
+        const uint8_t avail = static_cast<uint8_t>(8 - shift);
+        uint8_t chunk = static_cast<uint8_t>(bit_size - produced);
+        if (chunk > avail)
+            chunk = avail;
+        const uint32_t part = (static_cast<uint32_t>(data[absolute_bit / 8]) >> shift) & ((1u << chunk) - 1u);
+        value |= part << produced;
+        produced = static_cast<uint8_t>(produced + chunk);
     }
     return value;
 }

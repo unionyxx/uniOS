@@ -223,7 +223,7 @@ static void xhci_irq_handler(uint8_t vector, void *ctx)
     (void)vector;
     (void)ctx;
     if (xhci_is_initialized())
-        xhci_poll_events();
+        xhci_poll_events(true);
 }
 
 bool xhci_init()
@@ -1325,7 +1325,7 @@ bool xhci_interrupt_transfer_pending(uint8_t slot_id, uint8_t ep_num)
     return g_xhci.intr_pending[slot_id][ep_num];
 }
 
-void xhci_poll_events()
+void xhci_poll_events(bool from_irq)
 {
     if (!g_xhci_initialized || !g_xhci.event_ring)
         return;
@@ -1340,10 +1340,30 @@ void xhci_poll_events()
         bool invoke_cb;
         bool recover;
     };
-    PendingAction actions[32];
+    // The drain below handles at most 64 events and each queues at most one
+    // action, so 64 slots can never overflow. A smaller array silently dropped
+    // the excess completions, leaving those interrupt endpoints unarmed.
+    PendingAction actions[64];
     int action_count = 0;
 
     uint64_t sl_flags = spinlock_acquire_irqsave(&g_xhci_lock);
+
+    // Empty-ring fast path for thread-context polls: the next TRB's cycle bit
+    // tells us whether the controller delivered anything new, and with nothing
+    // pending there is nothing to process. Skip the uncached IMAN/USBSTS reads
+    // and ERDP write entirely. usb_poll() runs on every SYS_GET_EVENT and
+    // idle-loop pass, and empty polls are the overwhelming majority. The IRQ
+    // path must NOT skip: interrupt moderation can raise IMAN.IP after a poll
+    // consumed the events, and leaving it unacknowledged keeps the line
+    // asserted (IRQ storm).
+    if (!from_irq) {
+        const Trb *next = &g_xhci.event_ring[g_xhci.event_dequeue];
+        if ((next->control & TRB_CYCLE) != g_xhci.event_cycle) {
+            spinlock_release_irqrestore(&g_xhci_lock, sl_flags);
+            return;
+        }
+    }
+
     auto *ir = reinterpret_cast<volatile XhciInterrupterRegs *>(reinterpret_cast<uintptr_t>(g_xhci.runtime) + 0x20);
     const uint32_t iman = mmio_read32(const_cast<uint32_t *>(&ir->iman));
     // RW1C: Only write back IP to acknowledge, preserve IE

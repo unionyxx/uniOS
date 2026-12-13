@@ -740,8 +740,13 @@ void usb_hid_mouse_get_state(int32_t *x, int32_t *y, bool *left, bool *right, bo
 
 int8_t usb_hid_mouse_get_scroll()
 {
+    // Read-and-clear under the same lock process_mouse_report() accumulates
+    // under; unlocked, a report landing between the read and the clear lost
+    // its wheel delta.
+    uint64_t sl_flags = spinlock_acquire_irqsave(&g_mouse_lock);
     const int8_t delta = mouse_scroll;
     mouse_scroll = 0;
+    spinlock_release_irqrestore(&g_mouse_lock, sl_flags);
     return delta;
 }
 
