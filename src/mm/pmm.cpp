@@ -567,6 +567,65 @@ void pmm_free_frame(void *frame)
     pmm_refcount_dec(frame);
 }
 
+void pmm_free_frames(void *frame, size_t count)
+{
+    if (!frame || count == 0)
+        return;
+    if (count == 1) {
+        pmm_free_frame(frame);
+        return;
+    }
+
+    const uint64_t first = reinterpret_cast<uint64_t>(frame) / k_frame_size;
+    if (first >= g_bitmap_bits) {
+        DEBUG_ERROR("pmm: invalid free of frame 0x%lx (double free or stray ref)", first * k_frame_size);
+        return;
+    }
+    if (count > g_bitmap_bits - first)
+        count = static_cast<size_t>(g_bitmap_bits - first);
+
+    const uint64_t flags = spinlock_acquire_irqsave(&g_pmm_lock);
+
+    // Per-frame refcount semantics, identical to N calls of pmm_refcount_dec:
+    // a frame still referenced by another owner survives the bulk free. The
+    // win is one lock hold and one cursor/free-counter update for the whole
+    // run instead of N irqsave round-trips (kernel stacks, large heap blocks,
+    // DMA buffers).
+    size_t freed = 0;
+    size_t lowest_dma32 = k_not_found;
+    size_t lowest_normal = k_not_found;
+    for (size_t i = 0; i < count; i++) {
+        const size_t idx = static_cast<size_t>(first + i);
+        if (g_pmm_refcounts[idx] == 0) {
+            DEBUG_ERROR("pmm: invalid free of frame 0x%lx (double free or stray ref)", idx * k_frame_size);
+            continue;
+        }
+        if (--g_pmm_refcounts[idx] == 0) {
+            g_pmm_bitmap.set(idx, false);
+            // Frames ascend, so the first freed frame of a zone is its lowest.
+            if (idx < k_dma32_limit_frame) {
+                if (lowest_dma32 == k_not_found)
+                    lowest_dma32 = idx;
+            } else if (lowest_normal == k_not_found) {
+                lowest_normal = idx;
+            }
+            freed++;
+#ifdef DEBUG
+            if (g_pmm_owners)
+                g_pmm_owners[idx] = 0;
+#endif
+        }
+    }
+
+    if (lowest_dma32 != k_not_found && lowest_dma32 < g_dma32_cursor)
+        g_dma32_cursor = lowest_dma32;
+    if (lowest_normal != k_not_found && lowest_normal < g_normal_cursor)
+        g_normal_cursor = lowest_normal;
+    g_free_memory += freed * k_frame_size;
+
+    spinlock_release_irqrestore(&g_pmm_lock, flags);
+}
+
 uint64_t pmm_get_free_memory()
 {
     return g_free_memory;

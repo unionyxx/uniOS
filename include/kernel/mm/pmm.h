@@ -72,6 +72,17 @@ void pmm_init();
 /** @brief Frees a previously allocated physical frame. */
 void pmm_free_frame(void *frame);
 
+/**
+ * @brief Frees a contiguous run of frames under one lock hold.
+ * @param frame Physical address of the first frame (frame-aligned).
+ * @param count Number of frames in the run.
+ * @note Per-frame refcount semantics, identical to @p count calls of
+ *       pmm_free_frame(): frames still referenced by another owner survive.
+ *       Use for runs allocated with pmm_alloc_frames() (kernel stacks, large
+ *       heap blocks, DMA buffers) instead of a per-frame free loop.
+ */
+void pmm_free_frames(void *frame, size_t count);
+
 /** @brief Increments the reference count of a physical frame. */
 void pmm_refcount_inc(const void *frame);
 

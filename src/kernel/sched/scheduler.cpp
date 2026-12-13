@@ -242,8 +242,7 @@ static bool process_reap_classify_locked(Process *target)
 
     const uint64_t stack_base = vmm_map_kernel_stack(proc->stack_phys);
     if (stack_base == 0) {
-        for (size_t i = 0; i < stack_pages; i++)
-            pmm_free_frame(reinterpret_cast<void *>(proc->stack_phys + i * 4096));
+        pmm_free_frames(reinterpret_cast<void *>(proc->stack_phys), stack_pages);
         proc->stack_phys = 0;
         return false;
     }
@@ -262,9 +261,7 @@ static void task_kernel_stack_free(Process *proc)
     if (!proc->stack_phys)
         return;
     vmm_unmap_kernel_stack(reinterpret_cast<uint64_t>(proc->stack_base));
-    const size_t stack_pages = KERNEL_STACK_SIZE / 4096;
-    for (size_t i = 0; i < stack_pages; i++)
-        pmm_free_frame(reinterpret_cast<void *>(proc->stack_phys + i * 4096));
+    pmm_free_frames(reinterpret_cast<void *>(proc->stack_phys), KERNEL_STACK_SIZE / 4096);
 }
 
 // Free a classified-unshared reaped target. Runs with no scheduler lock.

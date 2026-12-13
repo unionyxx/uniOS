@@ -985,9 +985,7 @@ DMAAllocation vmm_alloc_dma_with_flags(size_t pages, uint64_t flags)
         return alloc;
 
     if (pages > UINT64_MAX / 0x1000ULL) {
-        for (size_t frame = 0; frame < pages; frame++) {
-            pmm_free_frame(reinterpret_cast<void *>(reinterpret_cast<uint64_t>(phys_ptr) + frame * 0x1000ULL));
-        }
+        pmm_free_frames(phys_ptr, pages);
         return alloc;
     }
 
@@ -1001,9 +999,7 @@ DMAAllocation vmm_alloc_dma_with_flags(size_t pages, uint64_t flags)
                 vmm_unmap_page_no_flush_in(g_pml4, virt_base + j * 0x1000);
             }
             vmm_invalidate_tlb_range(virt_base, i);
-            for (size_t frame = 0; frame < pages; frame++) {
-                pmm_free_frame(reinterpret_cast<void *>(phys + frame * 0x1000));
-            }
+            pmm_free_frames(reinterpret_cast<void *>(phys), pages);
             dma_free_virt_range(virt_base, size);
             return alloc;
         }
@@ -1073,9 +1069,7 @@ void vmm_free_dma(const DMAAllocation &alloc)
     // pool, or a stale remote TLB entry can keep DMAing/writing into a frame
     // that another subsystem now owns.
     vmm_invalidate_tlb_range(alloc.virt, pages);
-    for (size_t i = 0; i < pages; i++) {
-        pmm_free_frame(reinterpret_cast<void *>(alloc.phys + i * 4096));
-    }
+    pmm_free_frames(reinterpret_cast<void *>(alloc.phys), pages);
     dma_free_virt_range(alloc.virt, alloc.size);
 }
 

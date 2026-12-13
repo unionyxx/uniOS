@@ -417,9 +417,7 @@ void free(void *ptr)
         size_t pages = size / 4096;
         uint64_t phys = vmm_virt_to_phys(reinterpret_cast<uint64_t>(header));
         spinlock_release_irqrestore(&g_heap_lock, flags);
-        for (size_t i = 0; i < pages; i++) {
-            pmm_free_frame(reinterpret_cast<void *>(phys + i * 4096));
-        }
+        pmm_free_frames(reinterpret_cast<void *>(phys), pages);
         return;
     }
 
