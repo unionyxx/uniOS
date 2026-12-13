@@ -487,29 +487,41 @@ void musicplayer_draw(App *app, Surface *canvas)
     }
 
     gui_fill_surface(canvas, g_gui_style.app_bg);
-    int header_h = gui_headerbar_h();
-    int view_w = static_cast<int>(canvas->width);
-    int view_h = static_cast<int>(canvas->height) - header_h;
-    int view_x = 0;
+    const int header_h = gui_headerbar_h();
+    const int view_w = static_cast<int>(canvas->width);
+    const int view_h = static_cast<int>(canvas->height) - header_h;
+    const int pad = gui_space_3();
+    const int content_x = pad;
+    const int content_w = view_w - pad * 2;
+    const int line_h = gui_line_height();
+    const int title_h = gui_font_line_height(gui_font_title());
+    const int control_h = gui_app_control_h();
+    const int bar_h = gui_app_slider_compact_h();
 
     if (!st->path[0]) {
-        int title_h = gui_font_line_height(gui_font_title());
-        int line_h = gui_line_height();
-        int control_h = gui_app_control_h();
-        int rows = title_h + gui_space_1() + line_h * 2 + (st->card_present ? gui_space_2() + control_h : 0);
+        // Compact empty state: art tile + message + demo action, centered.
+        const int art = gui_scaled_metric(48);
+        int rows = art + gui_space_2() + title_h + gui_space_0_5() + line_h;
+        if (st->card_present)
+            rows += gui_space_2() + control_h;
         int y = header_h + (view_h - rows) / 2;
-        if (y < header_h)
-            y = header_h;
+        if (y < header_h + gui_space_1())
+            y = header_h + gui_space_1();
+        int art_x = content_x + (content_w - art) / 2;
+        gui_fill_rounded_rect(canvas, art_x, y, art, art, gui_radius_sm(), g_gui_style.app_surface_alt);
+        int gs = gui_scaled_metric(24);
+        gui_draw_glyph(canvas, art_x + (art - gs) / 2, y + (art - gs) / 2, gs, GUI_GLYPH_MUSIC, g_gui_style.text_muted);
+        y += art + gui_space_2();
         gui_draw_text_centered(canvas, gui_font_title(), y, "No track open", g_gui_style.text);
-        y += title_h + gui_space_1();
+        y += title_h + gui_space_0_5();
         gui_draw_text_centered(canvas, gui_font_default(), y, "Open audio from Files, or play the demo.",
                                g_gui_style.text_muted);
-        y += line_h * 2 + (st->card_present ? gui_space_2() : 0);
+        y += line_h + gui_space_2();
         if (st->card_present) {
             // The demo track is a system asset; playing it must not depend
             // on Files exposing a system path next to the user's Home.
             int demo_w = gui_scaled_metric(120);
-            st->demo.rect = gui_rect_make((view_w - demo_w) / 2, y, demo_w, control_h);
+            st->demo.rect = gui_rect_make(content_x + (content_w - demo_w) / 2, y, demo_w, control_h);
             widget_button_draw(canvas, &st->demo, "Play Demo", true, true);
         }
         return;
@@ -541,45 +553,16 @@ void musicplayer_draw(App *app, Surface *canvas)
     if (snap.info_valid && played_rel > snap.info.data_size)
         played_rel = snap.info.data_size;
 
-    // Column layout, centered in the view area. Sliders use the height the
-    // slider widget is drawn for (label row + track); button-height rects
-    // make the label, percent and knob overlap.
-    int title_h = gui_font_line_height(gui_font_title());
-    int line_h = gui_line_height();
-    int control_h = gui_app_control_h();
-    int control_row = control_h + gui_space_1() * 2;
-    int slider_row = gui_app_slider_h() + gui_space_1() * 2;
-    int gap = gui_space_2();
-    // Fixed centered column; the window min width guarantees it fits, so there
-    // is no narrow fallback layout.
-    int column_w = gui_scaled_metric(380);
-
     // A track is only seekable while its payload fits the slider's uint32;
-    // oversized tracks hide the slider and log once.
+    // oversized tracks hide the bar and log once.
     bool seek_usable = snap.info_valid && snap.info.data_size > 0 && snap.info.data_size <= 0xFFFFFFFFu;
     if (snap.info_valid && snap.info.data_size > 0xFFFFFFFFu && !st->seek_too_large_logged) {
         st->seek_too_large_logged = true;
         LOG_INFO("musicplayer", "seek disabled: track too large");
     }
 
-    int rows = title_h + gui_space_1() + line_h + gap;
-    if (st->card_present)
-        rows += (seek_usable ? slider_row : 0) + control_row + slider_row + line_h;
-    int y = header_h + (view_h - rows) / 2;
-    if (y < header_h)
-        y = header_h;
-
-    const GuiFont *title_font = gui_font_title();
-    int name_w = gui_measure_text(title_font, base_name(st->path));
-    int name_x = (view_w - name_w) / 2;
-    if (name_x < view_x)
-        name_x = view_x;
-    gui_draw_text_clipped(canvas, title_font, name_x, y, view_w, base_name(st->path), g_gui_style.text,
-                          g_gui_style.app_bg);
-    y += title_h + gui_space_1();
-
     // Format line (or the no-card notice: without a card there is no
-    // transport to control, so the layout stops here).
+    // transport to control, so the layout stops after the header).
     char meta_line[64];
     if (!st->card_present) {
         snprintf(meta_line, sizeof(meta_line), "No audio device detected");
@@ -589,46 +572,90 @@ void musicplayer_draw(App *app, Surface *canvas)
     } else {
         meta_line[0] = '\0';
     }
-    if (meta_line[0]) {
-        gui_draw_text_centered(canvas, gui_font_default(), y, meta_line, g_gui_style.text_muted);
+
+    // Compact "now playing" card: art tile + name/meta header, a thin seek bar
+    // flanked by elapsed/total, a centered transport cluster, then a thin
+    // volume bar. The whole block is centered vertically in the view.
+    const int art = gui_scaled_metric(44);
+    int rows = art + gui_space_2();
+    if (st->card_present) {
+        if (seek_usable)
+            rows += bar_h + gui_space_1();
+        rows += control_h + gui_space_1();
+        rows += bar_h + gui_space_1();
+        rows += line_h;
     }
-    y += line_h + gap;
+    int y = header_h + (view_h - rows) / 2;
+    if (y < header_h + gui_space_1())
+        y = header_h + gui_space_1();
+
+    gui_fill_rounded_rect(canvas, content_x, y, art, art, gui_radius_sm(), g_gui_style.app_surface_alt);
+    int gs = gui_scaled_metric(22);
+    gui_draw_glyph(canvas, content_x + (art - gs) / 2, y + (art - gs) / 2, gs, GUI_GLYPH_MUSIC, g_gui_style.text_muted);
+    int text_x = content_x + art + gui_space_2();
+    int text_w = content_w - art - gui_space_2();
+    gui_draw_text_clipped(canvas, gui_font_title(), text_x, y, text_w, base_name(st->path), g_gui_style.text, 0);
+    if (meta_line[0])
+        gui_draw_text_clipped(canvas, gui_font_default(), text_x, y + title_h + gui_space_0_5(), text_w, meta_line,
+                              g_gui_style.text_muted, 0);
+    y += art + gui_space_2();
 
     if (!st->card_present)
         return; // no transport, nothing to control
 
-    // Seek slider with the position as its readout. While dragging, the
+    // Seek: elapsed / total flanking a thin draggable bar. While dragging, the
     // readout follows the dragged position (scrub preview), not the stream.
     if (seek_usable) {
-        st->seek.rect = gui_rect_make(view_x + (view_w - column_w) / 2, y, column_w, gui_app_slider_h());
-        if (!st->seek.dragging)
-            st->seek.value = (uint32_t)played_rel;
-        char cur[16], total[16], time_text[40];
+        char cur[16], total[16];
         uint64_t shown_rel = st->seek.dragging ? st->seek.value : played_rel;
         format_time(cur, sizeof(cur), pcm_seconds(&snap.info, shown_rel));
         format_time(total, sizeof(total), pcm_seconds(&snap.info, snap.info.data_size));
-        snprintf(time_text, sizeof(time_text), "%s / %s", cur, total);
-        widget_slider_draw_ex(canvas, &st->seek, "Seek", (uint32_t)snap.info.data_size, time_text);
-        y += slider_row;
+        int cur_w = gui_measure_text(gui_font_default(), cur);
+        int total_w = gui_measure_text(gui_font_default(), total);
+        int bar_x = content_x + cur_w + gui_space_1();
+        int bar_w = content_w - cur_w - total_w - gui_space_1() * 2;
+        if (bar_w < gui_scaled_metric(40))
+            bar_w = gui_scaled_metric(40);
+        st->seek.rect = gui_rect_make(bar_x, y, bar_w, bar_h);
+        if (!st->seek.dragging)
+            st->seek.value = (uint32_t)played_rel;
+        widget_slider_draw(canvas, &st->seek, nullptr, (uint32_t)snap.info.data_size);
+        int ty = gui_align_text_y(gui_font_default(), y, bar_h);
+        gui_draw_text(canvas, gui_font_default(), content_x, ty, cur, g_gui_style.text_muted, 0);
+        gui_draw_text(canvas, gui_font_default(), content_x + content_w - total_w, ty, total, g_gui_style.text_muted,
+                      0);
+        y += bar_h + gui_space_1();
     }
 
-    // Transport row: Play/Pause + Stop, equal-width so the pair reads as
-    // one control cluster.
-    int play_w = gui_scaled_metric(88);
-    int stop_w = gui_scaled_metric(88);
+    // Transport cluster: Play/Pause (primary) + Stop, centered.
+    int play_w = gui_scaled_metric(96);
+    int stop_w = gui_scaled_metric(72);
     int row_w = play_w + gui_space_1() + stop_w;
-    int row_x = view_x + (view_w - row_w) / 2;
+    int row_x = content_x + (content_w - row_w) / 2;
     st->play.rect = gui_rect_make(row_x, y, play_w, control_h);
     st->stop.rect = gui_rect_make(row_x + play_w + gui_space_1(), y, stop_w, control_h);
     bool active = transport_available(st) && snap.phase != PH_EMPTY;
     widget_button_draw(canvas, &st->play, (snap.phase == PH_PLAYING) ? "Pause" : "Play", true, active);
     widget_button_draw(canvas, &st->stop, "Stop", false, active);
-    y += control_row + gui_space_2();
+    y += control_h + gui_space_1();
 
-    // Volume slider: system registry value, card register writes only.
-    st->volume.rect = gui_rect_make(view_x + (view_w - column_w) / 2, y, column_w, gui_app_slider_h());
-    widget_slider_draw(canvas, &st->volume, "Volume", 100);
-    y += slider_row + gui_space_1();
+    // Volume: speaker glyph + thin bar + percent readout.
+    {
+        char pct[8];
+        snprintf(pct, sizeof(pct), "%u%%", (unsigned)st->volume.value);
+        int pct_w = gui_measure_text(gui_font_default(), pct);
+        int vg = gui_scaled_metric(16);
+        int bar_x = content_x + vg + gui_space_1();
+        int bar_w = content_w - vg - gui_space_1() - pct_w - gui_space_1();
+        if (bar_w < gui_scaled_metric(40))
+            bar_w = gui_scaled_metric(40);
+        st->volume.rect = gui_rect_make(bar_x, y, bar_w, bar_h);
+        widget_slider_draw(canvas, &st->volume, nullptr, 100);
+        int ty = gui_align_text_y(gui_font_default(), y, bar_h);
+        gui_draw_glyph(canvas, content_x, y + (bar_h - vg) / 2, vg, GUI_GLYPH_VOLUME, g_gui_style.text_muted);
+        gui_draw_text(canvas, gui_font_default(), content_x + content_w - pct_w, ty, pct, g_gui_style.text_muted, 0);
+        y += bar_h + gui_space_1();
+    }
 
     // Status line: transport state or the load/stream error.
     char status_line[96];
@@ -841,14 +868,18 @@ extern "C" int main()
     st.volume.value = registry ? registry->volume_level : 100;
     if (st.volume.value > 100)
         st.volume.value = 100;
+    // Media bars are slim label-less tracks, not the tall labeled settings rows.
+    st.seek.compact = true;
+    st.volume.compact = true;
 
     AppConfig config = {};
     config.title = "Music";
-    config.width = gui_scaled_metric(520);
-    config.height = gui_scaled_metric(420);
-    // The min width guarantees the fixed 380px control column fits with margin.
-    config.min_width = gui_scaled_metric(420);
-    config.min_height = gui_scaled_metric(240);
+    config.width = gui_scaled_metric(360);
+    config.height = gui_scaled_metric(240);
+    // The min size guarantees the compact card (header + seek + transport +
+    // volume + status) fits with margin; there is no narrow fallback layout.
+    config.min_width = gui_scaled_metric(300);
+    config.min_height = gui_scaled_metric(210);
     config.flags = WIN_FLAG_RESIZABLE;
     config.idle_ms = 33;
     config.on_draw = musicplayer_draw;
