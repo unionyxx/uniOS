@@ -128,7 +128,8 @@ static const CommandEntry commands[] = {
 
     {"resolve", "resolve <host>", "resolve a DNS name", CMD_ARGS, nullptr, cmd_resolve, nullptr},
     {"ping", "ping <host> [count]", "probe a host with ICMP echo", CMD_ARGS, nullptr, cmd_ping, nullptr},
-    {"fetch", "fetch <url> [outfile|-]", "download a file over HTTP", CMD_ARGS, nullptr, cmd_fetch, nullptr},
+    {"fetch", "fetch [--timeout <ms>] [-o <outfile>|-] <url>", "download a file over HTTP", CMD_ARGS, nullptr,
+     cmd_fetch, nullptr},
     {"ifconfig", "ifconfig", "show network interface status", CMD_NONE, cmd_ifconfig, nullptr, nullptr},
     {"dhcp", "dhcp", "renew the DHCP lease", CMD_NONE, cmd_dhcp_request, nullptr, nullptr},
     {"sound", "sound <file>", "play audio through kernel parser", CMD_ARGS, nullptr, cmd_sound, nullptr},

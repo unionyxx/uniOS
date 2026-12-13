@@ -1547,14 +1547,64 @@ static bool fetch_header_is(const char *line, const char *name)
 
 void cmd_fetch(const char *args)
 {
+    // Stall watchdog: any server that stops sending (without closing) for this
+    // many milliseconds fails the fetch instead of wedging the shell forever.
+    uint64_t fetch_stall_ms = 15000;
     char url[384], outfile[256];
-    const char *p = parse_token(skip_spaces(args), url, sizeof(url));
+    url[0] = '\0';
+    outfile[0] = '\0';
+
+    const char *p = skip_spaces(args);
+    while (p[0] != '\0') {
+        char token[384];
+        const char *next = parse_token(p, token, sizeof(token));
+        if (token[0] == '\0')
+            break;
+        if (strcmp(token, "-o") == 0) {
+            next = parse_token(next, token, sizeof(token));
+            if (token[0] == '\0') {
+                printf("fetch: -o requires an output path\n");
+                set_status(1);
+                return;
+            }
+            strncpy(outfile, token, sizeof(outfile) - 1);
+            outfile[sizeof(outfile) - 1] = '\0';
+        } else if (strcmp(token, "--timeout") == 0) {
+            char value[32];
+            next = parse_token(next, value, sizeof(value));
+            long ms = 0;
+            const char *v = value;
+            while (*v >= '0' && *v <= '9' && ms <= 3600000)
+                ms = ms * 10 + (*v++ - '0');
+            if (value[0] == '\0' || *v != '\0' || ms < 1 || ms > 3600000) {
+                printf("fetch: --timeout must be a value in 1..3600000 ms\n");
+                set_status(1);
+                return;
+            }
+            fetch_stall_ms = (uint64_t)ms;
+        } else if (token[0] == '-' && token[1] != '\0' && strcmp(token, "-") != 0) {
+            printf("fetch: unknown option '%s'\n", token);
+            set_status(1);
+            return;
+        } else if (url[0] == '\0') {
+            strncpy(url, token, sizeof(url) - 1);
+            url[sizeof(url) - 1] = '\0';
+        } else if (outfile[0] == '\0') {
+            // Legacy positional outfile: `fetch <url> [outfile|-]`.
+            strncpy(outfile, token, sizeof(outfile) - 1);
+            outfile[sizeof(outfile) - 1] = '\0';
+        } else {
+            printf("Usage: fetch [--timeout <ms>] [-o <outfile>|-] <url>\n");
+            set_status(1);
+            return;
+        }
+        p = next;
+    }
     if (url[0] == '\0') {
-        printf("Usage: fetch <url> [outfile|-]\n");
+        printf("Usage: fetch [--timeout <ms>] [-o <outfile>|-] <url>\n");
         set_status(1);
         return;
     }
-    parse_token(p, outfile, sizeof(outfile));
 
     const char *u = url;
     if (strncmp(u, "http://", 7) != 0) {
@@ -1642,9 +1692,6 @@ void cmd_fetch(const char *args)
         return;
     }
 
-    // Stall watchdog: any server that stops sending (without closing) for
-    // 15 seconds fails the fetch instead of wedging the shell forever.
-    constexpr uint64_t FETCH_STALL_MS = 15000;
     uint64_t last_progress = get_ticks();
 
     // Phase 1: accumulate the header block until \r\n\r\n. Body bytes that
@@ -1670,7 +1717,7 @@ void cmd_fetch(const char *args)
                 set_status(1);
                 return;
             }
-            if (get_ticks() - last_progress > FETCH_STALL_MS) {
+            if (get_ticks() - last_progress > fetch_stall_ms) {
                 printf("fetch: connection stalled before headers\n");
                 closesocket(sock);
                 set_status(1);
@@ -1836,7 +1883,7 @@ void cmd_fetch(const char *args)
         int st = socket_state(sock);
         if (st == NET_TCP_CLOSED || (st >= NET_TCP_FIN_WAIT_1 && st <= NET_TCP_TIME_WAIT))
             break;
-        if (get_ticks() - last_progress > FETCH_STALL_MS) {
+        if (get_ticks() - last_progress > fetch_stall_ms) {
             printf("fetch: connection stalled (%llu bytes received)\n", (unsigned long long)total);
             stalled = true;
             break;
