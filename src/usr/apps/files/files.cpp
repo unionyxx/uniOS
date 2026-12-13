@@ -1598,9 +1598,9 @@ static void draw_file_icon_cell(Surface *win, AppState *state, const Rect &cell,
 }
 
 // Table-style list row: icon + name (flex), then right-aligned Type (100px) and
-// Size (80px) columns. On narrow rows the meta columns drop out one at a time
-// (size first, then type) so the name never collides with them. Selection and
-// hover are tonal washes, not framed boxes.
+// Size (80px) columns. The window min width keeps both meta columns clear of the
+// name, so they always render. Selection and hover are tonal washes, not framed
+// boxes.
 static void files_draw_table_row(Surface *win, const Rect *r, const FileRow *row, bool selected, bool hovered)
 {
     if (!win || !r || !row || r->w <= 0 || r->h <= 0)
@@ -1617,8 +1617,6 @@ static void files_draw_table_row(Surface *win, const Rect *r, const FileRow *row
     int icon_size = gui_glyph_std_size();
     int icon_x = r->x + pad;
     int name_x = icon_x + icon_size + gui_space_1();
-    // The name keeps at least this much room before a meta column may render.
-    int name_min_end = name_x + gui_scaled_metric(100);
 
     char size_buf[32];
     if (row->is_dir)
@@ -1629,22 +1627,18 @@ static void files_draw_table_row(Surface *win, const Rect *r, const FileRow *row
     int size_col_w = gui_scaled_metric(80);
     int type_col_w = gui_scaled_metric(100);
     int size_x = r->x + r->w - right_pad - size_col_w;
-    bool show_size = size_buf[0] && size_x >= name_min_end;
-    int type_x = show_size ? size_x - gui_space_1() - type_col_w : r->x + r->w - right_pad - type_col_w;
-    bool show_type = type_x >= name_min_end;
+    int type_x = size_x - gui_space_1() - type_col_w;
 
-    if (show_type) {
-        const char *type_label =
-            row->is_dir ? "Directory"
-                        : (name_is_image(row->name) ? "Image" : (name_is_audio(row->name) ? "Audio" : "File"));
-        int type_w = gui_measure_text(gui_font_default(), type_label);
-        int type_align_x = type_x + type_col_w - type_w;
-        if (type_align_x < type_x)
-            type_align_x = type_x;
-        gui_draw_text_clipped(win, gui_font_default(), type_align_x, text_y, type_col_w, type_label, meta_fg, 0);
-    }
+    const char *type_label = row->is_dir
+                                 ? "Directory"
+                                 : (name_is_image(row->name) ? "Image" : (name_is_audio(row->name) ? "Audio" : "File"));
+    int type_w = gui_measure_text(gui_font_default(), type_label);
+    int type_align_x = type_x + type_col_w - type_w;
+    if (type_align_x < type_x)
+        type_align_x = type_x;
+    gui_draw_text_clipped(win, gui_font_default(), type_align_x, text_y, type_col_w, type_label, meta_fg, 0);
 
-    if (show_size) {
+    if (size_buf[0]) {
         int size_w = gui_measure_text(gui_font_default(), size_buf);
         int size_align_x = size_x + size_col_w - size_w;
         if (size_align_x < size_x)
@@ -1659,8 +1653,7 @@ static void files_draw_table_row(Surface *win, const Rect *r, const FileRow *row
     gui_draw_glyph(win, icon_x, r->y + (r->h - icon_size) / 2, icon_size, glyph,
                    selected ? g_gui_style.accent : g_gui_style.text_dim);
 
-    int name_end = show_size ? size_x : (show_type ? type_x : r->x + r->w - right_pad);
-    int name_w = name_end - gui_space_1() - name_x;
+    int name_w = type_x - gui_space_1() - name_x;
     if (name_w < 0)
         name_w = 0;
     gui_draw_text_clipped(win, gui_font_default(), name_x, text_y, name_w, row->name, g_gui_style.text, 0);
@@ -2768,6 +2761,8 @@ extern "C" int main()
     config.title = "Files";
     config.width = gui_scaled_metric(920);
     config.height = gui_scaled_metric(560);
+    // The min width keeps the sidebar plus both list meta columns (Type/Size)
+    // clear of the name, so list rows never need to drop columns.
     config.min_width = gui_scaled_metric(640);
     config.min_height = gui_scaled_metric(420);
     config.flags = WIN_FLAG_RESIZABLE;
