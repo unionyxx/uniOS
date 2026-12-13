@@ -117,6 +117,11 @@ struct Window
 {
     int shm_id;
     uint32_t *buffer;
+    // Exact length of the memfd mapping in `buffer`. Unmapping must use the
+    // length handed to mmap, not a value recomputed from buffer_w/buffer_h:
+    // a remap can change dimensions (and therefore the old/new lengths) before
+    // the old mapping is released.
+    size_t buffer_map_size;
     uint32_t owner_pid;
     int x, y, w, h;
     int target_x, target_y, target_w, target_h;

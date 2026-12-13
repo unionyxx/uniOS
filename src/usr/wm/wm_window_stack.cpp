@@ -347,7 +347,9 @@ void close_window(int index, bool kill_owner)
         bool is_memfd = (doomed.shm_id & 0x40000000) != 0;
         if (is_memfd) {
             int fd = doomed.shm_id & ~0x40000000;
-            size_t size = (size_t)doomed.buffer_w * doomed.buffer_h * 4;
+            size_t size = doomed.buffer_map_size;
+            if (size == 0)
+                size = (size_t)doomed.buffer_w * doomed.buffer_h * 4;
             munmap(doomed.buffer, size);
             close(fd);
         } else {
@@ -472,6 +474,7 @@ bool add_win_internal(int shm_id, int x, int y, int w, int h, const char *title,
     memset(&win, 0, sizeof(win));
     win.shm_id = shm_id;
     win.buffer = reinterpret_cast<uint32_t *>(ptr);
+    win.buffer_map_size = is_memfd ? static_cast<size_t>(req_size) : 0;
     win.owner_pid = entry ? entry->owner_pid : 0;
     win.x = x;
     win.y = y;

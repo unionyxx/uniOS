@@ -248,14 +248,18 @@ void wm_commit_windows(Registry *registry)
                         void *old_buffer = w.buffer;
                         int old_buffer_w = w.buffer_w;
                         int old_buffer_h = w.buffer_h;
+                        size_t old_map_size = w.buffer_map_size;
 
                         w.shm_id = entry_snapshot.shm_id;
                         w.buffer = reinterpret_cast<uint32_t *>(static_cast<uintptr_t>(mapped));
+                        w.buffer_map_size = is_memfd ? static_cast<size_t>(req_size) : 0;
                         if (gui_shm_id_is_valid(old_shm_id) && old_shm_id != entry_snapshot.shm_id) {
                             bool old_is_memfd = (old_shm_id & 0x40000000) != 0;
                             if (old_is_memfd) {
                                 int old_fd = old_shm_id & ~0x40000000;
-                                size_t old_size = (size_t)old_buffer_w * old_buffer_h * 4;
+                                size_t old_size = old_map_size;
+                                if (old_size == 0)
+                                    old_size = (size_t)old_buffer_w * old_buffer_h * 4;
                                 munmap(old_buffer, old_size);
                                 close(old_fd);
                             } else {
@@ -301,10 +305,13 @@ void wm_commit_windows(Registry *registry)
                         }
                         if (mapped_ptr != MAP_FAILED && mapped_ptr != nullptr) {
                             if (w.buffer) {
-                                size_t old_size = (size_t)w.buffer_w * w.buffer_h * 4;
+                                size_t old_size = w.buffer_map_size;
+                                if (old_size == 0)
+                                    old_size = (size_t)w.buffer_w * w.buffer_h * 4;
                                 munmap(w.buffer, old_size);
                             }
                             w.buffer = reinterpret_cast<uint32_t *>(mapped_ptr);
+                            w.buffer_map_size = static_cast<size_t>(req_size);
                             size_change_valid = true;
                         } else {
                             LOG_WARN("wm", "Sanitizer blocked invalid memfd mmap dimension growth.");
