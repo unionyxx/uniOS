@@ -95,10 +95,10 @@ struct PreferencesState
     char wallpaper_path[256];
     char status[128];
     int section;
-    // Client-owned scroll offset for the detail pane. The window stays
-    // viewport-sized; the nav rail and title band are viewport widgets and do
-    // not move when this changes.
-    int scroll_y;
+    // Client-owned scrolling for the detail pane. The window stays viewport-sized;
+    // the nav rail and title band are viewport chrome and do not move. The shared
+    // scroll view owns the offset, wheel/thumb/track input and the scrollbar.
+    WidgetScrollView scroll;
     // Live network snapshot (Network tab, refreshed on section entry).
     NetStatus net;
     bool net_valid;
@@ -847,17 +847,16 @@ static void draw_preferences(App *app, Surface *win)
     int content_w = detail_w - pad * 2;
     int detail_content_h = compute_preferences_content_height(state);
 
-    int content_total = gui_headerbar_h() + pad + detail_content_h + pad;
-    // Client-side scroll: clamp against this frame's content and translate the
-    // body. The nav rail and title band are viewport chrome.
-    int max_scroll = content_total - view_h;
-    if (max_scroll < 0)
-        max_scroll = 0;
-    if (state->scroll_y > max_scroll)
-        state->scroll_y = max_scroll;
-    if (state->scroll_y < 0)
-        state->scroll_y = 0;
-    int scroll_y = state->scroll_y;
+    // Client-side scroll: the shared scroll view clamps the offset against this
+    // frame's content and owns the wheel/thumb/track input plus the scrollbar
+    // overlay. The nav rail and title band are viewport chrome.
+    Rect detail_viewport = gui_rect_make(detail_x, gui_headerbar_h(), detail_w, view_h - gui_headerbar_h());
+    int wheel_step = gui_scaled_metric(48);
+    if (wheel_step < 16)
+        wheel_step = 16;
+    state->scroll.row_h = wheel_step;
+    widget_scroll_view_configure(&state->scroll, detail_viewport, detail_w, pad + detail_content_h + pad);
+    int scroll_y = state->scroll.scroll_y;
 
     memset(st->nav, 0, sizeof(st->nav));
 
@@ -1099,6 +1098,9 @@ static void draw_preferences(App *app, Surface *win)
                               section_titles[state->section], g_gui_style.text, 0);
     }
 
+    // Scrollbar overlay on the detail pane's right edge (only when it overflows).
+    widget_scroll_view_draw(&state->scroll, win);
+
     if (st->help.open) {
         static const char *tips[] = {
             "Pick a section on the left to change its settings",
@@ -1150,7 +1152,7 @@ static void preferences_menu(App *app, uint32_t cmd)
         app_invalidate_all(app);
     } else if (cmd == MENU_CMD_PREFERENCES_ABOUT) {
         st->state.section = PREF_SECTION_ABOUT;
-        st->state.scroll_y = 0;
+        st->state.scroll.scroll_y = 0;
         app_invalidate_all(app);
     }
 }
@@ -1198,6 +1200,7 @@ static void preferences_event(App *app, const Event *ev)
     switch (ev->type) {
         case EVT_UNFOCUS:
         case EVT_MOUSE_LEAVE:
+            widget_scroll_view_event(&state->scroll, ev);
             preferences_clear_hover(st);
             app_invalidate_all(app);
             break;
@@ -1206,18 +1209,9 @@ static void preferences_event(App *app, const Event *ev)
             if (st->help.open)
                 break;
             // Client-owned scrolling: cached widget rects move with the body,
-            // so drop hover until the repaint re-establishes it.
-            int step = gui_scaled_metric(48);
-            if (step < 16)
-                step = 16;
-            int next = state->scroll_y - ev->mouse.scroll_y * step;
-            if (next < 0)
-                next = 0;
-            if (next != state->scroll_y) {
-                state->scroll_y = next;
-                // Body widget rects move with the scroll; the fixed nav rail
-                // keeps its hover because it is not repainted by a body-only
-                // damage.
+            // so drop hover until the repaint re-establishes it. The fixed nav
+            // rail keeps its hover because a body-only damage does not repaint it.
+            if (widget_scroll_view_event(&state->scroll, ev) & WIDGET_CHANGED) {
                 int nav_hover = st->nav_hover;
                 preferences_clear_hover(st);
                 st->nav_hover = nav_hover;
@@ -1253,6 +1247,19 @@ static void preferences_event(App *app, const Event *ev)
                 app_invalidate_all(app);
                 break;
             }
+            // A scrollbar thumb drag is global like a slider drag: it continues
+            // until release regardless of what is under the pointer.
+            if (state->scroll.dragging_v) {
+                if (widget_scroll_view_event(&state->scroll, ev) & WIDGET_CHANGED) {
+                    int nav_hover = st->nav_hover;
+                    preferences_clear_hover(st);
+                    st->nav_hover = nav_hover;
+                    preferences_invalidate_body(app);
+                }
+                break;
+            }
+            if (widget_scroll_view_event(&state->scroll, ev) & WIDGET_CHANGED)
+                preferences_invalidate_body(app);
             int previous_nav = st->nav_hover;
             st->nav_hover = widget_hit_rects(st->nav, PREF_SECTION_COUNT, ev->mouse.x, ev->mouse.y);
             bool changed = st->nav_hover != previous_nav;
@@ -1300,6 +1307,13 @@ static void preferences_event(App *app, const Event *ev)
                 break;
             }
 
+            // Scrollbar thumb grab / track page-jump takes priority over the
+            // content; off the scrollbar the widget reports nothing.
+            if (widget_scroll_view_event(&state->scroll, ev) & WIDGET_CHANGED) {
+                preferences_invalidate_body(app);
+                break;
+            }
+
             // Navigation is always live (its rects are recomputed every frame).
             int nav_index = widget_hit_rects(st->nav, PREF_SECTION_COUNT, ev->mouse.x, ev->mouse.y);
             if (nav_index >= 0 && nav_index != state->section) {
@@ -1312,7 +1326,7 @@ static void preferences_event(App *app, const Event *ev)
                 // must not survive the switch (they would re-light when the
                 // user returns until the next mouse move). A new section also
                 // starts at its top like every tabbed settings UI.
-                state->scroll_y = 0;
+                state->scroll.scroll_y = 0;
                 preferences_clear_hover(st);
                 app_invalidate_all(app);
                 break;
@@ -1454,6 +1468,11 @@ static void preferences_event(App *app, const Event *ev)
         case EVT_MOUSE_UP: {
             if (ev->mouse.button != 1)
                 break;
+            if (state->scroll.dragging_v) {
+                if (widget_scroll_view_event(&state->scroll, ev) & WIDGET_CHANGED)
+                    preferences_invalidate_body(app);
+                break;
+            }
             if (st->volume.dragging) {
                 if (widget_slider_event(&st->volume, ev, 100) & WIDGET_CLICKED)
                     apply_settings(state, registry, "Volume updated", "Volume applied for this session");
