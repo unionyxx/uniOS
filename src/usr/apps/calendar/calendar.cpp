@@ -151,11 +151,6 @@ struct CalendarApp
     bool hover_today;
 };
 
-static bool point_in_rect(const Rect &rect, int x, int y)
-{
-    return rect.w > 0 && rect.h > 0 && x >= rect.x && x < rect.x + rect.w && y >= rect.y && y < rect.y + rect.h;
-}
-
 static void draw_chevron(Surface *win, int cx, int cy, int size, bool left, uint32_t color)
 {
     int half = size / 2;
@@ -367,7 +362,7 @@ static void find_day_at(CalendarRects *rects, int x, int y, int *out_row, int *o
     *out_col = -1;
     for (int row = 0; row < 6; row++) {
         for (int col = 0; col < 7; col++) {
-            if (point_in_rect(rects->day_cells[row][col], x, y)) {
+            if (widget_contains(rects->day_cells[row][col], x, y)) {
                 *out_row = row;
                 *out_col = col;
                 return;
@@ -433,11 +428,11 @@ static void calendar_event(App *app, const Event *ev)
             int row = -1, col = -1;
             find_day_at(rects, ev->mouse.x, ev->mouse.y, &row, &col);
             int new_hover_arrow = 0;
-            if (point_in_rect(rects->prev_btn, ev->mouse.x, ev->mouse.y))
+            if (widget_contains(rects->prev_btn, ev->mouse.x, ev->mouse.y))
                 new_hover_arrow = -1;
-            else if (point_in_rect(rects->next_btn, ev->mouse.x, ev->mouse.y))
+            else if (widget_contains(rects->next_btn, ev->mouse.x, ev->mouse.y))
                 new_hover_arrow = 1;
-            bool new_hover_today = point_in_rect(rects->today_btn, ev->mouse.x, ev->mouse.y);
+            bool new_hover_today = widget_contains(rects->today_btn, ev->mouse.x, ev->mouse.y);
 
             bool changed = row != cal->hover_row || col != cal->hover_col || new_hover_arrow != cal->hover_arrow ||
                            new_hover_today != cal->hover_today;
@@ -458,19 +453,19 @@ static void calendar_event(App *app, const Event *ev)
                     app_invalidate_all(app);
                 break;
             }
-            if (point_in_rect(rects->prev_btn, ev->mouse.x, ev->mouse.y)) {
+            if (widget_contains(rects->prev_btn, ev->mouse.x, ev->mouse.y)) {
                 calendar_prev_month(state);
                 calendar_clear_hover(cal);
                 app_invalidate_all(app);
                 break;
             }
-            if (point_in_rect(rects->next_btn, ev->mouse.x, ev->mouse.y)) {
+            if (widget_contains(rects->next_btn, ev->mouse.x, ev->mouse.y)) {
                 calendar_next_month(state);
                 calendar_clear_hover(cal);
                 app_invalidate_all(app);
                 break;
             }
-            if (point_in_rect(rects->today_btn, ev->mouse.x, ev->mouse.y)) {
+            if (widget_contains(rects->today_btn, ev->mouse.x, ev->mouse.y)) {
                 calendar_goto_today(state);
                 calendar_clear_hover(cal);
                 app_invalidate_all(app);

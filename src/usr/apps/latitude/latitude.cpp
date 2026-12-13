@@ -8,6 +8,7 @@
 #include <unistd.h>
 
 #include "../../libapp/app.h"
+#include "../../libapp/widgets.h"
 #include "../../libc/config_utils.h"
 #include "../../libc/syscall.h"
 #include "../../libc/vec.h"
@@ -229,12 +230,6 @@ static int min_int(int a, int b)
 static int max_int(int a, int b)
 {
     return a > b ? a : b;
-}
-
-static bool point_in_rect(const Rect &rect, int x, int y)
-{
-    return rect.w > 0 && rect.h > 0 && x >= rect.x && y >= rect.y && (int64_t)x < (int64_t)rect.x + rect.w &&
-           (int64_t)y < (int64_t)rect.y + rect.h;
 }
 
 static bool is_space(char c)
@@ -2897,7 +2892,7 @@ static HoverTarget update_hover(AppState *state, LatitudeRects *rects, int x, in
     if (project_count > (int)rects->project_rows.size())
         project_count = (int)rects->project_rows.size();
     for (int i = 0; i < project_count; i++) {
-        if (!gui_rect_is_empty(rects->project_rows[i]) && point_in_rect(rects->project_rows[i], x, y)) {
+        if (!gui_rect_is_empty(rects->project_rows[i]) && widget_contains(rects->project_rows[i], x, y)) {
             state->project_hovered = i;
             return HOVER_PROJECT_ROW;
         }
@@ -2906,22 +2901,22 @@ static HoverTarget update_hover(AppState *state, LatitudeRects *rects, int x, in
     if (outline_count > (int)rects->outline_rows.size())
         outline_count = (int)rects->outline_rows.size();
     for (int i = 0; i < outline_count; i++) {
-        if (!gui_rect_is_empty(rects->outline_rows[i]) && point_in_rect(rects->outline_rows[i], x, y)) {
+        if (!gui_rect_is_empty(rects->outline_rows[i]) && widget_contains(rects->outline_rows[i], x, y)) {
             state->outline_hovered = i;
             return HOVER_OUTLINE_ROW;
         }
     }
-    if (point_in_rect(rects->new_button, x, y))
+    if (widget_contains(rects->new_button, x, y))
         return HOVER_NEW_FILE;
-    if (point_in_rect(rects->save_button, x, y))
+    if (widget_contains(rects->save_button, x, y))
         return HOVER_SAVE;
-    if (point_in_rect(rects->reload_button, x, y))
+    if (widget_contains(rects->reload_button, x, y))
         return HOVER_RELOAD;
-    if (point_in_rect(rects->path_field, x, y))
+    if (widget_contains(rects->path_field, x, y))
         return HOVER_PATH;
-    if (point_in_rect(rects->search_field, x, y))
+    if (widget_contains(rects->search_field, x, y))
         return HOVER_SEARCH;
-    if (point_in_rect(rects->editor_rect, x, y))
+    if (widget_contains(rects->editor_rect, x, y))
         return HOVER_EDITOR;
     return HOVER_NONE;
 }
@@ -2989,7 +2984,7 @@ static void editor_pos_from_point(AppState *state, LatitudeRects *rects, int x, 
 
 static void click_editor(AppState *state, LatitudeRects *rects, int x, int y)
 {
-    if (!state || !rects || !point_in_rect(rects->editor_rect, x, y))
+    if (!state || !rects || !widget_contains(rects->editor_rect, x, y))
         return;
     int line, col;
     editor_pos_from_point(state, rects, x, y, &line, &col);
@@ -3596,7 +3591,7 @@ static void latitude_event(App *app, const Event *ev)
         }
 
         case EVT_MOUSE_SCROLL: {
-            if (point_in_rect(rects->editor_rect, ev->mouse.x, ev->mouse.y)) {
+            if (widget_contains(rects->editor_rect, ev->mouse.x, ev->mouse.y)) {
                 state->first_line += ev->mouse.scroll_y < 0 ? 3 : -3;
                 // Stop at the point where the last line is at the bottom of
                 // the view, not when only one line remains.
@@ -3609,7 +3604,7 @@ static void latitude_event(App *app, const Event *ev)
                 if (state->wrap_enabled)
                     state->first_seg = 0;
                 state->needs_redraw = true;
-            } else if (point_in_rect(rects->sidebar_rect, ev->mouse.x, ev->mouse.y)) {
+            } else if (widget_contains(rects->sidebar_rect, ev->mouse.x, ev->mouse.y)) {
                 int project_area_bottom = latitude_project_area_bottom(state, rects->sidebar_rect);
 
                 if (ev->mouse.y < project_area_bottom) {

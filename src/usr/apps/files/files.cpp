@@ -155,11 +155,6 @@ struct LayoutCache
     Rect view_switch;
 };
 
-static bool rect_contains(Rect r, int x, int y)
-{
-    return x >= r.x && y >= r.y && x < r.x + r.w && y < r.y + r.h;
-}
-
 // Human-readable size for the list-view Size column.
 static void files_format_size(uint64_t bytes, char *out, size_t out_size)
 {
@@ -1225,7 +1220,7 @@ static void draw_volume_home(Surface *win, const GuiAppLayout *layout, AppState 
         if (row_y + gui_app_row_h() <= 0 || row_y >= view_h)
             continue;
         bool hovered = state->have_mouse && state->menu_kind == MENU_NONE &&
-                       rect_contains(cache->row_rects[visible], state->mouse_x, state->mouse_y);
+                       widget_contains(cache->row_rects[visible], state->mouse_x, state->mouse_y);
         gui_app_draw_list_row(win, cache->row_rects[visible].x, cache->row_rects[visible].y,
                               cache->row_rects[visible].w, cache->row_rects[visible].h, GUI_GLYPH_DRIVE,
                               state->volumes[i].display_name[0] ? state->volumes[i].display_name
@@ -1501,7 +1496,7 @@ static void draw_file_icon_cell(Surface *win, AppState *state, const Rect &cell,
     const FileRow &row = state->rows[index];
     bool selected = index == state->selected_row;
     bool hovered = state->have_mouse && state->menu_kind == MENU_NONE && state->dialog_mode == DIALOG_NONE &&
-                   rect_contains(cell, state->mouse_x, state->mouse_y);
+                   widget_contains(cell, state->mouse_x, state->mouse_y);
 
     int icon_size = files_icon_size();
     int icon_x = cell.x + (cell.w - icon_size) / 2;
@@ -1756,7 +1751,7 @@ static void draw_files(App *app, Surface *win, AppState *state, LayoutCache *cac
             }
             cache->row_rects[i] = gui_rect_make(main_x + gui_space_1(), row_y, main_w - gui_space_2(), gui_app_row_h());
             bool hovered = state->have_mouse && state->menu_kind == MENU_NONE && state->dialog_mode == DIALOG_NONE &&
-                           rect_contains(cache->row_rects[i], state->mouse_x, state->mouse_y);
+                           widget_contains(cache->row_rects[i], state->mouse_x, state->mouse_y);
             files_draw_table_row(win, &cache->row_rects[i], &state->rows[i], i == state->selected_row, hovered);
         }
     }
@@ -1787,7 +1782,7 @@ static void draw_files(App *app, Surface *win, AppState *state, LayoutCache *cac
                 bool active = !state->volume_home && strcmp(state->current_path, k_places[i].path) == 0;
                 bool hovered = state->have_mouse && state->menu_kind == MENU_NONE &&
                                state->dialog_mode == DIALOG_NONE &&
-                               rect_contains(cache->place_rects[i], state->mouse_x, state->mouse_y);
+                               widget_contains(cache->place_rects[i], state->mouse_x, state->mouse_y);
                 gui_app_draw_nav_item(win, cache->place_rects[i].x, cache->place_rects[i].y, cache->place_rects[i].w,
                                       cache->place_rects[i].h, k_place_glyphs[i], k_places[i].label, active, hovered);
                 sy += files_nav_pitch();
@@ -1809,7 +1804,7 @@ static void draw_files(App *app, Surface *win, AppState *state, LayoutCache *cac
             cache->volume_rects[visible] = gui_rect_make(item_x, sy, item_w, gui_app_nav_h());
             bool active = !state->volume_home && strcmp(state->current_path, state->volumes[i].mount_path) == 0;
             bool hovered = state->have_mouse && state->menu_kind == MENU_NONE && state->dialog_mode == DIALOG_NONE &&
-                           rect_contains(cache->volume_rects[visible], state->mouse_x, state->mouse_y);
+                           widget_contains(cache->volume_rects[visible], state->mouse_x, state->mouse_y);
             gui_app_draw_nav_item(win, cache->volume_rects[visible].x, cache->volume_rects[visible].y,
                                   cache->volume_rects[visible].w, cache->volume_rects[visible].h, GUI_GLYPH_DRIVE,
                                   state->volumes[i].display_name[0] ? state->volumes[i].display_name
@@ -1859,7 +1854,7 @@ static void draw_files(App *app, Surface *win, AppState *state, LayoutCache *cac
         const char *view_labels[2] = {"List", "Icons"};
         int switch_hover = -1;
         if (state->have_mouse && state->menu_kind == MENU_NONE && state->dialog_mode == DIALOG_NONE &&
-            rect_contains(cache->view_switch, state->mouse_x, state->mouse_y)) {
+            widget_contains(cache->view_switch, state->mouse_x, state->mouse_y)) {
             int seg_w = cache->view_switch.w / 2;
             switch_hover = (state->mouse_x - cache->view_switch.x) >= seg_w ? 1 : 0;
         }
@@ -2381,25 +2376,25 @@ static int files_hover_region(const AppState *state, const LayoutCache *cache)
 {
     if (!state->have_mouse)
         return -1;
-    if (!gui_rect_is_empty(cache->view_switch) && rect_contains(cache->view_switch, state->mouse_x, state->mouse_y))
+    if (!gui_rect_is_empty(cache->view_switch) && widget_contains(cache->view_switch, state->mouse_x, state->mouse_y))
         return 0x40000 + (state->mouse_x >= cache->view_switch.x + cache->view_switch.w / 2 ? 1 : 0);
     for (int i = 0; i < MAX_PLACES; i++) {
         if (gui_rect_is_empty(cache->place_rects[i]))
             continue;
-        if (rect_contains(cache->place_rects[i], state->mouse_x, state->mouse_y))
+        if (widget_contains(cache->place_rects[i], state->mouse_x, state->mouse_y))
             return 0x10000 + i;
     }
     for (int i = 0; i < MAX_VOLUMES; i++) {
         if (gui_rect_is_empty(cache->volume_rects[i]))
             continue;
-        if (rect_contains(cache->volume_rects[i], state->mouse_x, state->mouse_y))
+        if (widget_contains(cache->volume_rects[i], state->mouse_x, state->mouse_y))
             return 0x20000 + i;
     }
     int rows = (int)cache->row_rects.size();
     if (rows > 0x10000)
         rows = 0x10000;
     for (int i = 0; i < rows; i++) {
-        if (rect_contains(cache->row_rects[i], state->mouse_x, state->mouse_y))
+        if (widget_contains(cache->row_rects[i], state->mouse_x, state->mouse_y))
             return i;
     }
     return 0x30000;
@@ -2520,7 +2515,7 @@ static void files_event(App *app, const Event *ev)
 
                 // Header view switcher (List | Icons).
                 if (!gui_rect_is_empty(cache->view_switch) &&
-                    rect_contains(cache->view_switch, ev->mouse.x, ev->mouse.y)) {
+                    widget_contains(cache->view_switch, ev->mouse.x, ev->mouse.y)) {
                     bool want_icons = ev->mouse.x >= cache->view_switch.x + cache->view_switch.w / 2;
                     if (want_icons != state->icon_view) {
                         state->icon_view = want_icons;
@@ -2534,7 +2529,7 @@ static void files_event(App *app, const Event *ev)
                 for (int i = 0; i < MAX_PLACES; i++) {
                     if (gui_rect_is_empty(cache->place_rects[i]))
                         continue;
-                    if (rect_contains(cache->place_rects[i], ev->mouse.x, ev->mouse.y)) {
+                    if (widget_contains(cache->place_rects[i], ev->mouse.x, ev->mouse.y)) {
                         activate_place(state, i);
                         handled_left_click = true;
                         break;
@@ -2545,7 +2540,7 @@ static void files_event(App *app, const Event *ev)
 
                 int sidebar_volume_count = visible_volume_count(state);
                 for (int i = 0; i < sidebar_volume_count; i++) {
-                    if (rect_contains(cache->volume_rects[i], ev->mouse.x, ev->mouse.y)) {
+                    if (widget_contains(cache->volume_rects[i], ev->mouse.x, ev->mouse.y)) {
                         int volume_index = visible_volume_index_at(state, i);
                         if (volume_index >= 0)
                             enter_volume(state, volume_index);
@@ -2563,7 +2558,7 @@ static void files_event(App *app, const Event *ev)
                 if (row_count > (int)cache->row_rects.size())
                     row_count = (int)cache->row_rects.size();
                 for (int i = 0; i < row_count; i++) {
-                    if (!rect_contains(cache->row_rects[i], ev->mouse.x, ev->mouse.y))
+                    if (!widget_contains(cache->row_rects[i], ev->mouse.x, ev->mouse.y))
                         continue;
                     uint64_t now = get_ticks();
                     bool double_click = (state->last_click_row == i) && (now - state->last_click_ticks < 400);
@@ -2594,7 +2589,7 @@ static void files_event(App *app, const Event *ev)
                 int sidebar_volume_count = visible_volume_count(state);
                 bool opened = false;
                 for (int i = 0; i < sidebar_volume_count && !opened; i++) {
-                    if (!rect_contains(cache->volume_rects[i], ev->mouse.x, ev->mouse.y))
+                    if (!widget_contains(cache->volume_rects[i], ev->mouse.x, ev->mouse.y))
                         continue;
                     int volume_index = visible_volume_index_at(state, i);
                     open_menu(state, MENU_VOLUME, -1, volume_index, ev->mouse.x, ev->mouse.y, (int)win->width, view_y,
@@ -2607,7 +2602,7 @@ static void files_event(App *app, const Event *ev)
                     if (hit_count > (int)cache->row_rects.size())
                         hit_count = (int)cache->row_rects.size();
                     for (int i = 0; i < hit_count && !opened; i++) {
-                        if (!rect_contains(cache->row_rects[i], ev->mouse.x, ev->mouse.y))
+                        if (!widget_contains(cache->row_rects[i], ev->mouse.x, ev->mouse.y))
                             continue;
                         state->selected_row = i;
                         open_menu(state, MENU_ENTRY, i, -1, ev->mouse.x, ev->mouse.y, (int)win->width, view_y, view_h);
@@ -2618,7 +2613,7 @@ static void files_event(App *app, const Event *ev)
                     if (hit_count > (int)cache->row_rects.size())
                         hit_count = (int)cache->row_rects.size();
                     for (int i = 0; i < hit_count && !opened; i++) {
-                        if (!rect_contains(cache->row_rects[i], ev->mouse.x, ev->mouse.y))
+                        if (!widget_contains(cache->row_rects[i], ev->mouse.x, ev->mouse.y))
                             continue;
                         int volume_index = visible_volume_index_at(state, i);
                         open_menu(state, MENU_VOLUME, -1, volume_index, ev->mouse.x, ev->mouse.y, (int)win->width,
