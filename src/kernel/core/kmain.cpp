@@ -715,18 +715,15 @@ extern "C" [[gnu::target("no-sse")]] void _start(BootInfo *boot_info)
 #endif
 
 #ifdef DEBUG
-    // IRQ-leak probe for the idle loop: which polled stage returns with
+    // IRQ-leak attribution for the idle loop: which polled stage returns with
     // interrupts disabled. 1=input, 2=net, 3=sound, 4=yield. Printed once per
-    // stage when the idle loop catches IF=0 right after it, then re-enabled
-    // so the boot keeps going and the leak stays visible in the log.
+    // stage so a leak stays visible in the log (and fails smoke). The actual
+    // recovery is unconditional below and runs in every build.
     static uint32_t g_dbg_leak_reported = 0;
     auto dbg_poll_check = [](uint32_t stage) {
-        if (!interrupts_enabled()) {
-            if ((g_dbg_leak_reported & (1u << stage)) == 0) {
-                g_dbg_leak_reported |= 1u << stage;
-                DEBUG_WARN("idle: interrupts disabled by poll stage %u (leak)", stage);
-            }
-            asm volatile("sti" ::: "memory");
+        if (!interrupts_enabled() && (g_dbg_leak_reported & (1u << stage)) == 0) {
+            g_dbg_leak_reported |= 1u << stage;
+            DEBUG_WARN("idle: interrupts disabled by poll stage %u (leak)", stage);
         }
     };
 #define DBG_POLL(stage, call)                                                                                          \
@@ -756,6 +753,13 @@ extern "C" [[gnu::target("no-sse")]] void _start(BootInfo *boot_info)
         DBG_POLL(3, sound_poll());
 
         DBG_POLL(4, scheduler_yield());
+        // hlt with IF=0 halts this core forever: the timer IRQ never fires, so
+        // ticks, sleep deadlines and the whole desktop freeze until an external
+        // wake. A polled stage that leaks a disabled-IRQ state must be recovered
+        // in EVERY build; leaving this to debug let release wedge while debug
+        // appeared fine.
+        if (!interrupts_enabled())
+            asm volatile("sti" ::: "memory");
         asm volatile("hlt");
     }
 }
