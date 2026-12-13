@@ -136,7 +136,6 @@ struct PreferencesApp
     WidgetSlider pointer_speed;
     WidgetSlider key_repeat;
     WidgetToggle device_toggles[INPUT_MAX_DEVICES];
-    Rect device_row_rects[INPUT_MAX_DEVICES];
     WidgetHelp help;
 };
 
@@ -1044,14 +1043,15 @@ static void draw_preferences(App *app, Surface *win)
             PrefGroup g;
             pref_group_begin(win, &g, content_x, y, content_w, heights, state->device_count);
             for (int i = 0; i < state->device_count; i++) {
-                st->device_row_rects[i] = pref_group_next(&g, tall);
+                // Bind the row rect to the toggle: draw and hit-testing both
+                // bail on an empty rect, so the widget needs its rect set.
+                st->device_toggles[i].rect = pref_group_next(&g, tall);
                 char detail[48];
                 if (state->devices[i].vendor_id != 0 || state->devices[i].product_id != 0)
                     snprintf(detail, sizeof(detail), "%04X:%04X", state->devices[i].vendor_id,
                              state->devices[i].product_id);
                 else
                     safe_copy_text(detail, sizeof(detail), "Built-in");
-                Rect row = st->device_row_rects[i];
                 widget_toggle_draw(win, &st->device_toggles[i], state->devices[i].name, detail,
                                    state->devices[i].enabled);
             }
