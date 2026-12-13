@@ -3037,9 +3037,10 @@ extern "C" uint64_t syscall_handler(uint64_t syscall_num, uint64_t arg1, uint64_
                 return static_cast<uint64_t>(-1);
             }
             event_enqueue(target->event_queue, ev);
-            scheduler_wake_all_locked(&target->event_wait_queue);
+            const int woken = scheduler_wake_all_locked(&target->event_wait_queue);
             scheduler_big_unlock_irqrestore(sched_flags);
-            scheduler_notify_idle_cpus();
+            if (woken > 0)
+                scheduler_notify_idle_cpus();
             return 0;
         }
         case SYS_GUI_REGISTER_WM: {

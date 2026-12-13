@@ -191,8 +191,7 @@ void ps2_keyboard_handler()
 
     // Alt+Space for Index trigger
     if (alt_held && c == ' ') {
-        push_char(29); // Use GS (Group Separator) as Index trigger
-        scheduler_notify_input_waiters();
+        push_char(29); // Use GS (Group Separator) as Index trigger; push_char notifies
         return;
     }
 
@@ -224,8 +223,9 @@ void ps2_keyboard_handler()
     }
 
     if (c != 0) {
+        // push_char already notifies input waiters on a successful enqueue;
+        // a second notify here doubled the sched-lock + IPI work per keystroke.
         push_char(c);
-        scheduler_notify_input_waiters();
     }
 }
 

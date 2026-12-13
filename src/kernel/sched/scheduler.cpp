@@ -917,8 +917,13 @@ void wait_queue_push(WaitQueue *q, Process *p)
     }
 }
 
-void wait_queue_wake_all(WaitQueue *q)
+// Returns the number of waiters actually transitioned to Ready. Callers use
+// it to decide whether a RESCHED IPI is worth sending: no wake means no newly
+// runnable work, so idle cores have nothing to pull and busy cores should not
+// be interrupted.
+int wait_queue_wake_all(WaitQueue *q)
 {
+    int woken = 0;
     Process *p = q->head;
     while (p) {
         Process *next = p->queue_next;
@@ -928,10 +933,12 @@ void wait_queue_wake_all(WaitQueue *q)
             p->state = ProcessState_Ready;
             interactive_boost_if_needed(p);
             ready_queue_push(p);
+            woken++;
         }
         p = next;
     }
     q->head = q->tail = nullptr;
+    return woken;
 }
 
 static void scheduler_wake_process_locked(Process *p)
@@ -1271,26 +1278,29 @@ void scheduler_wake_all(WaitQueue *q)
 {
     const uint64_t flags = interrupts_save_disable();
     spinlock_acquire(&g_sched_lock);
-    wait_queue_wake_all(q);
+    int woken = wait_queue_wake_all(q);
     if (q != &g_epoll_wait_queue) {
-        wait_queue_wake_all(&g_epoll_wait_queue);
+        woken += wait_queue_wake_all(&g_epoll_wait_queue);
     }
     spinlock_release(&g_sched_lock);
     interrupts_restore(flags);
-    scheduler_notify_idle_cpus();
+    if (woken > 0)
+        scheduler_notify_idle_cpus();
 }
 
 // Same as scheduler_wake_all() but for callers that already hold the big
 // lock (find-and-act sequences). Does not notify idle CPUs; the caller does
-// that after releasing the lock.
-void scheduler_wake_all_locked(WaitQueue *q)
+// that after releasing the lock, and only when the returned wake count is
+// non-zero (no wake = no newly runnable work = nothing for idle cores to pull).
+int scheduler_wake_all_locked(WaitQueue *q)
 {
     if (!q)
-        return;
-    wait_queue_wake_all(q);
+        return 0;
+    int woken = wait_queue_wake_all(q);
     if (q != &g_epoll_wait_queue) {
-        wait_queue_wake_all(&g_epoll_wait_queue);
+        woken += wait_queue_wake_all(&g_epoll_wait_queue);
     }
+    return woken;
 }
 
 void scheduler_wake_one(WaitQueue *q)
@@ -2101,13 +2111,15 @@ void scheduler_notify_input_waiters()
     // caller's own event queue is non-empty), so nudge the epoll queue like
     // scheduler_wake_all() does — otherwise an event that arrives via this
     // path never wakes a sleeping epoll waiter.
+    int woken = 0;
     if (g_epoll_wait_queue.head)
-        wait_queue_wake_all(&g_epoll_wait_queue);
+        woken += wait_queue_wake_all(&g_epoll_wait_queue);
 
     Process *p = g_proc_list;
     if (p) {
         do {
-            wait_queue_wake_all(&p->event_wait_queue);
+            if (p->event_wait_queue.head)
+                woken += wait_queue_wake_all(&p->event_wait_queue);
             p = p->next;
         } while (p != g_proc_list);
     }
@@ -2115,8 +2127,15 @@ void scheduler_notify_input_waiters()
     spinlock_release(&g_sched_lock);
     interrupts_restore(flags);
     // Parked idle cores only learn about newly-ready work through the RESCHED
-    // IPI; without it an input event waits up to a full tick for a core.
-    scheduler_notify_idle_cpus();
+    // IPI; without it an input event waits up to a full tick for a core. Send
+    // it only when a waiter actually became runnable: this path runs on EVERY
+    // keystroke and mouse packet, and when the consumer is already running
+    // (the common mouse-move case) the broadcast just interrupts busy cores
+    // and makes every parked core take the big lock to find nothing. A
+    // consumer that is running needs no IPI: it polls its own queue; one
+    // that is parked was woken above and is counted.
+    if (woken > 0)
+        scheduler_notify_idle_cpus();
 }
 
 extern "C" uint64_t g_kernel_scratch_rsp;

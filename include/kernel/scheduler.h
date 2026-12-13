@@ -97,7 +97,9 @@ typedef bool (*scheduler_wait_match_fn)(const struct Process *p, void *ctx);
 int scheduler_wake_waiters_under_leaf(WaitQueue *q, uint32_t count, scheduler_wait_match_fn match = nullptr,
                                       void *ctx = nullptr);
 void scheduler_wake_all(WaitQueue *q);
-void scheduler_wake_all_locked(WaitQueue *q);
+// Returns the number of waiters made runnable, so the caller can skip the
+// RESCHED IPI when nothing was woken (no newly ready work to pull).
+int scheduler_wake_all_locked(WaitQueue *q);
 void scheduler_wake_one(WaitQueue *q);
 
 struct SyscallFrame;

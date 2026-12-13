@@ -77,6 +77,54 @@ KTEST(sched_event_post_sequence_under_big_lock_does_not_deadlock)
 
 namespace {
 
+WaitQueue g_wake_count_queue = {nullptr, nullptr};
+volatile int g_wake_count_worker_done = 0;
+
+static void wake_count_worker()
+{
+    scheduler_wait(&g_wake_count_queue, nullptr);
+    __sync_fetch_and_add(&g_wake_count_worker_done, 1);
+}
+
+} // namespace
+
+// The RESCHED IPI gate in the input/wake paths relies on the wake count:
+// N when N parked waiters became runnable, 0 when nobody was parked (the
+// skip case). Drive both through a real parked task.
+KTEST(sched_wake_all_locked_reports_wake_count)
+{
+    g_wake_count_worker_done = 0;
+    Process *worker = scheduler_create_task(wake_count_worker, "wake_cnt");
+    KTEST_EXPECT(worker != nullptr);
+
+    const uint64_t park_deadline = timer_get_ticks() + 5000; // generous under TCG
+    while (worker->state != ProcessState_Waiting && timer_get_ticks() < park_deadline)
+        scheduler_yield();
+    KTEST_EXPECT(worker->state == ProcessState_Waiting);
+
+    const uint64_t flags = scheduler_big_lock_irqsave();
+    const int woken = scheduler_wake_all_locked(&g_wake_count_queue);
+    scheduler_big_unlock_irqrestore(flags);
+    KTEST_EXPECT_EQ(woken, 1);
+
+    // Nobody parked now: a second wake must report 0 so callers skip the IPI.
+    const uint64_t flags2 = scheduler_big_lock_irqsave();
+    const int woken2 = scheduler_wake_all_locked(&g_wake_count_queue);
+    scheduler_big_unlock_irqrestore(flags2);
+    KTEST_EXPECT_EQ(woken2, 0);
+
+    const uint64_t wait_until = timer_get_ticks() + 5000;
+    while (__atomic_load_n(&g_wake_count_worker_done, __ATOMIC_ACQUIRE) == 0 && timer_get_ticks() < wait_until)
+        scheduler_yield();
+    KTEST_EXPECT_EQ(g_wake_count_worker_done, 1);
+
+    // Settle: reap the worker zombie before the next ktest.
+    scheduler_sleep(100);
+    scheduler_yield();
+}
+
+namespace {
+
 // Timed-wait registry ktests drive the real registration/park/walker path
 // through real kernel tasks: each worker registers a deadline on itself,
 // parks on a test wait queue, and reports whether the deadline walker

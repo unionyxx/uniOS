@@ -1,5 +1,6 @@
 #include <drivers/class/hid/input.h>
 #include <kernel/event.h>
+#include <kernel/scheduler.h>
 
 EventQueue g_event_queue;
 static volatile uint64_t s_gui_wm_pid = 0;
@@ -42,7 +43,6 @@ void event_push(EventQueue &q, const Event &e)
     if (!event_enqueue(q, e))
         return;
 
-    extern void scheduler_notify_input_waiters();
     scheduler_notify_input_waiters();
 }
 
@@ -124,8 +124,21 @@ void pump_events()
 {
     input_poll();
 
-    uint64_t wm_pid = s_gui_wm_pid;
-    Process *wm = wm_pid ? process_find_by_pid(wm_pid) : nullptr;
+    const uint64_t wm_pid = s_gui_wm_pid;
+    const uint64_t focus_pid = s_gui_focus_pid;
+
+    // One big-lock hold for both lookups: pump_events runs on every
+    // SYS_GET_EVENT, and two separate process_find_by_pid() calls doubled
+    // the lock acquisitions and process-list walks per poll.
+    Process *wm = nullptr;
+    bool focus_alive = false;
+    const uint64_t flags = scheduler_big_lock_irqsave();
+    if (wm_pid)
+        wm = process_find_by_pid_locked(wm_pid);
+    if (focus_pid)
+        focus_alive = process_find_by_pid_locked(focus_pid) != nullptr;
+    scheduler_big_unlock_irqrestore(flags);
+
     if (!wm) {
         if (wm_pid != 0) {
             s_gui_wm_pid = 0;
@@ -136,46 +149,52 @@ void pump_events()
         return;
     }
 
-    uint64_t focus_pid = s_gui_focus_pid;
-    Process *key_target = focus_pid ? process_find_by_pid(focus_pid) : nullptr;
-    if (!key_target) {
-        if (focus_pid != 0) {
-            s_gui_focus_pid = 0;
-        }
-        key_target = wm;
+    // A focus pid whose process died loses focus; keyboard events keep
+    // flowing to the WM either way.
+    if (!focus_alive && focus_pid != 0) {
+        s_gui_focus_pid = 0;
     }
 
     InputMouseState ms;
     input_mouse_get_state(&ms);
 
+    // Enqueue the whole batch, then notify once. event_push() per event ran
+    // the full scheduler walk + RESCHED IPI for every char of a keystroke
+    // burst and every mouse edge; one notify after the batch wakes the same
+    // waiters a single time.
+    bool pushed = false;
+
     if (ms.x != s_last_mx || ms.y != s_last_my) {
-        event_push(wm->event_queue, {EVT_MOUSE_MOVE, {.mouse = {ms.x, ms.y, 0, 0, 0, 0}}});
+        pushed |= event_enqueue(wm->event_queue, {EVT_MOUSE_MOVE, {.mouse = {ms.x, ms.y, 0, 0, 0, 0}}});
         s_last_mx = ms.x;
         s_last_my = ms.y;
     }
 
     // LMB
     if (ms.left && !s_prev_left) {
-        event_push(wm->event_queue, {EVT_MOUSE_DOWN, {.mouse = {ms.x, ms.y, 1, 0, 0, 0}}});
+        pushed |= event_enqueue(wm->event_queue, {EVT_MOUSE_DOWN, {.mouse = {ms.x, ms.y, 1, 0, 0, 0}}});
     } else if (!ms.left && s_prev_left) {
-        event_push(wm->event_queue, {EVT_MOUSE_UP, {.mouse = {ms.x, ms.y, 1, 0, 0, 0}}});
+        pushed |= event_enqueue(wm->event_queue, {EVT_MOUSE_UP, {.mouse = {ms.x, ms.y, 1, 0, 0, 0}}});
     }
 
     // RMB
     if (ms.right && !s_prev_right) {
-        event_push(wm->event_queue, {EVT_MOUSE_DOWN, {.mouse = {ms.x, ms.y, 2, 0, 0, 0}}});
+        pushed |= event_enqueue(wm->event_queue, {EVT_MOUSE_DOWN, {.mouse = {ms.x, ms.y, 2, 0, 0, 0}}});
     } else if (!ms.right && s_prev_right) {
-        event_push(wm->event_queue, {EVT_MOUSE_UP, {.mouse = {ms.x, ms.y, 2, 0, 0, 0}}});
+        pushed |= event_enqueue(wm->event_queue, {EVT_MOUSE_UP, {.mouse = {ms.x, ms.y, 2, 0, 0, 0}}});
     }
 
     if (ms.scroll_delta != 0) {
-        event_push(wm->event_queue, {EVT_MOUSE_SCROLL, {.mouse = {ms.x, ms.y, 0, 0, ms.scroll_delta, 0}}});
+        pushed |= event_enqueue(wm->event_queue, {EVT_MOUSE_SCROLL, {.mouse = {ms.x, ms.y, 0, 0, ms.scroll_delta, 0}}});
     }
 
     while (input_keyboard_has_char()) {
-        event_push(wm->event_queue, {EVT_KEY_DOWN, {.key = {input_keyboard_get_char(), 0}}});
+        pushed |= event_enqueue(wm->event_queue, {EVT_KEY_DOWN, {.key = {input_keyboard_get_char(), 0}}});
     }
 
     s_prev_left = ms.left;
     s_prev_right = ms.right;
+
+    if (pushed)
+        scheduler_notify_input_waiters();
 }
