@@ -126,15 +126,19 @@ struct AppState
     GuiMenuItem popup_items[10];
     MenuCommand popup_commands[10];
     int popup_count;
-    bool needs_redraw;
+    // Runtime handle so state code can signal damage directly (app_invalidate)
+    // instead of keeping a private redraw flag. Set once the app is created.
+    App *app;
     // Pointer/hover tracking, in window (viewport) coordinates.
     int mouse_x;
     int mouse_y;
     bool have_mouse;
-    // Client-owned scroll offset for the file body. The window and backing stay
+    // Client-owned scrolling for the file body. The window and backing stay
     // viewport-sized; scrolling translates the body inside the client instead
     // of asking the compositor to scroll the whole backing under the chrome.
-    int scroll_y;
+    // The shared scroll view owns the offset, wheel/thumb/track input and the
+    // scrollbar overlay.
+    WidgetScrollView scroll;
     // Signature of the region under the pointer; moves that keep it unchanged
     // do not repaint (hover washes are position-derived, not stateful).
     int hover_region;
@@ -808,7 +812,7 @@ static void close_menu(AppState *state)
     state->menu_target_row = -1;
     state->menu_target_volume = -1;
     widget_popup_close(&state->popup);
-    state->needs_redraw = true;
+    app_invalidate_all(state->app);
 }
 
 static void refresh_volumes(AppState *state)
@@ -891,7 +895,7 @@ static void load_directory(AppState *state)
     state->rows.clear();
     state->selected_row = -1;
     state->load_failed = false;
-    state->scroll_y = 0;
+    state->scroll.scroll_y = 0;
     clear_thumbs(state);
     app_double_click_reset(&state->click);
     if (state->volume_home || state->current_path[0] == '\0')
@@ -988,7 +992,7 @@ static void activate_place(AppState *state, int place_index)
     app_double_click_reset(&state->click);
     if (state->storage_mode == STORAGE_MODE_OFF) {
         set_status(state, "Storage is off");
-        state->needs_redraw = true;
+        app_invalidate_all(state->app);
         return;
     }
     if (place_index > 0) {
@@ -997,11 +1001,11 @@ static void activate_place(AppState *state, int place_index)
             if (!storage_is_writable(state)) {
                 open_data_home(state);
                 set_status(state, "Folder is unavailable in read-only mode");
-                state->needs_redraw = true;
+                app_invalidate_all(state->app);
                 return;
             }
             if (!ensure_place_directory(state, k_places[place_index].path)) {
-                state->needs_redraw = true;
+                app_invalidate_all(state->app);
                 return;
             }
         }
@@ -1011,7 +1015,7 @@ static void activate_place(AppState *state, int place_index)
     state->volume_home = false;
     state->active_volume = find_data_volume_index(state);
     load_directory(state);
-    state->needs_redraw = true;
+    app_invalidate_all(state->app);
 }
 
 static void select_default_location(AppState *state, bool force_data_home)
@@ -1052,7 +1056,7 @@ static void enter_volume(AppState *state, int index)
     state->current_path[sizeof(state->current_path) - 1] = '\0';
     state->volume_home = false;
     load_directory(state);
-    state->needs_redraw = true;
+    app_invalidate_all(state->app);
 }
 
 static void open_dialog(AppState *state, DialogMode mode, const char *title, const char *prefill)
@@ -1062,14 +1066,14 @@ static void open_dialog(AppState *state, DialogMode mode, const char *title, con
     state->dialog_title[sizeof(state->dialog_title) - 1] = '\0';
     bool is_help = mode == DIALOG_HELP;
     widget_dialog_open(&state->dialog, !is_help, !is_help, prefill);
-    state->needs_redraw = true;
+    app_invalidate_all(state->app);
 }
 
 static void close_dialog(AppState *state)
 {
     state->dialog_mode = DIALOG_NONE;
     widget_dialog_close(&state->dialog);
-    state->needs_redraw = true;
+    app_invalidate_all(state->app);
 }
 
 static bool confirm_dialog(AppState *state)
@@ -1674,19 +1678,24 @@ static void draw_files(App *app, Surface *win, AppState *state, LayoutCache *cac
     // The sticky toolbar IS the unified headerbar band over the content column.
     int toolbar_h = gui_headerbar_h();
 
-    int body_content_h = compute_files_content_height(state, main_w);
-    int content_total = toolbar_h + body_content_h + gui_space_1();
-    // Client-side scroll: clamp against this frame's content, then translate
-    // the body. The sidebar and toolbar are drawn afterwards at fixed viewport
+    // Client-side scroll: the shared scroll view clamps the offset against this
+    // frame's content and owns the wheel/thumb/track input plus the scrollbar
+    // overlay. The sidebar and toolbar are drawn afterwards at fixed viewport
     // coordinates, so they stay solid while the content moves underneath.
-    int max_scroll = content_total - view_h;
-    if (max_scroll < 0)
-        max_scroll = 0;
-    if (state->scroll_y > max_scroll)
-        state->scroll_y = max_scroll;
-    if (state->scroll_y < 0)
-        state->scroll_y = 0;
-    int scroll_y = state->scroll_y;
+    Rect body_viewport = gui_rect_make(main_x, toolbar_h, main_w, view_h - toolbar_h);
+    int wheel_step = gui_scaled_metric(48);
+    if (wheel_step < 16)
+        wheel_step = 16;
+    state->scroll.row_h = wheel_step;
+    int body_content_h = compute_files_content_height(state, main_w);
+    widget_scroll_view_configure(&state->scroll, body_viewport, main_w, body_content_h + gui_space_1());
+    // Keep the rows clear of the scrollbar overlay when the body overflows.
+    int sb_reserve = widget_scroll_view_max_y(&state->scroll) > 0 ? gui_scrollbar_w() : 0;
+    int content_w = main_w - sb_reserve;
+    if (sb_reserve > 0)
+        body_content_h = compute_files_content_height(state, content_w);
+    widget_scroll_view_configure(&state->scroll, body_viewport, content_w, body_content_h + gui_space_1());
+    int scroll_y = state->scroll.scroll_y;
 
     // 1. Sidebar surface: full visible height, flush left, split from the
     // content column by a single hairline divider.
@@ -1699,20 +1708,21 @@ static void draw_files(App *app, Surface *win, AppState *state, LayoutCache *cac
     int list_y = toolbar_h + gui_space_0_5() - scroll_y;
     if (state->volume_home) {
         GuiAppLayout home_layout = layout;
-        home_layout.body_rect = gui_rect_make(main_x + gui_space_1(), list_y, main_w - gui_space_2(), body_content_h);
+        home_layout.body_rect =
+            gui_rect_make(main_x + gui_space_1(), list_y, content_w - gui_space_2(), body_content_h);
         draw_volume_home(win, &home_layout, state, cache, view_h);
     } else if (state->load_failed) {
-        gui_app_draw_list_row(win, main_x + gui_space_1(), list_y, main_w - gui_space_2(), gui_app_nav_h(),
+        gui_app_draw_list_row(win, main_x + gui_space_1(), list_y, content_w - gui_space_2(), gui_app_nav_h(),
                               GUI_GLYPH_WARNING, "Unable to open directory", state->current_path, false, false, true);
     } else if (state->icon_view) {
         int cell_w = files_icon_cell_w();
         int cell_h = files_icon_cell_h();
         int grid_gap = files_icon_grid_gap();
-        int cols = files_icon_grid_cols(main_w);
+        int cols = files_icon_grid_cols(content_w);
         // Center the grid block inside the content column so the margins on
         // both sides are even instead of crowding the left edge.
         int grid_total_w = cols * cell_w + (cols - 1) * grid_gap;
-        int grid_x = main_x + (main_w - grid_total_w) / 2;
+        int grid_x = main_x + (content_w - grid_total_w) / 2;
         if (grid_x < main_x + gui_scaled_metric(16))
             grid_x = main_x + gui_scaled_metric(16);
         int icon_count = row_count_of(state);
@@ -1740,7 +1750,8 @@ static void draw_files(App *app, Surface *win, AppState *state, LayoutCache *cac
                 cache->row_rects[i] = {};
                 continue;
             }
-            cache->row_rects[i] = gui_rect_make(main_x + gui_space_1(), row_y, main_w - gui_space_2(), gui_app_nav_h());
+            cache->row_rects[i] =
+                gui_rect_make(main_x + gui_space_1(), row_y, content_w - gui_space_2(), gui_app_nav_h());
             bool hovered = state->have_mouse && state->menu_kind == MENU_NONE && state->dialog_mode == DIALOG_NONE &&
                            widget_contains(cache->row_rects[i], state->mouse_x, state->mouse_y);
             files_draw_table_row(win, &cache->row_rects[i], &state->rows[i], i == state->selected_row, hovered);
@@ -1751,10 +1762,13 @@ static void draw_files(App *app, Surface *win, AppState *state, LayoutCache *cac
     // instead of blank space (failure/off states render elsewhere).
     if (row_count_of(state) == 0 && !state->volume_home && !state->load_failed &&
         state->storage_mode != STORAGE_MODE_OFF && state->current_path[0]) {
-        Rect empty_rect = gui_rect_make(main_x + gui_space_1(), list_y, main_w - gui_space_2(), gui_app_nav_h());
+        Rect empty_rect = gui_rect_make(main_x + gui_space_1(), list_y, content_w - gui_space_2(), gui_app_nav_h());
         gui_app_draw_list_row(win, empty_rect.x, empty_rect.y, empty_rect.w, empty_rect.h, GUI_GLYPH_FOLDER,
                               "Folder is empty", "No items in this location", false, false, true);
     }
+
+    // Scrollbar overlay on the body's right edge (only when the body overflows).
+    widget_scroll_view_draw(&state->scroll, win);
 
     // 3. Sticky sidebar content (the surface itself is already painted).
     if (state->show_sidebar) {
@@ -1887,7 +1901,7 @@ static void navigate_up(AppState *state)
         state->rows.clear();
         state->selected_row = -1;
         state->load_failed = false;
-        state->needs_redraw = true;
+        app_invalidate_all(state->app);
         return;
     }
     char parent[512];
@@ -1900,7 +1914,7 @@ static void navigate_up(AppState *state)
         state->current_path[sizeof(state->current_path) - 1] = '\0';
         load_directory(state);
     }
-    state->needs_redraw = true;
+    app_invalidate_all(state->app);
 }
 
 static void open_in_image_viewer(AppState *state, const FileRow *row)
@@ -1963,13 +1977,13 @@ static void activate_row(AppState *state, int index)
             open_in_image_viewer(state, &state->rows[index]);
         else if (name_is_audio(state->rows[index].name))
             open_in_music_player(state, &state->rows[index]);
-        state->needs_redraw = true;
+        app_invalidate_all(state->app);
         return;
     }
     strncpy(state->current_path, state->rows[index].path, sizeof(state->current_path) - 1);
     state->current_path[sizeof(state->current_path) - 1] = '\0';
     load_directory(state);
-    state->needs_redraw = true;
+    app_invalidate_all(state->app);
 }
 
 // Rebuild the popup's item list in place; the widget keeps pointing at it.
@@ -2003,7 +2017,7 @@ static void open_menu(AppState *state, MenuKind kind, int target_row, int target
     // (not the full content height), so the menu never opens below the fold.
     widget_popup_open(&state->popup, state->popup_items, count, mouse_x, mouse_y, canvas_w, view_y, view_h,
                       gui_scaled_metric(170));
-    state->needs_redraw = true;
+    app_invalidate_all(state->app);
 }
 
 static void execute_menu_command(AppState *state, MenuCommand command)
@@ -2025,7 +2039,7 @@ static void execute_menu_command(AppState *state, MenuCommand command)
         select_default_location(state, false);
         if (!state->volume_home)
             load_directory(state);
-        state->needs_redraw = true;
+        app_invalidate_all(state->app);
         return;
     }
 
@@ -2056,7 +2070,7 @@ static void execute_menu_command(AppState *state, MenuCommand command)
         } else {
             set_status(state, err[0] ? err : "Delete failed");
         }
-        state->needs_redraw = true;
+        app_invalidate_all(state->app);
         return;
     }
 
@@ -2264,13 +2278,13 @@ static void files_handle_menu_command(AppState *state, uint32_t cmd)
     if (cmd == FILES_MENU_TOGGLE_SIDEBAR) {
         state->show_sidebar = !state->show_sidebar;
         app_setting_save_int("files_sidebar", state->show_sidebar ? 1 : 0);
-        state->needs_redraw = true;
+        app_invalidate_all(state->app);
         return;
     }
     if (cmd == FILES_MENU_TOGGLE_VIEW) {
         state->icon_view = !state->icon_view;
         app_setting_save_int("files_view_mode", state->icon_view ? 1 : 0);
-        state->needs_redraw = true;
+        app_invalidate_all(state->app);
         return;
     }
     if (cmd == FILES_MENU_UP) {
@@ -2306,7 +2320,6 @@ static void files_draw(App *app, Surface *canvas)
 {
     FilesApp *st = (FilesApp *)app_user(app);
     draw_files(app, canvas, &st->state, &st->cache);
-    st->state.needs_redraw = false;
 }
 
 static void files_menus(App *app)
@@ -2320,8 +2333,8 @@ static void files_menu(App *app, uint32_t cmd)
     FilesApp *st = (FilesApp *)app_user(app);
     files_handle_menu_command(&st->state, cmd);
     // Menubar commands mutate state (dialogs, delete, refresh, clipboard,
-    // status) outside the mouse paths that set the flag themselves.
-    st->state.needs_redraw = true;
+    // status) outside the mouse paths that invalidate themselves.
+    app_invalidate_all(app);
 }
 
 static void files_idle(App *app)
@@ -2335,16 +2348,13 @@ static void files_idle(App *app)
     if (current_storage_mode != state->storage_mode) {
         refresh_volumes(state);
         select_default_location(state, false);
-        state->needs_redraw = true;
+        app_invalidate_all(state->app);
     }
 
     // The menubar model tracks selection, view toggles and mounted volumes;
     // keep it fresh while this window owns the focus.
     if (app_focused(app) && registry && registry->focused_owner_pid == (uint32_t)syscall1(SYS_GETPID, 0))
         files_publish_menus(state);
-
-    if (state->needs_redraw)
-        app_request_draw(app);
 }
 
 static void files_dialog_event(FilesApp *st, const Event *ev)
@@ -2357,7 +2367,7 @@ static void files_dialog_event(FilesApp *st, const Event *ev)
     else if (action == WIDGET_DIALOG_CANCEL || action == WIDGET_DIALOG_DISMISS)
         close_dialog(state);
     if (rc)
-        state->needs_redraw = true;
+        app_invalidate_all(state->app);
 }
 
 // Signature of the interactive region under the pointer. All hover washes in
@@ -2417,33 +2427,27 @@ static void files_event(App *app, const Event *ev)
         case EVT_UNFOCUS:
             if (state->menu_kind != MENU_NONE)
                 close_menu(state);
+            widget_scroll_view_event(&state->scroll, ev);
             state->have_mouse = false;
             state->hover_region = -1;
-            state->needs_redraw = true;
+            app_invalidate_all(state->app);
             break;
 
         case EVT_MOUSE_LEAVE:
+            widget_scroll_view_event(&state->scroll, ev);
             state->have_mouse = false;
             state->hover_region = -1;
-            state->needs_redraw = true;
+            app_invalidate_all(state->app);
             break;
 
         case EVT_MOUSE_SCROLL: {
             // Menus and dialogs own the wheel while they are open.
             if (state->dialog_mode != DIALOG_NONE || state->menu_kind != MENU_NONE)
                 break;
-            // Client-owned scrolling: move the body by one wheel notch and
-            // repaint the viewport. The sidebar and toolbar are viewport
-            // widgets and never move, so they stay solid under the pointer.
-            int step = gui_scaled_metric(48);
-            if (step < 16)
-                step = 16;
-            int next = state->scroll_y - ev->mouse.scroll_y * step;
-            if (next < 0)
-                next = 0;
-            if (next != state->scroll_y) {
-                state->scroll_y = next;
-                state->needs_redraw = true;
+            // Client-owned scrolling: the shared scroll view moves the body and
+            // we repaint only the viewport. The sidebar and toolbar are viewport
+            // chrome and never move, so they stay solid under the pointer.
+            if (widget_scroll_view_event(&state->scroll, ev) & WIDGET_CHANGED) {
                 files_invalidate_body(app, state);
             }
             break;
@@ -2455,8 +2459,12 @@ static void files_event(App *app, const Event *ev)
             state->have_mouse = true;
             if (state->menu_kind != MENU_NONE) {
                 if (widget_popup_event(&state->popup, ev) == WIDGET_POPUP_HOVERED)
-                    state->needs_redraw = true;
+                    app_invalidate_all(state->app);
                 break;
+            }
+            // Scrollbar thumb drag / hover.
+            if (widget_scroll_view_event(&state->scroll, ev) & WIDGET_CHANGED) {
+                files_invalidate_body(app, state);
             }
             // Repaint only when the hovered region actually changed: the
             // hover washes are position-derived, so moves within one region
@@ -2464,7 +2472,7 @@ static void files_event(App *app, const Event *ev)
             int region = files_hover_region(state, cache);
             if (region != state->hover_region) {
                 state->hover_region = region;
-                state->needs_redraw = true;
+                app_invalidate_all(state->app);
             }
             break;
         }
@@ -2472,6 +2480,9 @@ static void files_event(App *app, const Event *ev)
         case EVT_MOUSE_UP: {
             if (ev->mouse.button != 1)
                 break;
+            if (widget_scroll_view_event(&state->scroll, ev) & WIDGET_CHANGED) {
+                files_invalidate_body(app, state);
+            }
             if (state->dialog_mode != DIALOG_NONE) {
                 files_dialog_event(st, ev);
                 break;
@@ -2504,6 +2515,13 @@ static void files_event(App *app, const Event *ev)
                     break;
                 }
 
+                // Scrollbar thumb grab / track page-jump takes priority over
+                // content clicks; off the scrollbar the widget reports nothing.
+                if (widget_scroll_view_event(&state->scroll, ev) & WIDGET_CHANGED) {
+                    files_invalidate_body(app, state);
+                    break;
+                }
+
                 // Header view switcher (List | Icons).
                 if (!gui_rect_is_empty(cache->view_switch) &&
                     widget_contains(cache->view_switch, ev->mouse.x, ev->mouse.y)) {
@@ -2511,7 +2529,7 @@ static void files_event(App *app, const Event *ev)
                     if (want_icons != state->icon_view) {
                         state->icon_view = want_icons;
                         app_setting_save_int("files_view_mode", state->icon_view ? 1 : 0);
-                        state->needs_redraw = true;
+                        app_invalidate_all(state->app);
                     }
                     break;
                 }
@@ -2555,14 +2573,14 @@ static void files_event(App *app, const Event *ev)
                     bool double_click = app_double_click(&state->click, i, now, 400);
                     if (state->volume_home) {
                         state->selected_volume_row = i;
-                        state->needs_redraw = true;
+                        app_invalidate_all(state->app);
                         if (double_click)
                             activate_row(state, i);
                     } else {
                         state->selected_row = i;
                         if (double_click)
                             activate_row(state, i);
-                        state->needs_redraw = true;
+                        app_invalidate_all(state->app);
                     }
                     break;
                 }
@@ -2614,7 +2632,7 @@ static void files_event(App *app, const Event *ev)
                 if (!opened)
                     open_menu(state, MENU_BACKGROUND, -1, -1, ev->mouse.x, ev->mouse.y, (int)win->width, view_y,
                               view_h);
-                state->needs_redraw = true;
+                app_invalidate_all(state->app);
             }
             break;
         }
@@ -2634,7 +2652,7 @@ static void files_event(App *app, const Event *ev)
                         handled = false;
                 }
                 if (handled) {
-                    state->needs_redraw = true;
+                    app_invalidate_all(state->app);
                     break;
                 }
             }
@@ -2658,12 +2676,12 @@ static void files_event(App *app, const Event *ev)
                 if (key == 0x80) { // Up
                     if (row_count > 0) {
                         *selection = (*selection <= 0) ? row_count - 1 : *selection - 1;
-                        state->needs_redraw = true;
+                        app_invalidate_all(state->app);
                     }
                 } else if (key == 0x81) { // Down
                     if (row_count > 0) {
                         *selection = (*selection >= row_count - 1) ? 0 : *selection + 1;
-                        state->needs_redraw = true;
+                        app_invalidate_all(state->app);
                     }
                 } else if (key == 0x82) { // Left = navigate up
                     navigate_up(state);
@@ -2695,7 +2713,7 @@ extern "C" int main()
     state->menu_target_row = -1;
     state->menu_target_volume = -1;
     state->volume_home = true;
-    state->needs_redraw = true;
+    app_invalidate_all(state->app);
     state->storage_mode = STORAGE_MODE_READ_ONLY;
     state->mouse_x = -1;
     state->mouse_y = -1;
@@ -2727,6 +2745,7 @@ extern "C" int main()
     App *app = app_create(&config, &st);
     if (!app)
         return 1;
+    state->app = app;
 
     app_invalidate_all(app);
     while (app_pump(app)) {
