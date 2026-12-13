@@ -8,6 +8,10 @@
 #include "../libc/unistd.h"
 
 #define APP_DIRTY_MAX 32
+// Above this many disjoint damage rects, publish their bounding box as one
+// rect: the compositor damage queue is shallow (8 slots) and each rect costs a
+// recomposite plus a backdrop re-blur, so a few big rects beat many small ones.
+#define APP_DAMAGE_PUBLISH_MAX 4
 #define APP_DEFAULT_IDLE_MS 16
 
 struct App
@@ -95,6 +99,12 @@ static void app_copy_rect_to_window(App *app, int x, int y, int w, int h)
         return;
     uint32_t ws = win->pitch / 4;
     uint32_t cs = cv->pitch / 4;
+    // A full-width copy with no row padding is one contiguous block (the canvas
+    // and window pitches match), so a single memcpy replaces the per-row loop.
+    if (x == 0 && (uint32_t)w == cv->width && ws == cs && ws == cv->width) {
+        memcpy(&win->buffer[(size_t)y * ws], &cv->buffer[(size_t)y * cs], (size_t)w * h * sizeof(uint32_t));
+        return;
+    }
     for (int row = 0; row < h; row++)
         memcpy(&win->buffer[(size_t)(y + row) * ws + x], &cv->buffer[(size_t)(y + row) * cs + x],
                (size_t)w * sizeof(uint32_t));
@@ -202,12 +212,31 @@ void app_invalidate_all(App *app)
         app->dirty_full = true;
 }
 
+// True when the rects overlap or share an edge (touching rects merge cleanly).
+static bool app_rects_touch(Rect a, Rect b)
+{
+    return a.x <= b.x + b.w && b.x <= a.x + a.w && a.y <= b.y + b.h && b.y <= a.y + a.h;
+}
+
 static void app_mark_dirty_rect(App *app, Rect rect)
 {
     if (rect.w <= 0 || rect.h <= 0)
         return;
     if (app->dirty_full)
         return;
+    // Fold the new rect into any rect it touches; the union may then touch
+    // further rects, so rescan after each absorption. Overlapping damage would
+    // otherwise copy and recomposite the same pixels twice, and every published
+    // rect consumes a slot in the compositor's shallow (8-entry) damage queue.
+    for (int i = 0; i < app->dirty_count;) {
+        if (app_rects_touch(app->dirty_rects[i], rect)) {
+            rect = gui_rect_union(app->dirty_rects[i], rect);
+            app->dirty_rects[i] = app->dirty_rects[--app->dirty_count];
+            i = 0;
+        } else {
+            i++;
+        }
+    }
     if (app->dirty_count >= APP_DIRTY_MAX) {
         app->dirty_full = true;
         app->dirty_count = 0;
@@ -253,8 +282,10 @@ static void app_publish(App *app)
     bool full = app->dirty_full;
     int rect_count = app->dirty_count;
     Rect rects[APP_DIRTY_MAX];
-    for (int i = 0; i < rect_count; i++)
-        rects[i] = app->dirty_rects[i];
+    if (!full) {
+        for (int i = 0; i < rect_count; i++)
+            rects[i] = app->dirty_rects[i];
+    }
     app->dirty_full = false;
     app->dirty_count = 0;
 
@@ -277,6 +308,15 @@ static void app_publish(App *app)
         gui_blit_to_screen_rect(&app->window, 0, 0, (int)app->canvas.width, (int)app->canvas.height);
         log_first_frame();
         return;
+    }
+    // Many disjoint rects survived merging: collapse to their bounding box so
+    // the damage queue and the per-rect recomposite cost stay bounded.
+    if (rect_count > APP_DAMAGE_PUBLISH_MAX) {
+        Rect box = rects[0];
+        for (int i = 1; i < rect_count; i++)
+            box = gui_rect_union(box, rects[i]);
+        rects[0] = box;
+        rect_count = 1;
     }
     for (int i = 0; i < rect_count; i++) {
         Rect r = rects[i];
