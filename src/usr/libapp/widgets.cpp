@@ -33,6 +33,76 @@ static bool event_clears_hover(const Event *ev)
     return ev->type == EVT_UNFOCUS || ev->type == EVT_MOUSE_LEAVE;
 }
 
+// --- Region list / grid --------------------------------------------------------
+
+void widget_regions_reset(WidgetRegions *r)
+{
+    if (!r)
+        return;
+    r->hovered = -1;
+    r->pressed = -1;
+}
+
+int widget_regions_event(WidgetRegions *r, const Rect *rects, int count, const Event *ev, int *out_index)
+{
+    if (out_index)
+        *out_index = -1;
+    if (!r || !ev)
+        return WIDGET_NONE;
+
+    if (event_clears_hover(ev)) {
+        int changed = (r->hovered >= 0 || r->pressed >= 0) ? WIDGET_CHANGED : WIDGET_NONE;
+        r->hovered = -1;
+        r->pressed = -1;
+        return changed;
+    }
+
+    if (ev->type == EVT_MOUSE_MOVE) {
+        int index = widget_hit_rects(rects, count, ev->mouse.x, ev->mouse.y);
+        int changed = WIDGET_NONE;
+        if (index != r->hovered) {
+            r->hovered = index;
+            changed = WIDGET_CHANGED;
+        }
+        // Moving off a held region cancels the press visually (release-to-apply).
+        if (!r->fire_on_down && r->pressed >= 0 && index != r->pressed) {
+            r->pressed = -1;
+            changed = WIDGET_CHANGED;
+        }
+        return changed;
+    }
+
+    if (event_left_down(ev)) {
+        int index = widget_hit_rects(rects, count, ev->mouse.x, ev->mouse.y);
+        if (index < 0)
+            return WIDGET_NONE;
+        r->hovered = index;
+        if (r->fire_on_down) {
+            if (out_index)
+                *out_index = index;
+            return WIDGET_CHANGED | WIDGET_CLICKED;
+        }
+        r->pressed = index;
+        return WIDGET_CHANGED;
+    }
+
+    if (event_left_up(ev) && !r->fire_on_down) {
+        int pressed = r->pressed;
+        r->pressed = -1;
+        if (pressed < 0)
+            return WIDGET_NONE;
+        int index = widget_hit_rects(rects, count, ev->mouse.x, ev->mouse.y);
+        if (index == pressed) {
+            if (out_index)
+                *out_index = pressed;
+            return WIDGET_CHANGED | WIDGET_CLICKED;
+        }
+        return WIDGET_CHANGED;
+    }
+
+    return WIDGET_NONE;
+}
+
 // --- Button -----------------------------------------------------------------
 
 void widget_button_reset(WidgetButton *b)

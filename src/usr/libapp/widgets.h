@@ -32,6 +32,26 @@ bool widget_contains(Rect rect, int x, int y);
 // First rect containing the point, or -1.
 int widget_hit_rects(const Rect *rects, int count, int x, int y);
 
+// --- Region list / grid --------------------------------------------------------
+// Hover + click routing over an array of hit rects (list rows, grid cells, icon
+// tiles). The app owns the rects (they follow layout/scroll each frame) and the
+// drawing; the widget owns the interaction state so a list never re-implements
+// a hover state machine. Feed events with the current frame's rects; draw each
+// item with `i == regions.hovered`. WIDGET_CHANGED means the hover/press visuals
+// changed (invalidate the list); WIDGET_CLICKED reports the activated index in
+// *out_index. fire_on_down activates on pointer-down (the usual list behavior);
+// clear it for release-to-apply with drag-away cancel, like WidgetButton.
+
+typedef struct WidgetRegions
+{
+    int hovered; // -1 when none
+    int pressed; // -1 when none (release-to-apply only)
+    bool fire_on_down;
+} WidgetRegions;
+
+void widget_regions_reset(WidgetRegions *r);
+int widget_regions_event(WidgetRegions *r, const Rect *rects, int count, const Event *ev, int *out_index);
+
 // --- Button ----------------------------------------------------------------
 // Press/release tracking with release-to-apply: the click fires only when the
 // pointer is released over the button, so dragging away cancels it. Set
