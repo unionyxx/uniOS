@@ -86,10 +86,10 @@ void wm_sync_registry(Registry *registry)
         }
     }
 
-    if (registry->storage_mode != static_cast<uint32_t>(get_storage_mode())) {
-        registry->storage_mode = get_storage_mode();
-        smp_wmb();
-    }
+    // No unconditional SYS_STORAGE_GET_MODE poll here: only the WM may call
+    // SYS_STORAGE_SET_MODE, and apply_storage_mode_request above mirrors every
+    // accepted change (and resyncs on failure) into the registry. Polling it
+    // once per loop was a pure syscall in the idle path.
     if (registry->wallpaper_reload_requested) {
         registry->wallpaper_reload_requested = false;
         reload_wallpaper(registry, true);
