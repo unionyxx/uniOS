@@ -242,6 +242,21 @@ static size_t kvformat_to_buffer(char *out, size_t capacity, const char *fmt, va
                         sink_char(*fmt, &sink);
                 }
                 break;
+            case 'z':
+                // size_t length modifier: %zu / %zx. size_t is a 64-bit
+                // unsigned here, so it reads the same width as %lu / %lx.
+                fmt++;
+                if (*fmt == 'u')
+                    format_uint_to_sink(va_arg(args, size_t), 10, width, sink_char, &sink);
+                else if (*fmt == 'x')
+                    format_uint_to_sink(va_arg(args, size_t), 16, width, sink_char, &sink);
+                else {
+                    sink_char('%', &sink);
+                    sink_char('z', &sink);
+                    if (*fmt)
+                        sink_char(*fmt, &sink);
+                }
+                break;
             case 's': {
                 const char *s = va_arg(args, const char *);
                 if (!s)
