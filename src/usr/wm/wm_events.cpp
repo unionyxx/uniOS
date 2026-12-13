@@ -118,7 +118,7 @@ void wm_handle_events(Registry *registry, Event &ev)
                 // must not also raise a window or press a control underneath.
                 // With no menu open the flag is a no-op for the menubar and
                 // the click must flow through normally.
-                bool menu_open = registry->windows[0].h > (uint32_t)wm_menubar_h();
+                bool menu_open = registry->windows[0].h > wm_menubar_h();
                 registry->mb_menu_dismiss_requested = true;
                 smp_wmb();
                 if (menu_open)

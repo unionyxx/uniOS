@@ -222,6 +222,3 @@ UsbDeviceInfo *usb_find_mouse();
 // HID hotplug support
 void usb_hid_device_connected(UsbDeviceInfo *dev);
 void usb_hid_device_disconnected(const UsbDeviceInfo *dev);
-
-// Debug logging
-void usb_set_debug(bool enabled);

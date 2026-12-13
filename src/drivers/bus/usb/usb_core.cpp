@@ -11,13 +11,7 @@
 
 static UsbDeviceInfo g_usb_devices[USB_MAX_DEVICES];
 static int g_usb_device_count = 0;
-static bool g_usb_debug = false;
 static bool g_usb_initialized = false;
-
-void usb_set_debug(bool enabled)
-{
-    g_usb_debug = enabled;
-}
 
 namespace {
 enum class HidCandidateKind : uint8_t

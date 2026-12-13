@@ -52,7 +52,6 @@ static DockIconAsset g_dock_icon_assets[(int)(sizeof(k_dock_items) / sizeof(k_do
 static DockIconAsset g_calendar_day_assets[7] = {};
 static DockIconAsset g_calendar_num_assets[10] = {};
 static Surface g_blur_surface = {};
-static uint32_t g_last_blur_generation = 0;
 static int g_last_blur_shm_id = -1;
 
 // Launch feedback: while an app is starting (no window yet), its dock item
@@ -212,7 +211,6 @@ static bool ensure_blur_surface(Registry *registry, uint32_t dock_w, uint32_t do
         if (g_blur_surface.buffer && gui_shm_id_is_valid(g_last_blur_shm_id))
             syscall1(SYS_SHM_UNMAP, (uint64_t)g_last_blur_shm_id);
         g_blur_surface = {};
-        g_last_blur_generation = 0;
         g_last_blur_shm_id = -1;
     };
 
@@ -225,7 +223,6 @@ static bool ensure_blur_surface(Registry *registry, uint32_t dock_w, uint32_t do
                        g_blur_surface.width != dock_w || g_blur_surface.height != dock_h ||
                        g_blur_surface.pitch != dock_w * 4u;
     if (!needs_remap) {
-        g_last_blur_generation = registry->dk_blur_generation;
         return true;
     }
 
@@ -233,7 +230,6 @@ static bool ensure_blur_surface(Registry *registry, uint32_t dock_w, uint32_t do
         syscall1(SYS_SHM_UNMAP, (uint64_t)g_last_blur_shm_id);
         g_blur_surface = {};
         g_last_blur_shm_id = -1;
-        g_last_blur_generation = 0;
     }
 
     uint64_t required_bytes = (uint64_t)dock_w * (uint64_t)dock_h * 4u;
@@ -254,7 +250,6 @@ static bool ensure_blur_surface(Registry *registry, uint32_t dock_w, uint32_t do
     g_blur_surface.height = dock_h;
     g_blur_surface.pitch = dock_w * 4u;
     g_blur_surface.owns_buffer = false;
-    g_last_blur_generation = registry->dk_blur_generation;
     g_last_blur_shm_id = registry->dk_blur_shm_id;
     return true;
 }
@@ -926,7 +921,6 @@ extern "C" int main(int argc, char **argv)
 
         if (registry->dk_blur_generation != last_blur_generation) {
             last_blur_generation = registry->dk_blur_generation;
-            g_last_blur_generation = 0;
             draw_dock(&local_canvas, registry, last_hovered);
             gui_copy_to_canvas((volatile uint32_t *)canvas_ptr, local_buffer, dock_w, dock_h);
             submit_damage(registry->windows[1], dock_full_rect(dock_w, dock_h));

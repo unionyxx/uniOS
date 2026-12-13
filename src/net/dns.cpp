@@ -8,11 +8,6 @@
 #include <kernel/time/timer.h>
 
 static uint16_t dns_transaction_id = 0;
-static bool dns_response_received = false;
-static uint32_t dns_resolved_ip = 0;
-
-static uint8_t dns_rx_buffer[512];
-static uint16_t dns_rx_length = 0;
 
 void dns_init()
 {
@@ -252,22 +247,6 @@ static uint32_t dns_parse_response(const uint8_t *buffer, uint16_t length)
     if (ip == 0)
         DEBUG_WARN("dns: response rejected (id/flags/format)");
     return ip;
-}
-
-void dns_receive(const void *data, uint16_t length)
-{
-    if (!data)
-        return;
-    if (length > sizeof(dns_rx_buffer)) {
-        length = sizeof(dns_rx_buffer);
-    }
-
-    const uint8_t *src = (const uint8_t *)data;
-    for (uint16_t i = 0; i < length; i++) {
-        dns_rx_buffer[i] = src[i];
-    }
-    dns_rx_length = length;
-    dns_response_received = true;
 }
 
 // One query/attempt: fresh transaction ID and a unique ephemeral source port.

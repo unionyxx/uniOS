@@ -6,8 +6,6 @@
 #include "wm_render.h"
 #include "wm_window.h"
 
-static bool g_applying_pending_bounds = false;
-
 // Branchless integer absolute difference
 static inline int wm_abs(int x)
 {
@@ -262,7 +260,6 @@ void apply_window_bounds_now(Window &w, int x, int y, int width, int height, boo
 
 void apply_pending_window_bounds()
 {
-    g_applying_pending_bounds = true;
     for (int i = WM_FIRST_USER_WINDOW; i < g_window_count; i++) {
         Window &w = g_windows[i];
         if (w.target_x == w.x && w.target_y == w.y && w.target_w == w.w && w.target_h == w.h)
@@ -281,5 +278,4 @@ void apply_pending_window_bounds()
 
         set_window_bounds(w, w.target_x, w.target_y, w.target_w, w.target_h);
     }
-    g_applying_pending_bounds = false;
 }

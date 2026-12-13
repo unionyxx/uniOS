@@ -14,7 +14,6 @@
 
 bool g_menu_open = false;
 static Surface g_blur_surface = {};
-static uint32_t g_last_blur_generation = 0;
 static int g_last_blur_shm_id = -1;
 
 static constexpr uint32_t TRANSPARENT_BG = 0x00000000u;
@@ -59,7 +58,6 @@ static bool ensure_blur_surface(Registry *registry, uint32_t screen_w)
         if (g_blur_surface.buffer && gui_shm_id_is_valid(g_last_blur_shm_id))
             syscall1(SYS_SHM_UNMAP, (uint64_t)g_last_blur_shm_id);
         g_blur_surface = {};
-        g_last_blur_generation = 0;
         g_last_blur_shm_id = -1;
     };
 
@@ -73,7 +71,6 @@ static bool ensure_blur_surface(Registry *registry, uint32_t screen_w)
                        g_blur_surface.width != screen_w || g_blur_surface.height != target_h ||
                        g_blur_surface.pitch != screen_w * 4u;
     if (!needs_remap) {
-        g_last_blur_generation = registry->mb_blur_generation;
         return true;
     }
 
@@ -81,7 +78,6 @@ static bool ensure_blur_surface(Registry *registry, uint32_t screen_w)
         syscall1(SYS_SHM_UNMAP, (uint64_t)g_last_blur_shm_id);
         g_blur_surface = {};
         g_last_blur_shm_id = -1;
-        g_last_blur_generation = 0;
     }
 
     uint64_t required_bytes = (uint64_t)screen_w * (uint64_t)target_h * 4u;
@@ -102,7 +98,6 @@ static bool ensure_blur_surface(Registry *registry, uint32_t screen_w)
     g_blur_surface.height = target_h;
     g_blur_surface.pitch = screen_w * 4u;
     g_blur_surface.owns_buffer = false;
-    g_last_blur_generation = registry->mb_blur_generation;
     g_last_blur_shm_id = registry->mb_blur_shm_id;
     return true;
 }
@@ -1049,7 +1044,6 @@ extern "C" int main(int argc, char **argv)
         bool blur_changed = false;
         if (registry->mb_blur_generation != last_wallpaper_generation) {
             last_wallpaper_generation = registry->mb_blur_generation;
-            g_last_blur_generation = 0;
             blur_changed = true;
         }
 

@@ -284,7 +284,6 @@ struct PageTables
     }
 };
 
-EFI_SYSTEM_TABLE *g_system_table = nullptr;
 EFI_BOOT_SERVICES *g_boot_services = nullptr;
 EFI_SIMPLE_TEXT_OUTPUT_PROTOCOL *g_con_out = nullptr;
 TableEstimator g_table_estimator = {};
@@ -1236,7 +1235,6 @@ static bool gop_candidate_better(const GopModeCandidate &candidate, const GopMod
     bool have_best = false;
     bool have_exact_hint_mode = false;
     bool have_within_hint_mode = false;
-    bool have_within_cap_mode = false;
 
     for (UINT32 mode = 0; mode < gop->Mode->MaxMode; mode++) {
         EFI_GRAPHICS_OUTPUT_MODE_INFORMATION *info = nullptr;
@@ -1248,9 +1246,6 @@ static bool gop_candidate_better(const GopModeCandidate &candidate, const GopMod
         const bool usable = info->HorizontalResolution != 0 && info->VerticalResolution != 0 &&
                             gop_pixel_format_supported(info->PixelFormat);
         if (usable) {
-            if (info->HorizontalResolution <= 1920 && info->VerticalResolution <= 1080) {
-                have_within_cap_mode = true;
-            }
             if (edid_hint && edid_hint->valid) {
                 if (info->HorizontalResolution == edid_hint->width && info->VerticalResolution == edid_hint->height)
                     have_exact_hint_mode = true;
@@ -1798,7 +1793,6 @@ static void populate_boot_payload(BootPayload *payload, uint64_t payload_phys,
 
 extern "C" EFI_STATUS EFIAPI efi_main(EFI_HANDLE image_handle, EFI_SYSTEM_TABLE *system_table)
 {
-    g_system_table = system_table;
     g_boot_services = system_table ? system_table->BootServices : nullptr;
     g_con_out = system_table ? system_table->ConOut : nullptr;
 

@@ -134,7 +134,7 @@ void pmm_init()
 
     uint64_t bitmap_phys_addr = 0;
     uint64_t refcounts_phys_addr = 0;
-    uint64_t owners_phys_addr = 0;
+    [[maybe_unused]] uint64_t owners_phys_addr = 0;
     bool bitmap_phys_found = false;
     bool refcounts_phys_found = false;
 
