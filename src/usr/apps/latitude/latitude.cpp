@@ -2513,7 +2513,7 @@ static int latitude_project_area_bottom(const AppState *state, Rect sidebar)
 {
     // Top area: caption + project path line above the first row.
     int sy = sidebar.y + gui_space_1() + gui_line_height() + gui_space_0_5() + gui_line_height() + gui_space_0_5();
-    int needed_project_h = (sy - sidebar.y) + project_count_of(state) * (gui_app_row_h() + gui_app_row_gap());
+    int needed_project_h = (sy - sidebar.y) + project_count_of(state) * (gui_app_nav_h() + gui_app_row_gap());
     int max_project_area = max_int(gui_scaled_metric(150), (sidebar.h * 58) / 100);
     int project_area_bottom = sidebar.y + min_int(max_project_area, needed_project_h);
     if (project_area_bottom > sidebar.y + sidebar.h - gui_scaled_metric(90))
@@ -2654,17 +2654,17 @@ static void draw_latitude(Surface *win, AppState *state, LatitudeRects *rects)
     // Record how many project rows actually fit so keyboard paging uses the
     // real page size instead of an editor-derived estimate.
     {
-        int pitch = gui_app_row_h() + gui_app_row_gap();
+        int pitch = gui_app_nav_h() + gui_app_row_gap();
         int fits = 0;
-        for (int yy = sy; yy + gui_app_row_h() <= project_area_bottom; yy += pitch)
+        for (int yy = sy; yy + gui_app_nav_h() <= project_area_bottom; yy += pitch)
             fits++;
         state->project_visible_rows = fits > 0 ? fits : 1;
     }
 
-    for (int i = state->project_first_row; i < project_count_of(state) && sy + gui_app_row_h() <= project_area_bottom;
+    for (int i = state->project_first_row; i < project_count_of(state) && sy + gui_app_nav_h() <= project_area_bottom;
          i++) {
         rects->project_rows[i] = gui_rect_make(rects->sidebar_rect.x + row_inset, sy,
-                                               rects->sidebar_rect.w - row_inset * 2, gui_app_row_h());
+                                               rects->sidebar_rect.w - row_inset * 2, gui_app_nav_h());
         FileKind kind = state->project_rows[i].kind;
         GuiGlyphKind glyph = state->project_rows[i].is_dir
                                  ? (state->project_rows[i].parent ? GUI_GLYPH_ARROW_UP : GUI_GLYPH_FOLDER)
@@ -2675,7 +2675,7 @@ static void draw_latitude(Surface *win, AppState *state, LatitudeRects *rects)
         gui_app_draw_list_row(win, rects->project_rows[i].x, rects->project_rows[i].y, rects->project_rows[i].w,
                               rects->project_rows[i].h, glyph, state->project_rows[i].name, detail_text,
                               i == state->project_selected, i == state->project_hovered, muted);
-        sy += gui_app_row_h() + gui_app_row_gap();
+        sy += gui_app_nav_h() + gui_app_row_gap();
     }
 
     int outline_y = project_area_bottom + gui_space_1();
@@ -2686,16 +2686,16 @@ static void draw_latitude(Surface *win, AppState *state, LatitudeRects *rects)
 
     sy = outline_y + outline_header_h;
     for (int i = state->outline_first_row;
-         i < outline_count_of(state) && sy + gui_app_row_h() < rects->sidebar_rect.y + rects->sidebar_rect.h; i++) {
+         i < outline_count_of(state) && sy + gui_app_nav_h() < rects->sidebar_rect.y + rects->sidebar_rect.h; i++) {
         rects->outline_rows[i] = gui_rect_make(rects->sidebar_rect.x + row_inset, sy,
-                                               rects->sidebar_rect.w - row_inset * 2, gui_app_row_h());
+                                               rects->sidebar_rect.w - row_inset * 2, gui_app_nav_h());
         char detail_line[32];
         snprintf(detail_line, sizeof(detail_line), "Line %d", state->outline_rows[i].line + 1);
         gui_app_draw_badged_row(win, rects->outline_rows[i].x, rects->outline_rows[i].y, rects->outline_rows[i].w,
                                 rects->outline_rows[i].h, state->outline_rows[i].badge, state->outline_rows[i].label,
                                 detail_line, state->cursor_line == state->outline_rows[i].line,
                                 i == state->outline_hovered, false);
-        sy += gui_app_row_h() + gui_app_row_gap();
+        sy += gui_app_nav_h() + gui_app_row_gap();
     }
 
     // Editor well: flush with the sidebar divider and the window edges, tone

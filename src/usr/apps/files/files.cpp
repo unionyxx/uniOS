@@ -1181,15 +1181,15 @@ static void draw_volume_home(Surface *win, const GuiAppLayout *layout, AppState 
 {
     int volume_rows = visible_volume_count(state);
     int y = layout->body_rect.y;
-    int row_pitch = gui_app_row_h() + gui_app_row_gap();
+    int row_pitch = gui_app_nav_h() + gui_app_row_gap();
     // row_rects was cleared by the caller and is only resized on the icon/list
     // paths; size it here too so the indexed writes below stay in bounds.
     int needed = (state->storage_mode == STORAGE_MODE_OFF || volume_rows == 0) ? 1 : volume_rows;
     if (!cache->row_rects.resize(needed))
         return;
     if (state->storage_mode == STORAGE_MODE_OFF || volume_rows == 0) {
-        cache->row_rects[0] = gui_rect_make(layout->body_rect.x, y, layout->body_rect.w, gui_app_row_h());
-        if (y + gui_app_row_h() > 0 && y < view_h) {
+        cache->row_rects[0] = gui_rect_make(layout->body_rect.x, y, layout->body_rect.w, gui_app_nav_h());
+        if (y + gui_app_nav_h() > 0 && y < view_h) {
             gui_app_draw_list_row(win, cache->row_rects[0].x, cache->row_rects[0].y, cache->row_rects[0].w,
                                   cache->row_rects[0].h, GUI_GLYPH_INFO,
                                   state->storage_mode == STORAGE_MODE_OFF ? "Storage is off"
@@ -1207,8 +1207,8 @@ static void draw_volume_home(Surface *win, const GuiAppLayout *layout, AppState 
             cache->row_rects[visible] = {};
             continue;
         }
-        cache->row_rects[visible] = gui_rect_make(layout->body_rect.x, row_y, layout->body_rect.w, gui_app_row_h());
-        if (row_y + gui_app_row_h() <= 0 || row_y >= view_h)
+        cache->row_rects[visible] = gui_rect_make(layout->body_rect.x, row_y, layout->body_rect.w, gui_app_nav_h());
+        if (row_y + gui_app_nav_h() <= 0 || row_y >= view_h)
             continue;
         bool hovered = state->have_mouse && state->menu_kind == MENU_NONE &&
                        widget_contains(cache->row_rects[visible], state->mouse_x, state->mouse_y);
@@ -1638,16 +1638,16 @@ static int compute_files_content_height(AppState *state, int content_w)
     int main_h = gui_space_1();
     if (state->volume_home) {
         int vols = visible_volume_count(state);
-        main_h += (vols > 0 ? vols : 1) * (gui_app_row_h() + gui_app_row_gap());
+        main_h += (vols > 0 ? vols : 1) * (gui_app_nav_h() + gui_app_row_gap());
     } else if (state->load_failed) {
-        main_h += gui_app_row_h();
+        main_h += gui_app_nav_h();
     } else if (state->icon_view) {
         int cols = files_icon_grid_cols(main_w);
         int rows = (row_count_of(state) + cols - 1) / cols;
         main_h +=
             rows * files_icon_cell_h() + (rows > 1 ? (rows - 1) * files_icon_grid_gap() : 0) + gui_scaled_metric(32);
     } else {
-        main_h += row_count_of(state) * (gui_app_row_h() + gui_app_row_gap());
+        main_h += row_count_of(state) * (gui_app_nav_h() + gui_app_row_gap());
     }
     main_h += gui_space_1();
 
@@ -1702,7 +1702,7 @@ static void draw_files(App *app, Surface *win, AppState *state, LayoutCache *cac
         home_layout.body_rect = gui_rect_make(main_x + gui_space_1(), list_y, main_w - gui_space_2(), body_content_h);
         draw_volume_home(win, &home_layout, state, cache, view_h);
     } else if (state->load_failed) {
-        gui_app_draw_list_row(win, main_x + gui_space_1(), list_y, main_w - gui_space_2(), gui_app_row_h(),
+        gui_app_draw_list_row(win, main_x + gui_space_1(), list_y, main_w - gui_space_2(), gui_app_nav_h(),
                               GUI_GLYPH_WARNING, "Unable to open directory", state->current_path, false, false, true);
     } else if (state->icon_view) {
         int cell_w = files_icon_cell_w();
@@ -1733,14 +1733,14 @@ static void draw_files(App *app, Surface *win, AppState *state, LayoutCache *cac
         int list_count = row_count_of(state);
         if (!cache->row_rects.resize(list_count))
             list_count = 0;
-        int row_pitch = gui_app_row_h() + gui_app_row_gap();
+        int row_pitch = gui_app_nav_h() + gui_app_row_gap();
         for (int i = 0; i < list_count; i++) {
             int row_y = list_y + i * row_pitch;
-            if (row_y + gui_app_row_h() <= 0 || row_y >= view_h) {
+            if (row_y + gui_app_nav_h() <= 0 || row_y >= view_h) {
                 cache->row_rects[i] = {};
                 continue;
             }
-            cache->row_rects[i] = gui_rect_make(main_x + gui_space_1(), row_y, main_w - gui_space_2(), gui_app_row_h());
+            cache->row_rects[i] = gui_rect_make(main_x + gui_space_1(), row_y, main_w - gui_space_2(), gui_app_nav_h());
             bool hovered = state->have_mouse && state->menu_kind == MENU_NONE && state->dialog_mode == DIALOG_NONE &&
                            widget_contains(cache->row_rects[i], state->mouse_x, state->mouse_y);
             files_draw_table_row(win, &cache->row_rects[i], &state->rows[i], i == state->selected_row, hovered);
@@ -1751,7 +1751,7 @@ static void draw_files(App *app, Surface *win, AppState *state, LayoutCache *cac
     // instead of blank space (failure/off states render elsewhere).
     if (row_count_of(state) == 0 && !state->volume_home && !state->load_failed &&
         state->storage_mode != STORAGE_MODE_OFF && state->current_path[0]) {
-        Rect empty_rect = gui_rect_make(main_x + gui_space_1(), list_y, main_w - gui_space_2(), gui_app_row_h());
+        Rect empty_rect = gui_rect_make(main_x + gui_space_1(), list_y, main_w - gui_space_2(), gui_app_nav_h());
         gui_app_draw_list_row(win, empty_rect.x, empty_rect.y, empty_rect.w, empty_rect.h, GUI_GLYPH_FOLDER,
                               "Folder is empty", "No items in this location", false, false, true);
     }
