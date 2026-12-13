@@ -76,7 +76,7 @@ Specialized binary formats avoid runtime parsing:
 
 - `.uoic`: pre-rendered icon packages.
 - `.uocu`: cursor packages with hotspot metadata.
-- `.uof`: processed bitmap font data.
+- `.uof`: scalable outline font data (cubic contours, metrics, kerning, variation deltas).
 - `.uowp`: multi-variant wallpaper containers.
 
 Binaries under `rootfs/usr/share/` are committed and regenerated from sources by the tools in `tools/`. See [Asset formats](formats/README.md).
