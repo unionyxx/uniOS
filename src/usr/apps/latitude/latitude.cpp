@@ -2613,33 +2613,30 @@ static void draw_latitude(Surface *win, AppState *state, LatitudeRects *rects)
     gui_app_draw_text_field(win, rects->search_field.x, rects->search_field.y, rects->search_field.w,
                             rects->search_field.h, search_value, state->search_focused, state->hovered == HOVER_SEARCH);
 
-    // Center slot: the tab pill, or the path field while it is focused.
+    // Center slot: the tab pill, or the path field while it is focused. The
+    // window min width keeps this slot wide enough, so it always renders.
     int center_left = rects->reload_button.x + rects->reload_button.w + gui_space_2();
     int center_right = rects->search_field.x - gui_space_2();
     int center_w = center_right - center_left;
-    if (center_w > gui_scaled_metric(64)) {
-        if (state->path_focused || state->path_input[0]) {
-            rects->path_field = gui_rect_make(center_left, button_y, center_w, gui_app_control_h());
-            const char *path_value = (state->path_input[0] || state->path_focused) ? state->path_input : "File path";
-            gui_app_draw_text_field(win, rects->path_field.x, rects->path_field.y, rects->path_field.w,
-                                    rects->path_field.h, path_value, state->path_focused, state->hovered == HOVER_PATH);
-        } else {
-            rects->path_field = gui_rect_make(0, 0, 0, 0);
-            int tab_w = min_int(gui_scaled_metric(260), max_int(gui_scaled_metric(130), center_w));
-            if (tab_w > center_w)
-                tab_w = center_w;
-            int tab_x = center_left + (center_w - tab_w) / 2;
-            int tab_h = gui_app_control_h() + gui_scaled_metric(2);
-            int tab_y = (header_h - tab_h) / 2;
-            gui_fill_rounded_rect(win, tab_x, tab_y, tab_w, tab_h, gui_radius_sm(), g_gui_style.app_surface_alt);
-            char tab_label[160];
-            snprintf(tab_label, sizeof(tab_label), "%s%s", state->buffer->title, state->buffer->modified ? " *" : "");
-            gui_draw_text_clipped(win, gui_font_default(), tab_x + gui_space_1(),
-                                  gui_align_text_y(gui_font_default(), tab_y, tab_h), tab_w - gui_space_2(), tab_label,
-                                  g_gui_style.text, g_gui_style.app_surface_alt);
-        }
+    if (state->path_focused || state->path_input[0]) {
+        rects->path_field = gui_rect_make(center_left, button_y, center_w, gui_app_control_h());
+        const char *path_value = (state->path_input[0] || state->path_focused) ? state->path_input : "File path";
+        gui_app_draw_text_field(win, rects->path_field.x, rects->path_field.y, rects->path_field.w, rects->path_field.h,
+                                path_value, state->path_focused, state->hovered == HOVER_PATH);
     } else {
         rects->path_field = gui_rect_make(0, 0, 0, 0);
+        int tab_w = min_int(gui_scaled_metric(260), max_int(gui_scaled_metric(130), center_w));
+        if (tab_w > center_w)
+            tab_w = center_w;
+        int tab_x = center_left + (center_w - tab_w) / 2;
+        int tab_h = gui_app_control_h() + gui_scaled_metric(2);
+        int tab_y = (header_h - tab_h) / 2;
+        gui_fill_rounded_rect(win, tab_x, tab_y, tab_w, tab_h, gui_radius_sm(), g_gui_style.app_surface_alt);
+        char tab_label[160];
+        snprintf(tab_label, sizeof(tab_label), "%s%s", state->buffer->title, state->buffer->modified ? " *" : "");
+        gui_draw_text_clipped(win, gui_font_default(), tab_x + gui_space_1(),
+                              gui_align_text_y(gui_font_default(), tab_y, tab_h), tab_w - gui_space_2(), tab_label,
+                              g_gui_style.text, g_gui_style.app_surface_alt);
     }
 
     // Publish the interactive headerbar controls so the WM forwards clicks to
@@ -2659,86 +2656,78 @@ static void draw_latitude(Surface *win, AppState *state, LatitudeRects *rects)
     int body_w = max_int(0, view_w - margin * 2);
     int body_h = max_int(0, view_h - body_y - min_bottom);
 
+    // Fixed sidebar + editor split. The window min width guarantees the editor
+    // pane (and its minimap) fit, so neither collapses at narrow sizes.
     int sidebar_w = gui_scaled_metric(160);
-    if (body_w - sidebar_w < gui_scaled_metric(380))
-        sidebar_w = max_int(0, body_w - gui_scaled_metric(380));
-
     int editor_x = body_x + sidebar_w;
     int editor_w = body_w - sidebar_w;
-    if (sidebar_w <= 0 || editor_w < gui_scaled_metric(280)) {
-        sidebar_w = 0;
-        editor_x = body_x;
-        editor_w = body_w;
-    }
 
     rects->sidebar_rect = gui_rect_make(body_x, body_y, sidebar_w, body_h);
     rects->editor_panel = gui_rect_make(editor_x, body_y, editor_w, body_h);
 
-    if (sidebar_w > 0) {
-        gui_fill_rounded_rect(win, rects->sidebar_rect.x, rects->sidebar_rect.y, rects->sidebar_rect.w,
-                              rects->sidebar_rect.h, gui_panel_radius(rects->sidebar_rect.w, rects->sidebar_rect.h),
-                              g_gui_style.app_surface);
-        gui_draw_separator_v(win, rects->sidebar_rect.x + rects->sidebar_rect.w - 1, rects->sidebar_rect.y + 1,
-                             rects->sidebar_rect.h - 2, gui_hairline_color());
+    gui_fill_rounded_rect(win, rects->sidebar_rect.x, rects->sidebar_rect.y, rects->sidebar_rect.w,
+                          rects->sidebar_rect.h, gui_panel_radius(rects->sidebar_rect.w, rects->sidebar_rect.h),
+                          g_gui_style.app_surface);
+    gui_draw_separator_v(win, rects->sidebar_rect.x + rects->sidebar_rect.w - 1, rects->sidebar_rect.y + 1,
+                         rects->sidebar_rect.h - 2, gui_hairline_color());
 
-        int sy = rects->sidebar_rect.y + gui_space_1();
-        gui_app_draw_section_caption(win, rects->sidebar_rect.x + gui_space_1_5(), sy,
-                                     rects->sidebar_rect.w - gui_space_3(), "Explorer");
-        sy += gui_line_height() + gui_space_0_5();
-        gui_draw_text_clipped(win, gui_font_default(), rects->sidebar_rect.x + gui_space_1_5(), sy,
-                              rects->sidebar_rect.w - gui_space_3(), state->project_path, g_gui_style.text_muted, 0);
-        sy += gui_line_height() + gui_space_0_5();
+    int sy = rects->sidebar_rect.y + gui_space_1();
+    gui_app_draw_section_caption(win, rects->sidebar_rect.x + gui_space_1_5(), sy,
+                                 rects->sidebar_rect.w - gui_space_3(), "Explorer");
+    sy += gui_line_height() + gui_space_0_5();
+    gui_draw_text_clipped(win, gui_font_default(), rects->sidebar_rect.x + gui_space_1_5(), sy,
+                          rects->sidebar_rect.w - gui_space_3(), state->project_path, g_gui_style.text_muted, 0);
+    sy += gui_line_height() + gui_space_0_5();
 
-        int outline_header_h = gui_line_height() + gui_space_0_5();
-        int project_area_bottom = latitude_project_area_bottom(state, rects->sidebar_rect);
-        int row_inset = gui_scaled_metric(6);
+    int outline_header_h = gui_line_height() + gui_space_0_5();
+    int project_area_bottom = latitude_project_area_bottom(state, rects->sidebar_rect);
+    int row_inset = gui_scaled_metric(6);
 
-        // Record how many project rows actually fit so keyboard paging uses the
-        // real page size instead of an editor-derived estimate.
-        {
-            int pitch = gui_app_row_h() + gui_app_row_gap();
-            int fits = 0;
-            for (int yy = sy; yy + gui_app_row_h() <= project_area_bottom; yy += pitch)
-                fits++;
-            state->project_visible_rows = fits > 0 ? fits : 1;
-        }
+    // Record how many project rows actually fit so keyboard paging uses the
+    // real page size instead of an editor-derived estimate.
+    {
+        int pitch = gui_app_row_h() + gui_app_row_gap();
+        int fits = 0;
+        for (int yy = sy; yy + gui_app_row_h() <= project_area_bottom; yy += pitch)
+            fits++;
+        state->project_visible_rows = fits > 0 ? fits : 1;
+    }
 
-        for (int i = state->project_first_row;
-             i < project_count_of(state) && sy + gui_app_row_h() <= project_area_bottom; i++) {
-            rects->project_rows[i] = gui_rect_make(rects->sidebar_rect.x + row_inset, sy,
-                                                   rects->sidebar_rect.w - row_inset * 2, gui_app_row_h());
-            FileKind kind = state->project_rows[i].kind;
-            GuiGlyphKind glyph = state->project_rows[i].is_dir
-                                     ? (state->project_rows[i].parent ? GUI_GLYPH_ARROW_UP : GUI_GLYPH_FOLDER)
-                                     : file_kind_glyph(kind);
-            const char *detail_text =
-                state->project_rows[i].is_dir ? "Folder" : file_kind_label(state->project_rows[i].path, kind);
-            bool muted = !state->project_rows[i].is_dir && !file_kind_opens_as_text(kind);
-            gui_app_draw_list_row(win, rects->project_rows[i].x, rects->project_rows[i].y, rects->project_rows[i].w,
-                                  rects->project_rows[i].h, glyph, state->project_rows[i].name, detail_text,
-                                  i == state->project_selected, i == state->project_hovered, muted);
-            sy += gui_app_row_h() + gui_app_row_gap();
-        }
+    for (int i = state->project_first_row; i < project_count_of(state) && sy + gui_app_row_h() <= project_area_bottom;
+         i++) {
+        rects->project_rows[i] = gui_rect_make(rects->sidebar_rect.x + row_inset, sy,
+                                               rects->sidebar_rect.w - row_inset * 2, gui_app_row_h());
+        FileKind kind = state->project_rows[i].kind;
+        GuiGlyphKind glyph = state->project_rows[i].is_dir
+                                 ? (state->project_rows[i].parent ? GUI_GLYPH_ARROW_UP : GUI_GLYPH_FOLDER)
+                                 : file_kind_glyph(kind);
+        const char *detail_text =
+            state->project_rows[i].is_dir ? "Folder" : file_kind_label(state->project_rows[i].path, kind);
+        bool muted = !state->project_rows[i].is_dir && !file_kind_opens_as_text(kind);
+        gui_app_draw_list_row(win, rects->project_rows[i].x, rects->project_rows[i].y, rects->project_rows[i].w,
+                              rects->project_rows[i].h, glyph, state->project_rows[i].name, detail_text,
+                              i == state->project_selected, i == state->project_hovered, muted);
+        sy += gui_app_row_h() + gui_app_row_gap();
+    }
 
-        int outline_y = project_area_bottom + gui_space_1();
-        gui_draw_separator_h(win, rects->sidebar_rect.x + gui_space_2(), outline_y - gui_space_1(),
-                             rects->sidebar_rect.w - gui_space_4(), gui_hairline_color());
-        gui_app_draw_section_caption(win, rects->sidebar_rect.x + gui_space_1_5(), outline_y,
-                                     rects->sidebar_rect.w - gui_space_3(), "Outline");
+    int outline_y = project_area_bottom + gui_space_1();
+    gui_draw_separator_h(win, rects->sidebar_rect.x + gui_space_2(), outline_y - gui_space_1(),
+                         rects->sidebar_rect.w - gui_space_4(), gui_hairline_color());
+    gui_app_draw_section_caption(win, rects->sidebar_rect.x + gui_space_1_5(), outline_y,
+                                 rects->sidebar_rect.w - gui_space_3(), "Outline");
 
-        sy = outline_y + outline_header_h;
-        for (int i = state->outline_first_row;
-             i < outline_count_of(state) && sy + gui_app_row_h() < rects->sidebar_rect.y + rects->sidebar_rect.h; i++) {
-            rects->outline_rows[i] = gui_rect_make(rects->sidebar_rect.x + row_inset, sy,
-                                                   rects->sidebar_rect.w - row_inset * 2, gui_app_row_h());
-            char detail_line[32];
-            snprintf(detail_line, sizeof(detail_line), "Line %d", state->outline_rows[i].line + 1);
-            gui_app_draw_badged_row(
-                win, rects->outline_rows[i].x, rects->outline_rows[i].y, rects->outline_rows[i].w,
-                rects->outline_rows[i].h, state->outline_rows[i].badge, state->outline_rows[i].label, detail_line,
-                state->cursor_line == state->outline_rows[i].line, i == state->outline_hovered, false);
-            sy += gui_app_row_h() + gui_app_row_gap();
-        }
+    sy = outline_y + outline_header_h;
+    for (int i = state->outline_first_row;
+         i < outline_count_of(state) && sy + gui_app_row_h() < rects->sidebar_rect.y + rects->sidebar_rect.h; i++) {
+        rects->outline_rows[i] = gui_rect_make(rects->sidebar_rect.x + row_inset, sy,
+                                               rects->sidebar_rect.w - row_inset * 2, gui_app_row_h());
+        char detail_line[32];
+        snprintf(detail_line, sizeof(detail_line), "Line %d", state->outline_rows[i].line + 1);
+        gui_app_draw_badged_row(win, rects->outline_rows[i].x, rects->outline_rows[i].y, rects->outline_rows[i].w,
+                                rects->outline_rows[i].h, state->outline_rows[i].badge, state->outline_rows[i].label,
+                                detail_line, state->cursor_line == state->outline_rows[i].line,
+                                i == state->outline_hovered, false);
+        sy += gui_app_row_h() + gui_app_row_gap();
     }
 
     gui_fill_rounded_rect(win, rects->editor_panel.x, rects->editor_panel.y, rects->editor_panel.w,
@@ -2757,7 +2746,7 @@ static void draw_latitude(Surface *win, AppState *state, LatitudeRects *rects)
     if (edit_h < gui_scaled_metric(24))
         edit_h = gui_scaled_metric(24);
 
-    int minimap_w = panel_w >= gui_scaled_metric(760) ? gui_scaled_metric(76) : 0;
+    int minimap_w = gui_scaled_metric(76);
     int gutter_w = latitude_gutter_w(state);
     Rect edit_area = gui_rect_make(panel_x + 1, edit_y, panel_w - 2 - minimap_w, edit_h);
     Rect minimap_rect = gui_rect_make(edit_area.x + edit_area.w, edit_y, minimap_w, edit_h);
@@ -2869,8 +2858,7 @@ static void draw_latitude(Surface *win, AppState *state, LatitudeRects *rects)
         }
     }
 
-    if (minimap_w > 0)
-        draw_minimap(win, state, minimap_rect, state->first_line, state->visible_lines);
+    draw_minimap(win, state, minimap_rect, state->first_line, state->visible_lines);
 
     gui_draw_separator_h(win, panel_x + 1, status_y, panel_w - 2, gui_hairline_color());
 
@@ -3784,7 +3772,9 @@ extern "C" int main()
     config.title = "Latitude";
     config.width = gui_scaled_metric(980);
     config.height = gui_scaled_metric(620);
-    config.min_width = gui_scaled_metric(720);
+    // The min width keeps the sidebar, editor pane and minimap all visible, so
+    // the layout never collapses or drops the minimap at narrow sizes.
+    config.min_width = gui_scaled_metric(960);
     config.min_height = gui_scaled_metric(470);
     config.flags = WIN_FLAG_RESIZABLE;
     config.idle_ms = 10;
