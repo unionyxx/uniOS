@@ -72,6 +72,10 @@ Registry *wm_bootstrap()
         LOG_INFO("wm", "blur self-test: %s", blur_ok ? "PASS" : "FAIL");
         if (!blur_ok)
             LOG_ERROR("wm", "blur kernels diverge from scalar reference; shell glass may be corrupt");
+        bool font_ok = gui_font_self_test();
+        LOG_INFO("wm", "font self-test: %s", font_ok ? "PASS" : "FAIL");
+        if (!font_ok)
+            LOG_ERROR("wm", "font rasterizer self-test failed; text rendering may be corrupt");
     }
     g_control_center.network_enabled = runtime_settings.ethernet_enabled;
     g_control_center.animations_enabled = runtime_settings.animations_enabled;

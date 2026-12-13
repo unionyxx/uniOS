@@ -22,39 +22,61 @@ typedef struct
     uint32_t capacity_h;
 } Surface;
 
-// Mirrors the on-disk UOF v2 glyph record (see tools/uof_convert.py). Advances
-// and the horizontal bearing are 26.6 fixed point; atlas_x counts subcolumns
-// (output pixels * GuiFont::oversample_x).
+// One glyph of a loaded UOF v3 font (see tools/uof_convert.py). The advance is
+// 26.6 fixed point at the font's current pixel_size and axis position; the
+// outline indices refer to the shared font-unit tables owned by libgui.
+// Contours are cubic: on-curve endpoints with off-curve control points in
+// pairs, every contour starting and ending on-curve.
 typedef struct
 {
     uint32_t codepoint;
-    uint16_t atlas_x;
-    uint16_t atlas_y;
-    uint16_t width;
-    uint16_t height;
-    int16_t bearing_x26;
-    int16_t bearing_y;
     int16_t advance_x26;
+    int16_t x_min, y_min, x_max, y_max; // ink bbox at the current instance, font units
+    uint16_t contour_start;             // index into the contour count table
+    uint16_t contour_count;
+    uint32_t point_start; // index into the point stream
+    uint16_t point_count;
     uint8_t kern_left;
     uint8_t kern_right;
-} __attribute__((packed)) GuiGlyph;
+    uint16_t delta_start; // index into the variation delta set table
+    uint16_t delta_count;
+} GuiGlyph;
 
 typedef struct
 {
     uint32_t left;
     uint32_t right;
-    int16_t value; // 26.6, additive with the class matrix
-} __attribute__((packed)) GuiKern;
+    int16_t value; // 26.6 at the font's current pixel_size, additive with the class matrix
+} GuiKern;
 
+#define GUI_FONT_FLAG_MONO 0x0001u // integer grid: no subpixel phases
+#define GUI_FONT_MAX_AXES 4
+
+// A variation axis in user-space coordinates (16.16 fixed point), e.g. wght
+// 100..900. Read via gui_font_axes(); pass user values to gui_font_instance().
+typedef struct
+{
+    uint32_t tag; // FourCC, little-endian ('wght' = 0x74686777)
+    int32_t min_value;
+    int32_t default_value;
+    int32_t max_value;
+} GuiFontAxisDef;
+
+// A UOF v3 font instance rendered at one pixel size and axis position. The
+// outline data is shared between instances of the same family (e.g. terminal
+// zoom sizes or a bold title); metrics, kerning and the raster cache are
+// per-instance. The data/cache pointers are libgui-private; apps read only
+// the metric fields.
 typedef struct
 {
     uint32_t magic;
     uint32_t glyph_count;
     uint32_t fallback_index;
     uint16_t pixel_size;
-    uint16_t oversample_x;
-    uint16_t atlas_width;
-    uint16_t atlas_height;
+    uint16_t units_per_em;
+    uint16_t flags;
+    uint16_t axis_count;
+    int16_t axis_norm[GUI_FONT_MAX_AXES]; // normalized axis position, F2Dot14 (16384 = 1.0)
     int16_t ascent;
     int16_t descent;
     int16_t line_gap;
@@ -63,13 +85,14 @@ typedef struct
     int16_t max_ink_width;
     int16_t ascii_index[128];
     int16_t ascii_advance26[128];
+    GuiGlyph *glyphs;
     GuiKern *kern_pairs;
     uint32_t kern_count;
     int16_t *kern_matrix; // (matrix_c1+1) x (matrix_c2+1), row-major, 26.6
     uint16_t matrix_c1;
     uint16_t matrix_c2;
-    GuiGlyph *glyphs;
-    uint8_t *atlas;
+    const struct GuiFontData *data;
+    struct GuiGlyphCache *cache;
 } GuiFont;
 
 typedef struct
@@ -295,10 +318,23 @@ void gui_fill_circle(Surface *s, int32_t x, int32_t y, int32_t r, uint32_t color
 void gui_draw_circle_stroke(Surface *s, int32_t x, int32_t y, int32_t r, int32_t thickness, uint32_t color);
 
 bool gui_fonts_init(void);
+// Debug self-test: outline rasterization, subpixel phases, exact-size zoom,
+// variation instances, kerning, cache budget and draw-vs-measure agreement.
+// Returns true on PASS.
+bool gui_font_self_test(void);
 const GuiFont *gui_font_default(void);
 const GuiFont *gui_font_title(void);
 const GuiFont *gui_font_mono(void);
 const GuiFont *gui_font_mono_size(int pixel_size);
+// Variation axis definitions of a font (user-space 16.16 ranges), or NULL
+// when the font has no axes. *count receives the axis count.
+const GuiFontAxisDef *gui_font_axes(const GuiFont *font, int *count);
+// Font instance at an exact pixel size and axis position. axis_values holds
+// one user-space 16.16 value per axis (see gui_font_axes); NULL selects the
+// default instance. Instances are cached per family and never freed, so the
+// returned pointer stays valid for the process lifetime. Returns the base
+// font when the instance table is full.
+const GuiFont *gui_font_instance(const GuiFont *base, int pixel_size, const int32_t *axis_values);
 int gui_font_line_height(const GuiFont *font);
 int gui_font_ascent(const GuiFont *font);
 int gui_font_max_advance(const GuiFont *font);

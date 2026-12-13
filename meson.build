@@ -803,6 +803,11 @@ if qemu.found() and ovmf_code != '' and fs.exists(ovmf_code)
     qemu_smoke_success_args += [
       '--success', 'task teardown audit: PASS',
     ]
+    # The WM's font rasterizer self-test (outline coverage, subpixel phases,
+    # variation instances, cache budget, draw-vs-measure).
+    qemu_smoke_success_args += [
+      '--success', 'font self-test: PASS',
+    ]
   endif
   qemu_smoke_fail_args = [
     '--fail',
@@ -819,6 +824,7 @@ if qemu.found() and ovmf_code != '' and fs.exists(ovmf_code)
       '--fail', 'detach=FAIL',
       '--fail', 'tls=FAIL',
       '--fail', 'task teardown audit: FAIL',
+      '--fail', 'font self-test: FAIL',
       # Idle-loop poll-stage irq leak: the debug probe in kmain warns once
       # per offending stage and recovers; a leak must fail, not hang.
       '--fail', 'idle: interrupts disabled',
