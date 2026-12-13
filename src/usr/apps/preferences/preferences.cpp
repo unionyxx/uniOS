@@ -658,7 +658,7 @@ static int pref_heading_h(void)
     return gui_font_line_height(gui_font_title()) + gui_space_2();
 }
 
-static int compute_preferences_content_height(PreferencesState *state, int detail_w)
+static int compute_preferences_content_height(PreferencesState *state)
 {
     int gap = pref_group_gap();
     // The section heading lives in the headerbar band, not the scrolling body.
@@ -666,13 +666,10 @@ static int compute_preferences_content_height(PreferencesState *state, int detai
     int control_row = pref_control_row_h();
 
     if (state->section == PREF_SECTION_APPEARANCE) {
-        // detail_w is already the content width (padding removed); match the
-        // draw path's stacked condition exactly so heights agree.
-        bool stacked_controls = detail_w < gui_scaled_metric(420);
-        section_h += control_row;                                              // theme
-        section_h += gap + (stacked_controls ? 2 * control_row : control_row); // wallpaper path + actions
-        section_h += gap + 2 * pref_boxed_row_h();                             // motion + transparency
-        section_h += gap + gui_line_height();                                  // status
+        section_h += control_row;                  // theme
+        section_h += gap + control_row;            // wallpaper path + actions
+        section_h += gap + 2 * pref_boxed_row_h(); // motion + transparency
+        section_h += gap + gui_line_height();      // status
     } else if (state->section == PREF_SECTION_DESKTOP) {
         section_h += 2 * pref_boxed_row_h() + pref_boxed_slider_h();
     } else if (state->section == PREF_SECTION_NETWORK) {
@@ -697,7 +694,6 @@ static int compute_preferences_content_height(PreferencesState *state, int detai
         section_h += gap + 5 * kv; // display
         section_h += gap + 5 * kv; // memory
         section_h += gap + 4 * kv; // platform
-        (void)detail_w;
     }
     return section_h;
 }
@@ -854,20 +850,17 @@ static void draw_preferences(App *app, Surface *win)
     int view_h = layout.outer_h + layout.outer_y + gui_app_outer_padding();
     int pad = gui_app_outer_padding();
 
-    int nav_item_h = gui_app_nav_h();
-    int nav_pitch = nav_item_h + gui_app_row_gap();
-    bool stacked_nav = view_w < gui_scaled_metric(620);
-    int nav_w = stacked_nav ? view_w : gui_scaled_metric(200);
-    int nav_content_h = stacked_nav ? nav_item_h : gui_headerbar_h() + pad + PREF_SECTION_COUNT * nav_pitch + pad;
-
-    int detail_x = stacked_nav ? 0 : nav_w;
-    int detail_w = stacked_nav ? view_w : view_w - nav_w;
+    // Fixed split view: a glyph nav rail on the left, the detail pane on the
+    // right. The window min size guarantees both fit, so there is no narrow
+    // fallback layout.
+    int nav_w = gui_scaled_metric(200);
+    int detail_x = nav_w;
+    int detail_w = view_w - nav_w;
     int content_x = detail_x + pad;
     int content_w = detail_w - pad * 2;
-    int detail_content_h = compute_preferences_content_height(state, content_w);
+    int detail_content_h = compute_preferences_content_height(state);
 
-    int body_content_h = (stacked_nav) ? (nav_content_h + gui_app_section_gap() + detail_content_h) : detail_content_h;
-    int content_total = gui_headerbar_h() + pad + body_content_h + pad;
+    int content_total = gui_headerbar_h() + pad + detail_content_h + pad;
     // Client-side scroll: clamp against this frame's content and translate the
     // body. The nav rail and title band are viewport chrome.
     int max_scroll = content_total - view_h;
@@ -884,20 +877,12 @@ static void draw_preferences(App *app, Surface *win)
     // Edge-to-edge split view: the nav rail is flush with the window frame and
     // spans the full visible height; the detail pane fills the rest. No nested
     // floating panels — structure comes from tone + a hairline divider.
-    int nav_x = 0;
-    int detail_y;
-    if (!stacked_nav) {
-        gui_fill_rect(win, 0, 0, nav_w, view_h, g_gui_style.app_surface);
-        gui_draw_separator_v(win, nav_w - 1, 0, view_h, gui_hairline_color());
-        // Detail content starts below the headerbar deadzone.
-        detail_y = gui_headerbar_h() + pad;
-    } else {
-        // Stacked layout: the nav row scrolls with the content below the band.
-        detail_y = gui_headerbar_h() + pad + nav_content_h + gui_app_section_gap();
-    }
+    gui_fill_rect(win, 0, 0, nav_w, view_h, g_gui_style.app_surface);
+    gui_draw_separator_v(win, nav_w - 1, 0, view_h, gui_hairline_color());
+    // Detail content starts below the headerbar deadzone.
+    int detail_y = gui_headerbar_h() + pad;
 
-    // Non-stacked nav is fixed; the stacked row scrolls with the detail body.
-    int sticky_nav_y = gui_headerbar_h() + pad - (stacked_nav ? scroll_y : 0);
+    int sticky_nav_y = gui_headerbar_h() + pad;
     int y = detail_y - scroll_y;
     int gap = pref_group_gap();
     int control_row = pref_control_row_h();
@@ -920,25 +905,9 @@ static void draw_preferences(App *app, Surface *win)
         }
         y += control_row + gap;
 
-        bool stacked_controls = content_w < gui_scaled_metric(420);
         int apply_w = gui_scaled_metric(72);
         int default_w = gui_scaled_metric(92);
-        if (stacked_controls) {
-            int heights[2] = {control_row, control_row};
-            PrefGroup g;
-            pref_group_begin(win, &g, content_x, y, content_w, heights, 2);
-            Rect row = pref_group_next(&g, control_row);
-            st->wallpaper_rect = gui_rect_make(row.x + gui_space_2(), row.y + (row.h - gui_app_control_h()) / 2,
-                                               row.w - gui_space_4(), gui_app_control_h());
-            widget_field_draw(win, &st->wallpaper, st->wallpaper_rect.x, st->wallpaper_rect.y, st->wallpaper_rect.w,
-                              st->wallpaper_rect.h);
-            row = pref_group_next(&g, control_row);
-            int cy = row.y + (row.h - gui_app_control_h()) / 2;
-            int pair_w = apply_w + default_w + gui_space_1();
-            int left = row.x + (row.w - pair_w) / 2;
-            st->apply.rect = gui_rect_make(left, cy, apply_w, gui_app_control_h());
-            st->def.rect = gui_rect_make(left + apply_w + gui_space_1(), cy, default_w, gui_app_control_h());
-        } else {
+        {
             int heights[1] = {control_row};
             PrefGroup g;
             pref_group_begin(win, &g, content_x, y, content_w, heights, 1);
@@ -955,7 +924,7 @@ static void draw_preferences(App *app, Surface *win)
         }
         widget_button_draw(win, &st->apply, "Apply", true, false);
         widget_button_draw(win, &st->def, "Default", false, false);
-        y += (stacked_controls ? 2 * control_row : control_row) + gap;
+        y += control_row + gap;
 
         {
             int heights[2] = {tall, tall};
@@ -1116,19 +1085,12 @@ static void draw_preferences(App *app, Surface *win)
     const GuiGlyphKind nav_glyphs[PREF_SECTION_COUNT] = {GUI_GLYPH_APPEARANCE, GUI_GLYPH_DESKTOP, GUI_GLYPH_NETWORK,
                                                          GUI_GLYPH_SETTINGS,   GUI_GLYPH_DEVICES, GUI_GLYPH_INFO};
     int pill_inset = gui_scaled_metric(8);
+    int nav_item_h = gui_app_nav_h();
+    int nav_pitch = nav_item_h + gui_app_row_gap();
     for (int i = 0; i < PREF_SECTION_COUNT; i++) {
-        int item_x, item_y, item_w;
-        if (stacked_nav) {
-            int slot_gap = gui_space_0_5();
-            int slot_w = (view_w - pill_inset * 2 - slot_gap * (PREF_SECTION_COUNT - 1)) / PREF_SECTION_COUNT;
-            item_x = pill_inset + i * (slot_w + slot_gap);
-            item_y = sticky_nav_y;
-            item_w = (i == PREF_SECTION_COUNT - 1) ? (view_w - pill_inset - item_x) : slot_w;
-        } else {
-            item_x = nav_x + pill_inset;
-            item_y = sticky_nav_y + i * nav_pitch;
-            item_w = nav_w - pill_inset * 2;
-        }
+        int item_x = pill_inset;
+        int item_y = sticky_nav_y + i * nav_pitch;
+        int item_w = nav_w - pill_inset * 2;
         st->nav[i] = gui_rect_make(item_x, item_y, item_w, nav_item_h);
         gui_app_draw_nav_item(win, st->nav[i].x, st->nav[i].y, st->nav[i].w, st->nav[i].h, nav_glyphs[i], nav_labels[i],
                               state->section == i, st->nav_hover == i);
@@ -1136,11 +1098,10 @@ static void draw_preferences(App *app, Surface *win)
 
     // Sticky headerbar over the detail pane: an opaque band carrying the active
     // section title like a macOS toolbar title, so the band is viewport content
-    // instead of dead space. Drawn last so scrolled content (and the stacked nav
-    // row) slides beneath it. The title is not interactive, so the band around it
-    // remains draggable.
+    // instead of dead space. Drawn last so scrolled content slides beneath it.
+    // The title is not interactive, so the band around it remains draggable.
     {
-        int band_x = stacked_nav ? 0 : nav_w;
+        int band_x = nav_w;
         int band_w = view_w - band_x;
         gui_fill_rect(win, band_x, 0, band_w, gui_headerbar_h(), g_gui_style.app_bg);
         const char *section_titles[PREF_SECTION_COUNT] = {"Appearance", "Desktop", "Network",
@@ -1228,14 +1189,12 @@ static void preferences_clear_hover(PreferencesApp *st)
 }
 
 // Damage only the scrolling body. The fixed nav rail and title band are
-// viewport chrome; in the stacked layout the nav row scrolls too, so the
-// damaged region spans the full width.
+// viewport chrome and are not repainted by a body-only damage.
 static void preferences_invalidate_body(App *app)
 {
     int view_w = app_view_w(app);
     int view_h = app_view_h(app);
-    bool stacked_nav = view_w < gui_scaled_metric(620);
-    int nav_w = stacked_nav ? 0 : gui_scaled_metric(200);
+    int nav_w = gui_scaled_metric(200);
     int top = gui_headerbar_h();
     int body_w = view_w - nav_w;
     int body_h = view_h - top;
@@ -1271,13 +1230,10 @@ static void preferences_event(App *app, const Event *ev)
                 state->scroll_y = next;
                 // Body widget rects move with the scroll; the fixed nav rail
                 // keeps its hover because it is not repainted by a body-only
-                // damage. In the stacked layout the nav scrolls too, so clear
-                // it along with the body and let the repaint re-hit-test.
-                bool stacked_nav = app_view_w(app) < gui_scaled_metric(620);
+                // damage.
                 int nav_hover = st->nav_hover;
                 preferences_clear_hover(st);
-                if (!stacked_nav)
-                    st->nav_hover = nav_hover;
+                st->nav_hover = nav_hover;
                 preferences_invalidate_body(app);
             }
             break;
@@ -1625,7 +1581,9 @@ extern "C" int main()
     config.title = "Settings";
     config.width = gui_scaled_metric(760);
     config.height = gui_scaled_metric(460);
-    config.min_width = gui_scaled_metric(560);
+    // The min width guarantees the nav rail (200) plus outer padding and a
+    // usable detail pane, so the split layout never needs a narrow fallback.
+    config.min_width = gui_scaled_metric(680);
     config.min_height = gui_scaled_metric(420);
     config.flags = WIN_FLAG_RESIZABLE;
     config.idle_ms = 10;
