@@ -48,6 +48,9 @@ void wm_sync_registry(Registry *registry)
             g_applied_theme_mode = next_theme;
             gui_apply_theme(next_theme);
             refresh_wm_metrics();
+            // Metrics feed the cached opaque-cover fragments; rebuild them
+            // against the new theme before the full-screen repaint composes.
+            invalidate_window_visibility_cache();
             // Release every window's locked chrome tint and keep re-sampling
             // the live buffer for a short window: the sampled app-background
             // color belongs to the old theme and must follow the app's

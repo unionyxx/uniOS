@@ -118,11 +118,10 @@ bool compose_rect_clipped(const DirtyRect &r, int focused_index, int hover_frame
             Window &w = g_windows[i];
             if (!g_window_visible_cache[i] || !w.buffer || w.transparent)
                 continue;
-            DirtyRect cover_rects[3];
-            int cover_rect_count = 0;
-            get_window_opaque_cover_rects(w, cover_rects, &cover_rect_count);
-            for (int cr = 0; cr < cover_rect_count; cr++) {
-                if (!subtract_rect_local(wallpaper_regions, &count, cover_rects[cr]))
+            if (!dirty_rects_intersect(r, g_window_outer_cache[i]))
+                continue;
+            for (int cr = 0; cr < g_window_cover_count[i]; cr++) {
+                if (!subtract_rect_local(wallpaper_regions, &count, g_window_cover_rects[i][cr]))
                     return false;
             }
             if (count >= MAX_VISIBLE_REGIONS - 4)

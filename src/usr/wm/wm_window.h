@@ -8,6 +8,11 @@ extern int g_add_fail_logs;
 
 extern DirtyRect g_window_outer_cache[MAX_WINDOWS];
 extern DirtyRect g_window_client_cache[MAX_WINDOWS];
+// Opaque cover fragments (up to three per window), computed once with the rest
+// of the visibility cache. Composition tests many rects against every window,
+// so recomputing these per test was a hot spot.
+extern DirtyRect g_window_cover_rects[MAX_WINDOWS][3];
+extern int g_window_cover_count[MAX_WINDOWS];
 extern bool g_window_visible_cache[MAX_WINDOWS];
 extern DirtyRect g_window_visible_regions[MAX_WINDOWS][MAX_VISIBLE_REGIONS];
 extern int g_window_visible_region_count[MAX_WINDOWS];

@@ -5,6 +5,8 @@
 
 DirtyRect g_window_outer_cache[MAX_WINDOWS];
 DirtyRect g_window_client_cache[MAX_WINDOWS];
+DirtyRect g_window_cover_rects[MAX_WINDOWS][3];
+int g_window_cover_count[MAX_WINDOWS] = {};
 bool g_window_visible_cache[MAX_WINDOWS];
 DirtyRect g_window_visible_regions[MAX_WINDOWS][MAX_VISIBLE_REGIONS];
 int g_window_visible_region_count[MAX_WINDOWS];
@@ -15,6 +17,7 @@ void refresh_window_cache()
     for (int i = 0; i < MAX_WINDOWS; i++) {
         g_window_outer_cache[i] = {0, 0, 0, 0};
         g_window_client_cache[i] = {0, 0, 0, 0};
+        g_window_cover_count[i] = 0;
         g_window_visible_cache[i] = false;
         g_window_visible_region_count[i] = 0;
     }
@@ -22,6 +25,7 @@ void refresh_window_cache()
         g_window_visible_cache[i] = is_window_visible(g_windows[i]);
         g_window_outer_cache[i] = window_outer_bounds(g_windows[i]);
         g_window_client_cache[i] = window_visible_client_bounds(g_windows[i]);
+        get_window_opaque_cover_rects(g_windows[i], g_window_cover_rects[i], &g_window_cover_count[i]);
     }
 }
 
@@ -138,11 +142,10 @@ void refresh_window_visible_regions()
             const Window &cover = g_windows[above];
             if (!g_window_visible_cache[above] || !cover.buffer || cover.transparent)
                 continue;
-            DirtyRect cover_rects[3];
-            int cover_rect_count = 0;
-            get_window_opaque_cover_rects(cover, cover_rects, &cover_rect_count);
-            for (int c = 0; c < cover_rect_count; c++) {
-                if (!subtract_region_list(regions, &region_count, cover_rects[c])) {
+            if (!dirty_rects_intersect(g_window_outer_cache[i], g_window_outer_cache[above]))
+                continue;
+            for (int c = 0; c < g_window_cover_count[above]; c++) {
+                if (!subtract_region_list(regions, &region_count, g_window_cover_rects[above][c])) {
                     g_window_visible_region_overflow[i] = true;
                     region_count = 0;
                     break;
@@ -169,11 +172,10 @@ int find_top_opaque_covering_window(const DirtyRect &r)
         const Window &w = g_windows[i];
         if (!g_window_visible_cache[i] || w.transparent || !w.buffer)
             continue;
-        DirtyRect cover_rects[3];
-        int cover_rect_count = 0;
-        get_window_opaque_cover_rects(w, cover_rects, &cover_rect_count);
-        for (int c = 0; c < cover_rect_count; c++) {
-            if (rect_contains(cover_rects[c], r))
+        if (!dirty_rects_intersect(g_window_outer_cache[i], r))
+            continue;
+        for (int c = 0; c < g_window_cover_count[i]; c++) {
+            if (rect_contains(g_window_cover_rects[i][c], r))
                 return i;
         }
     }
