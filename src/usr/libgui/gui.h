@@ -350,6 +350,11 @@ bool gui_intersect_rect(int x1, int y1, int w1, int h1, int x2, int y2, int w2, 
                         int *oh);
 bool gui_load_file(const char *path, uint8_t **out_data, uint32_t *out_size);
 Registry *gui_registry(void);
+// Ask the WM to switch the persistent-storage mode (STORAGE_MODE_* in uapi/fs.h)
+// by publishing a storage request into the registry. Shared by preferences and
+// latitude so the seq/fence protocol lives in one place. Returns false on a bad
+// registry or out-of-range mode.
+bool gui_request_storage_mode(Registry *registry, int new_mode);
 void gui_apply_theme(GuiThemeMode mode);
 bool gui_sync_theme_from_registry(void);
 int gui_ui_scale_pct(void);

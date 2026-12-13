@@ -40,18 +40,6 @@ static int days_in_month(int year, int month)
     return days[month - 1];
 }
 
-static int weekday(int year, int month, int day)
-{
-    static const int t[] = {0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4};
-    if (month < 1 || month > 12)
-        month = 1;
-    int y = year;
-    int m = month;
-    int d = day;
-    y -= m < 3;
-    return (y + y / 4 - y / 100 + y / 400 + t[m - 1] + d) % 7;
-}
-
 static void calendar_init(CalendarState *state)
 {
     if (!state)
@@ -268,7 +256,7 @@ static void draw_calendar(Surface *win, CalendarApp *app)
     if (extra_y > 0)
         cells_y += extra_y / 2;
 
-    int start_wd = weekday(state->year, state->month, 1);
+    int start_wd = app_weekday(state->year, state->month, 1);
     int dim = days_in_month(state->year, state->month);
 
     int prev_m = state->month - 1;
@@ -474,7 +462,7 @@ static void calendar_event(App *app, const Event *ev)
             int row = -1, col = -1;
             find_day_at(rects, ev->mouse.x, ev->mouse.y, &row, &col);
             if (row >= 0 && col >= 0) {
-                int start_wd = weekday(state->year, state->month, 1);
+                int start_wd = app_weekday(state->year, state->month, 1);
                 int clicked_day = row * 7 + col - start_wd + 1;
                 int dim = days_in_month(state->year, state->month);
 

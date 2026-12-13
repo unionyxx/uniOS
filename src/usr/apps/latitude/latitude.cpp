@@ -187,8 +187,7 @@ struct AppState
     bool path_focused;
     bool search_focused;
 
-    uint64_t last_project_click_ticks;
-    int last_project_click_row;
+    AppDoubleClick project_click;
 
     // Transient interaction state: brief pressed flash for the toolbar
     // buttons and a two-step confirm before discarding unsaved changes.
@@ -585,17 +584,6 @@ static void clear_field_focus(AppState *state)
     state->search_focused = false;
 }
 
-static bool request_storage_mode_change(Registry *registry, int new_mode)
-{
-    if (!registry || new_mode < STORAGE_MODE_OFF || new_mode > STORAGE_MODE_WRITABLE)
-        return false;
-    registry->storage_request_mode = (uint32_t)new_mode;
-    asm volatile("sfence" ::: "memory");
-    registry->storage_request_generation = registry->storage_request_generation + 1u;
-    asm volatile("sfence" ::: "memory");
-    return true;
-}
-
 static bool ensure_writable_storage(AppState *state, const char *path)
 {
     if (!path_is_storage_path(path))
@@ -603,7 +591,7 @@ static bool ensure_writable_storage(AppState *state, const char *path)
     if (get_storage_mode() == STORAGE_MODE_WRITABLE)
         return true;
 
-    request_storage_mode_change(gui_registry(), STORAGE_MODE_WRITABLE);
+    gui_request_storage_mode(gui_registry(), STORAGE_MODE_WRITABLE);
     for (int i = 0; i < 12; i++) {
         sleep_ms(20);
         if (get_storage_mode() == STORAGE_MODE_WRITABLE)
@@ -3694,15 +3682,12 @@ static void latitude_event(App *app, const Event *ev)
                 state->needs_redraw = true;
             } else if (target == HOVER_PROJECT_ROW && state->project_hovered >= 0) {
                 uint64_t now = get_ticks();
-                bool double_click = state->last_project_click_row == state->project_hovered &&
-                                    now - state->last_project_click_ticks < 450;
+                bool double_click = app_double_click(&state->project_click, state->project_hovered, now, 450);
                 state->project_selected = state->project_hovered;
                 state->focus = FOCUS_PROJECT;
                 clear_field_focus(state);
                 if (double_click)
                     open_project_row(state, state->project_hovered);
-                state->last_project_click_row = state->project_hovered;
-                state->last_project_click_ticks = now;
                 state->needs_redraw = true;
             } else if (target == HOVER_OUTLINE_ROW && state->outline_hovered >= 0) {
                 jump_to_outline(state, state->outline_hovered);
@@ -3736,7 +3721,7 @@ extern "C" int main()
     state->project_selected = -1;
     state->project_hovered = -1;
     state->outline_hovered = -1;
-    state->last_project_click_row = -1;
+    app_double_click_reset(&state->project_click);
     state->focus = FOCUS_EDITOR;
     state->needs_redraw = true;
     state->gutter_enabled = app_setting_load_int("latitude_gutter", 1) != 0;

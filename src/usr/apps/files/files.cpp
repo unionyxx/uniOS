@@ -115,8 +115,7 @@ struct AppState
     bool load_failed;
     char current_path[512];
     char status[160];
-    uint64_t last_click_ticks;
-    int last_click_row;
+    AppDoubleClick click;
     DialogMode dialog_mode;
     char dialog_title[64];
     WidgetDialog dialog;
@@ -479,14 +478,6 @@ static bool resolve_destination_path(const AppState *state, const FileRow *row, 
         dst[dst_size - 1] = '\0';
     }
     return true;
-}
-
-static void reset_click_tracking(AppState *state)
-{
-    if (!state)
-        return;
-    state->last_click_row = -1;
-    state->last_click_ticks = 0;
 }
 
 static bool copy_file_stream(const char *src, const char *dst, char *error, size_t error_size)
@@ -902,7 +893,7 @@ static void load_directory(AppState *state)
     state->load_failed = false;
     state->scroll_y = 0;
     clear_thumbs(state);
-    reset_click_tracking(state);
+    app_double_click_reset(&state->click);
     if (state->volume_home || state->current_path[0] == '\0')
         return;
 
@@ -994,7 +985,7 @@ static void activate_place(AppState *state, int place_index)
 {
     if (!state || place_index < 0 || place_index >= MAX_PLACES)
         return;
-    reset_click_tracking(state);
+    app_double_click_reset(&state->click);
     if (state->storage_mode == STORAGE_MODE_OFF) {
         set_status(state, "Storage is off");
         state->needs_redraw = true;
@@ -1055,7 +1046,7 @@ static void enter_volume(AppState *state, int index)
 {
     if (!state || index < 0 || index >= state->volume_count)
         return;
-    reset_click_tracking(state);
+    app_double_click_reset(&state->click);
     state->active_volume = index;
     strncpy(state->current_path, state->volumes[index].mount_path, sizeof(state->current_path) - 1);
     state->current_path[sizeof(state->current_path) - 1] = '\0';
@@ -1888,7 +1879,7 @@ static void navigate_up(AppState *state)
 {
     if (state->volume_home)
         return;
-    reset_click_tracking(state);
+    app_double_click_reset(&state->click);
     if (state->active_volume >= 0 && state->active_volume < state->volume_count &&
         strcmp(state->current_path, state->volumes[state->active_volume].mount_path) == 0) {
         state->volume_home = true;
@@ -2561,9 +2552,7 @@ static void files_event(App *app, const Event *ev)
                     if (!widget_contains(cache->row_rects[i], ev->mouse.x, ev->mouse.y))
                         continue;
                     uint64_t now = get_ticks();
-                    bool double_click = (state->last_click_row == i) && (now - state->last_click_ticks < 400);
-                    state->last_click_row = i;
-                    state->last_click_ticks = now;
+                    bool double_click = app_double_click(&state->click, i, now, 400);
                     if (state->volume_home) {
                         state->selected_volume_row = i;
                         state->needs_redraw = true;
@@ -2702,7 +2691,7 @@ extern "C" int main()
 
     state->active_volume = -1;
     state->selected_row = -1;
-    state->last_click_row = -1;
+    app_double_click_reset(&state->click);
     state->menu_target_row = -1;
     state->menu_target_volume = -1;
     state->volume_home = true;

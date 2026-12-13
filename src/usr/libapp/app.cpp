@@ -544,3 +544,33 @@ bool app_setting_save_int(const char *key, int value)
         return false;
     return cfg_save_int(APP_SETTINGS_CONFIG_PATH, key, value);
 }
+
+// --- Shared app utilities -----------------------------------------------------
+
+int app_weekday(int year, int month, int day)
+{
+    static const int t[] = {0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4};
+    if (month < 1 || month > 12)
+        month = 1;
+    int y = year;
+    y -= month < 3;
+    return (y + y / 4 - y / 100 + y / 400 + t[month - 1] + day) % 7;
+}
+
+bool app_double_click(AppDoubleClick *t, int item, uint64_t now_ticks, uint64_t threshold_ticks)
+{
+    if (!t)
+        return false;
+    bool is_double = (t->last_item == item) && (now_ticks - t->last_ticks < threshold_ticks);
+    t->last_item = item;
+    t->last_ticks = now_ticks;
+    return is_double;
+}
+
+void app_double_click_reset(AppDoubleClick *t)
+{
+    if (!t)
+        return;
+    t->last_item = -1;
+    t->last_ticks = 0;
+}

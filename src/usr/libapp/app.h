@@ -150,6 +150,27 @@ uint32_t app_edit_shortcut(const Event *ev);
 int app_setting_load_int(const char *key, int fallback);
 bool app_setting_save_int(const char *key, int value);
 
+// --- Shared app utilities -----------------------------------------------------
+
+// Day of week for a (proleptic Gregorian) date: 0 = Sunday .. 6 = Saturday
+// (Sakamoto's method). Out-of-range months clamp to January. Shared by calendar
+// and clock so the algorithm is not re-implemented per app.
+int app_weekday(int year, int month, int day);
+
+// Double-click detection over a list of items. Feed each click's item index and
+// timestamp; it returns true when the click completes a double-click (same item
+// within threshold_ticks of the previous click) and records the click for next
+// time. The threshold is caller-supplied (in get_ticks units) so each app keeps
+// its own feel. Reset when the list/context changes so a stale item cannot pair.
+typedef struct AppDoubleClick
+{
+    int last_item;
+    uint64_t last_ticks;
+} AppDoubleClick;
+
+bool app_double_click(AppDoubleClick *t, int item, uint64_t now_ticks, uint64_t threshold_ticks);
+void app_double_click_reset(AppDoubleClick *t);
+
 #ifdef __cplusplus
 }
 #endif

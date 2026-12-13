@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <uapi/fs.h>
 #include <uapi/syscalls.h>
 #include <unistd.h>
 
@@ -2104,6 +2105,17 @@ Registry *gui_registry(void)
         }
     }
     return g_registry;
+}
+
+bool gui_request_storage_mode(Registry *registry, int new_mode)
+{
+    if (!registry || new_mode < STORAGE_MODE_OFF || new_mode > STORAGE_MODE_WRITABLE)
+        return false;
+    registry->storage_request_mode = (uint32_t)new_mode;
+    asm volatile("sfence" ::: "memory");
+    registry->storage_request_generation = registry->storage_request_generation + 1u;
+    asm volatile("sfence" ::: "memory");
+    return true;
 }
 
 void gui_apply_theme(GuiThemeMode mode)

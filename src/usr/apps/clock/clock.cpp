@@ -337,18 +337,6 @@ static double dial_step(double from, double to)
     return d;
 }
 
-static int weekday(uint16_t year, uint8_t month, uint8_t day)
-{
-    static const int t[] = {0, 3, 2, 5, 0, 3, 5, 1, 4, 6, 2, 4};
-    int y = (int)year;
-    int m = (int)month;
-    int d = (int)day;
-    if (m < 1 || m > 12)
-        m = 1;
-    y -= m < 3;
-    return (y + y / 4 - y / 100 + y / 400 + t[m - 1] + d) % 7;
-}
-
 struct ClockCache
 {
     uint32_t *buffer;
@@ -447,7 +435,7 @@ static void draw_clock_text(Surface *win, int cx, int cy, int face_r, const SysT
     static const char *months[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
     static const char *weekdays[] = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
 
-    int wd = weekday(time->year, time->month, time->day);
+    int wd = app_weekday(time->year, time->month, time->day);
     int mi = (int)time->month;
     if (mi < 1 || mi > 12)
         mi = 1;

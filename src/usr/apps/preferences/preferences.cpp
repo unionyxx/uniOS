@@ -539,19 +539,6 @@ static void set_session_only_status(PreferencesState *state, const char *session
     }
 }
 
-static bool request_storage_mode_change(Registry *registry, int new_mode)
-{
-    if (!registry)
-        return false;
-    if (new_mode < STORAGE_MODE_OFF || new_mode > STORAGE_MODE_WRITABLE)
-        return false;
-    registry->storage_request_mode = (uint32_t)new_mode;
-    asm volatile("sfence" ::: "memory");
-    registry->storage_request_generation = registry->storage_request_generation + 1u;
-    asm volatile("sfence" ::: "memory");
-    return true;
-}
-
 static bool persist_system_settings(const PreferencesState &state)
 {
     char config[512];
@@ -1426,7 +1413,7 @@ static void preferences_event(App *app, const Event *ev)
                     }
                     int seg_index = -1;
                     if (widget_segment_event(&st->storage, ev, 3, &seg_index) & WIDGET_CLICKED) {
-                        if (request_storage_mode_change(registry, seg_index))
+                        if (gui_request_storage_mode(registry, seg_index))
                             snprintf(state->status, sizeof(state->status), "Storage Mode update requested");
                         else
                             snprintf(state->status, sizeof(state->status), "Failed to update Storage Mode");
