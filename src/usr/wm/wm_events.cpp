@@ -16,8 +16,12 @@ static void cycle_user_window_focus(Registry *registry)
         return;
     int current = find_registry_focused_user_window(registry);
     int count = g_window_count - WM_FIRST_USER_WINDOW;
+    // With no focused user window current is -1; map that to a base of -1 so
+    // the first step lands on the bottom user slot instead of wrapping through
+    // a negative remainder.
+    int base = current >= WM_FIRST_USER_WINDOW ? current - WM_FIRST_USER_WINDOW : -1;
     for (int step = 1; step <= count; step++) {
-        int index = WM_FIRST_USER_WINDOW + ((current - WM_FIRST_USER_WINDOW + step) % count);
+        int index = WM_FIRST_USER_WINDOW + ((base + step) % count);
         if (is_window_visible(g_windows[index]) && is_user_window(g_windows[index])) {
             focus_window(index, true);
             return;
