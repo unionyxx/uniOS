@@ -149,10 +149,12 @@ struct AppState
     int project_first_row;
     int project_visible_rows;
     char project_path[512];
+    WidgetScrollView project_scroll;
 
     Vec<OutlineRow> outline_rows;
     int outline_hovered;
     int outline_first_row;
+    WidgetScrollView outline_scroll;
 
     int cursor_line;
     int cursor_col;
@@ -2523,6 +2525,17 @@ static int latitude_project_area_bottom(const AppState *state, Rect sidebar)
     return project_area_bottom;
 }
 
+// The sidebar lists render by row index, but the shared scroll views work in
+// pixels (one row per pitch). Translate the scroll offsets back to first rows.
+static void latitude_sync_sidebar_rows(AppState *state)
+{
+    int pitch = gui_app_nav_h() + gui_app_row_gap();
+    if (pitch <= 0)
+        return;
+    state->project_first_row = state->project_scroll.scroll_y / pitch;
+    state->outline_first_row = state->outline_scroll.scroll_y / pitch;
+}
+
 static void draw_latitude(Surface *win, AppState *state, LatitudeRects *rects)
 {
     if (!win || !state || !state->buffer || !rects)
@@ -2655,18 +2668,30 @@ static void draw_latitude(Surface *win, AppState *state, LatitudeRects *rects)
 
     // Record how many project rows actually fit so keyboard paging uses the
     // real page size instead of an editor-derived estimate.
+    int row_pitch = gui_app_nav_h() + gui_app_row_gap();
     {
-        int pitch = gui_app_nav_h() + gui_app_row_gap();
         int fits = 0;
-        for (int yy = sy; yy + gui_app_nav_h() <= project_area_bottom; yy += pitch)
+        for (int yy = sy; yy + gui_app_nav_h() <= project_area_bottom; yy += row_pitch)
             fits++;
         state->project_visible_rows = fits > 0 ? fits : 1;
     }
 
+    // Shared scroll view for the project list: rows map to pixels (one row per
+    // pitch), so the wheel/thumb/track and the scrollbar come from the widget.
+    int project_rows_top = sy;
+    state->project_scroll.row_h = row_pitch;
+    state->project_scroll.scroll_y = state->project_first_row * row_pitch;
+    widget_scroll_view_configure(&state->project_scroll,
+                                 gui_rect_make(rects->sidebar_rect.x, project_rows_top, rects->sidebar_rect.w,
+                                               project_area_bottom - project_rows_top),
+                                 rects->sidebar_rect.w, project_count_of(state) * row_pitch);
+    state->project_first_row = state->project_scroll.scroll_y / row_pitch;
+    int project_sb = widget_scroll_view_max_y(&state->project_scroll) > 0 ? gui_scrollbar_w() : 0;
+
     for (int i = state->project_first_row; i < project_count_of(state) && sy + gui_app_nav_h() <= project_area_bottom;
          i++) {
         rects->project_rows[i] = gui_rect_make(rects->sidebar_rect.x + row_inset, sy,
-                                               rects->sidebar_rect.w - row_inset * 2, gui_app_nav_h());
+                                               rects->sidebar_rect.w - row_inset * 2 - project_sb, gui_app_nav_h());
         FileKind kind = state->project_rows[i].kind;
         GuiGlyphKind glyph = state->project_rows[i].is_dir
                                  ? (state->project_rows[i].parent ? GUI_GLYPH_ARROW_UP : GUI_GLYPH_FOLDER)
@@ -2679,6 +2704,7 @@ static void draw_latitude(Surface *win, AppState *state, LatitudeRects *rects)
                               i == state->project_selected, i == state->project_hovered, muted);
         sy += gui_app_nav_h() + gui_app_row_gap();
     }
+    widget_scroll_view_draw(&state->project_scroll, win);
 
     int outline_y = project_area_bottom + gui_space_1();
     gui_draw_separator_h(win, rects->sidebar_rect.x + gui_space_2(), outline_y - gui_space_1(),
@@ -2687,10 +2713,20 @@ static void draw_latitude(Surface *win, AppState *state, LatitudeRects *rects)
                                  rects->sidebar_rect.w - gui_space_3(), "Outline");
 
     sy = outline_y + outline_header_h;
-    for (int i = state->outline_first_row;
-         i < outline_count_of(state) && sy + gui_app_nav_h() < rects->sidebar_rect.y + rects->sidebar_rect.h; i++) {
+    int outline_rows_top = sy;
+    int sidebar_bottom = rects->sidebar_rect.y + rects->sidebar_rect.h;
+    state->outline_scroll.row_h = row_pitch;
+    state->outline_scroll.scroll_y = state->outline_first_row * row_pitch;
+    widget_scroll_view_configure(&state->outline_scroll,
+                                 gui_rect_make(rects->sidebar_rect.x, outline_rows_top, rects->sidebar_rect.w,
+                                               sidebar_bottom - outline_rows_top),
+                                 rects->sidebar_rect.w, outline_count_of(state) * row_pitch);
+    state->outline_first_row = state->outline_scroll.scroll_y / row_pitch;
+    int outline_sb = widget_scroll_view_max_y(&state->outline_scroll) > 0 ? gui_scrollbar_w() : 0;
+
+    for (int i = state->outline_first_row; i < outline_count_of(state) && sy + gui_app_nav_h() < sidebar_bottom; i++) {
         rects->outline_rows[i] = gui_rect_make(rects->sidebar_rect.x + row_inset, sy,
-                                               rects->sidebar_rect.w - row_inset * 2, gui_app_nav_h());
+                                               rects->sidebar_rect.w - row_inset * 2 - outline_sb, gui_app_nav_h());
         char detail_line[32];
         snprintf(detail_line, sizeof(detail_line), "Line %d", state->outline_rows[i].line + 1);
         gui_app_draw_badged_row(win, rects->outline_rows[i].x, rects->outline_rows[i].y, rects->outline_rows[i].w,
@@ -2699,6 +2735,7 @@ static void draw_latitude(Surface *win, AppState *state, LatitudeRects *rects)
                                 i == state->outline_hovered, false);
         sy += gui_app_nav_h() + gui_app_row_gap();
     }
+    widget_scroll_view_draw(&state->outline_scroll, win);
 
     // Editor well: flush with the sidebar divider and the window edges, tone
     // alone separates it from the headerband — no floating rounded panel.
@@ -3510,6 +3547,8 @@ static void latitude_event(App *app, const Event *ev)
     switch (ev->type) {
         case EVT_UNFOCUS:
         case EVT_MOUSE_LEAVE: {
+            widget_scroll_view_event(&state->project_scroll, ev);
+            widget_scroll_view_event(&state->outline_scroll, ev);
             bool changed = state->hovered != HOVER_NONE || state->project_hovered >= 0 || state->outline_hovered >= 0;
             state->hovered = HOVER_NONE;
             state->project_hovered = -1;
@@ -3525,6 +3564,16 @@ static void latitude_event(App *app, const Event *ev)
                 drag_editor(state, rects, ev->mouse.x, ev->mouse.y);
                 break;
             }
+            // Sidebar scrollbar thumb drag / hover.
+            int sb_rc = widget_scroll_view_event(&state->project_scroll, ev) |
+                        widget_scroll_view_event(&state->outline_scroll, ev);
+            if (state->project_scroll.dragging_v || state->outline_scroll.dragging_v) {
+                latitude_sync_sidebar_rows(state);
+                app_invalidate_all(state->app);
+                break;
+            }
+            if (sb_rc & WIDGET_CHANGED)
+                app_invalidate_all(state->app);
             HoverTarget previous = state->hovered;
             int previous_project_hovered = state->project_hovered;
             int previous_outline_hovered = state->outline_hovered;
@@ -3541,6 +3590,12 @@ static void latitude_event(App *app, const Event *ev)
         case EVT_MOUSE_UP: {
             if (ev->mouse.button != 1)
                 break;
+            if ((widget_scroll_view_event(&state->project_scroll, ev) |
+                 widget_scroll_view_event(&state->outline_scroll, ev)) &
+                WIDGET_CHANGED) {
+                latitude_sync_sidebar_rows(state);
+                app_invalidate_all(state->app);
+            }
             if (state->selecting) {
                 state->selecting = false;
                 app_invalidate_all(state->app);
@@ -3564,17 +3619,12 @@ static void latitude_event(App *app, const Event *ev)
                 app_invalidate_all(state->app);
             } else if (widget_contains(rects->sidebar_rect, ev->mouse.x, ev->mouse.y)) {
                 int project_area_bottom = latitude_project_area_bottom(state, rects->sidebar_rect);
-
-                if (ev->mouse.y < project_area_bottom) {
-                    state->project_first_row += ev->mouse.scroll_y < 0 ? 3 : -3;
-                    state->project_first_row =
-                        clamp_int(state->project_first_row, 0, max_int(0, project_count_of(state) - 1));
-                } else {
-                    state->outline_first_row += ev->mouse.scroll_y < 0 ? 3 : -3;
-                    state->outline_first_row =
-                        clamp_int(state->outline_first_row, 0, max_int(0, outline_count_of(state) - 1));
+                WidgetScrollView *sv =
+                    ev->mouse.y < project_area_bottom ? &state->project_scroll : &state->outline_scroll;
+                if (widget_scroll_view_event(sv, ev) & WIDGET_CHANGED) {
+                    latitude_sync_sidebar_rows(state);
+                    app_invalidate_all(state->app);
                 }
-                app_invalidate_all(state->app);
             }
             break;
         }
@@ -3585,6 +3635,15 @@ static void latitude_event(App *app, const Event *ev)
             if (state->help.open) {
                 if (widget_help_event(&state->help, ev))
                     app_invalidate_all(state->app);
+                break;
+            }
+            // Sidebar scrollbar thumb grab / track page-jump takes priority over
+            // row/content clicks; off the scrollbar the widgets report nothing.
+            if ((widget_scroll_view_event(&state->project_scroll, ev) |
+                 widget_scroll_view_event(&state->outline_scroll, ev)) &
+                WIDGET_CHANGED) {
+                latitude_sync_sidebar_rows(state);
+                app_invalidate_all(state->app);
                 break;
             }
             HoverTarget target = update_hover(state, rects, ev->mouse.x, ev->mouse.y);
