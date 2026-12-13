@@ -94,6 +94,11 @@ KTEST(fd_table_thread_create_shares_parent_table)
 
     // Reap the throwaway thread (futex-ktest pattern: it never ran
     // process_exit; the reaper releases its fd-table reference by itself).
+    // IRQs off across the zombify + reap: the tick-driven kernel-zombie
+    // reaper steals unwaited pid-0 zombies, so without this guard a timer
+    // IRQ between the Zombie store and waitpid frees the child first and
+    // the sever writes below land in freed memory.
+    const uint64_t reap_flags = interrupts_save_disable();
     if (thread) {
         scheduler_remove_from_ready_queue(thread);
         thread->state = ProcessState_Zombie;
@@ -108,10 +113,10 @@ KTEST(fd_table_thread_create_shares_parent_table)
         thread->vmalist = nullptr;
         thread->page_table = nullptr;
     }
-    // Reap immediately: the kernel-zombie reaper steals unwaited zombies
-    // during a yield (futex-ktest pattern).
     int32_t status = 0;
-    KTEST_EXPECT_EQ(process_waitpid(tid, &status, 0), tid);
+    const int64_t reaped = process_waitpid(tid, &status, 0);
+    interrupts_restore(reap_flags);
+    KTEST_EXPECT_EQ(reaped, tid);
 
     free(stack);
     parent->page_table = orig_page_table;

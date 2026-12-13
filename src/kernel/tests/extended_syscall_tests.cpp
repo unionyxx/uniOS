@@ -246,6 +246,13 @@ KTEST(extended_syscalls_futex)
     Process *child = process_find_by_pid(static_cast<uint64_t>(thread_pid));
     KTEST_EXPECT(child != nullptr);
     scheduler_remove_from_ready_queue(child);
+    // Hand-zombified children of the pid-0 kernel task are also fair game for
+    // the tick-driven kernel-zombie reaper: a timer IRQ landing between the
+    // Zombie store and our waitpid steals (and frees) the child, so waitpid
+    // returns -1 and the sever writes below land in freed memory. ktests run
+    // UP before SMP bring-up, so holding IRQs off across the surgery and the
+    // reap makes the span atomic against the reaper.
+    const uint64_t reap_flags = interrupts_save_disable();
     child->state = ProcessState_Zombie;
     // The thread never exits through SYS_THREAD_EXIT, so its TLS mapping
     // must leave by hand: the head restore below would drop the VMA node
@@ -263,6 +270,7 @@ KTEST(extended_syscalls_futex)
 
     int32_t status = 0;
     int64_t reaped_pid = process_waitpid(thread_pid, &status, 0);
+    interrupts_restore(reap_flags);
     KTEST_EXPECT_EQ(reaped_pid, thread_pid);
 
     free(stack);
@@ -303,6 +311,10 @@ KTEST(extended_syscalls_thread_create)
 
     // pull it out of the run queues before the scheduler ever touches it
     scheduler_remove_from_ready_queue(child);
+    // IRQs off across the zombify + reap: the tick-driven kernel-zombie
+    // reaper must not steal this pid-0 child before our waitpid (see the
+    // futex ktest above for the full race).
+    const uint64_t reap_flags = interrupts_save_disable();
     child->state = ProcessState_Zombie;
     // The thread never runs or exits: its TLS mapping (installed at
     // create) must leave by hand or the node-PTE pair outlives the test.
@@ -314,6 +326,7 @@ KTEST(extended_syscalls_thread_create)
 
     int32_t status = 0;
     int64_t reaped_pid = process_waitpid(thread_pid, &status, 0);
+    interrupts_restore(reap_flags);
     KTEST_EXPECT_EQ(reaped_pid, thread_pid);
 
     free(stack);
@@ -648,6 +661,9 @@ KTEST(extended_syscalls_epoll_wake)
     KTEST_EXPECT(child != nullptr);
     if (child) {
         scheduler_remove_from_ready_queue(child);
+        // IRQs off across the zombify + reap so the tick-driven kernel-zombie
+        // reaper cannot steal this pid-0 child before our waitpid.
+        const uint64_t reap_flags = interrupts_save_disable();
         child->state = ProcessState_Zombie;
         // The writer never exits through SYS_THREAD_EXIT and never touches
         // user memory again: drain its TLS mapping by hand, then sever its
@@ -661,6 +677,7 @@ KTEST(extended_syscalls_epoll_wake)
         child->page_table = nullptr;
         int32_t status = 0;
         int64_t reaped = process_waitpid(thread_pid, &status, 0);
+        interrupts_restore(reap_flags);
         KTEST_EXPECT_EQ(reaped, thread_pid);
     }
 
