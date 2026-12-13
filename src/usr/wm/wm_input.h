@@ -17,10 +17,10 @@ int system_window_hit(int px, int py);
 bool pointer_blocked_by_shell_overlay(int px, int py);
 
 // Client event delivery.
-void post_mouse_event_to_window(const Window &w, EventType type, int px, int py, uint8_t button, int8_t scroll_y = 0);
+void post_mouse_event_to_window(const Window &w, EventType type, int px, int py, uint8_t button, int8_t scroll_x = 0,
+                                int8_t scroll_y = 0);
 void post_key_event_to_window(const Window &w, EventType type, char c, uint8_t scancode);
 void post_plain_event_to_window(const Window &w, EventType type);
-void post_scroll_event_to_window(const Window &w);
 
 // Pointer tracking.
 void apply_mouse_move(Registry *registry, int new_mouse_x, int new_mouse_y);

@@ -220,9 +220,6 @@ void apply_window_bounds_now(Window &w, int x, int y, int width, int height, boo
         capture_shell_backdrop_for_rect(old_covered, gui_registry());
         capture_shell_backdrop_for_rect(new_covered, gui_registry());
 
-        if (size_changed && clamp_window_scroll(w))
-            publish_window_scroll(w);
-
         bool moved_fast = false;
         if (moved && !size_changed && !w.transparent && g_input.pointer_down && g_input.drag_edges == RESIZE_NONE &&
             g_input.drag_index >= WM_FIRST_USER_WINDOW && g_input.drag_index < g_window_count &&

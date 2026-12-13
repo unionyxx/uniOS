@@ -122,9 +122,8 @@ void draw_window_client_clipped(Surface *dst, const Window &w, const DirtyRect &
         // clients publish a resized buffer only once it is fully drawn, and
         // the compositor flips the bounds only to the acknowledged size. The
         // valid source region is therefore the mapped buffer itself — no
-        // committed-size tracking, no anchoring, no scaling. Scrolled
-        // (content-sized) windows read their visible slice via the scroll
-        // offset; everything else copies 1:1.
+        // committed-size tracking, no anchoring, no scaling. Clients scroll
+        // inside their own viewport, so the blit is always 1:1.
         //
         // During a resize the compositor reads from the WM-owned snapshot
         // (selected below), not the live backing the client may have already
@@ -132,18 +131,18 @@ void draw_window_client_clipped(Surface *dst, const Window &w, const DirtyRect &
         // dimensions so the blit covers the full visible bounds; without this
         // a shrunk live backing over-clamps copy_w/copy_h and the exposed
         // edges show only the fill color (black rectangles on bottom/right).
-        int content_w_px = w.buffer_w;
-        int content_h_px = w.buffer_h;
+        int buffer_w_px = w.buffer_w;
+        int buffer_h_px = w.buffer_h;
         if (w.resize_configure_pending && w.resize_snapshot.buffer) {
-            content_w_px = static_cast<int>(w.resize_snapshot.width);
-            content_h_px = w.resize_snapshot_y0 + static_cast<int>(w.resize_snapshot.height);
+            buffer_w_px = static_cast<int>(w.resize_snapshot.width);
+            buffer_h_px = static_cast<int>(w.resize_snapshot.height);
         } else if (w.transparent && w.commit_snapshot.buffer) {
-            content_w_px = static_cast<int>(w.commit_snapshot.width);
-            content_h_px = static_cast<int>(w.commit_snapshot.height);
+            buffer_w_px = static_cast<int>(w.commit_snapshot.width);
+            buffer_h_px = static_cast<int>(w.commit_snapshot.height);
         }
 
-        src_x = copy_x - client_left + w.scroll_x;
-        src_y = copy_y - client_top + w.scroll_y;
+        src_x = copy_x - client_left;
+        src_y = copy_y - client_top;
 
         if (src_x < 0) {
             int delta = -src_x;
@@ -157,10 +156,10 @@ void draw_window_client_clipped(Surface *dst, const Window &w, const DirtyRect &
             copy_h -= delta;
             src_y = 0;
         }
-        if (src_x + copy_w > content_w_px)
-            copy_w = content_w_px - src_x;
-        if (src_y + copy_h > content_h_px)
-            copy_h = content_h_px - src_y;
+        if (src_x + copy_w > buffer_w_px)
+            copy_w = buffer_w_px - src_x;
+        if (src_y + copy_h > buffer_h_px)
+            copy_h = buffer_h_px - src_y;
         if (copy_w < 0)
             copy_w = 0;
         if (copy_h < 0)
@@ -380,27 +379,23 @@ void draw_window_client_clipped(Surface *dst, const Window &w, const DirtyRect &
     const uint32_t *blit_buffer = w.buffer;
     int blit_w = w.buffer_w;
     int blit_h = w.buffer_h;
-    int blit_y0 = 0;
     if (w.resize_configure_pending && w.resize_snapshot.buffer &&
-        static_cast<int>(w.resize_snapshot.width) >= src_x + copy_w && src_y >= w.resize_snapshot_y0 &&
-        src_y + copy_h <= w.resize_snapshot_y0 + static_cast<int>(w.resize_snapshot.height)) {
+        static_cast<int>(w.resize_snapshot.width) >= src_x + copy_w &&
+        src_y + copy_h <= static_cast<int>(w.resize_snapshot.height)) {
         blit_buffer = w.resize_snapshot.buffer;
         blit_w = static_cast<int>(w.resize_snapshot.pitch / 4);
         blit_h = static_cast<int>(w.resize_snapshot.height);
-        blit_y0 = w.resize_snapshot_y0;
     } else if (w.transparent && w.commit_snapshot.buffer &&
                static_cast<int>(w.commit_snapshot.width) >= src_x + copy_w &&
                src_y + copy_h <= static_cast<int>(w.commit_snapshot.height)) {
         blit_buffer = w.commit_snapshot.buffer;
         blit_w = static_cast<int>(w.commit_snapshot.pitch / 4);
         blit_h = static_cast<int>(w.commit_snapshot.height);
-        blit_y0 = 0;
     }
 
     if (w.transparent) {
         blit_alpha_blend_rect(&dst->buffer[static_cast<size_t>(copy_y) * dst_stride + copy_x], dst_stride,
-                              &blit_buffer[static_cast<size_t>(src_y - blit_y0) * blit_w + src_x], blit_w, copy_w,
-                              copy_h);
+                              &blit_buffer[static_cast<size_t>(src_y) * blit_w + src_x], blit_w, copy_w, copy_h);
         return;
     }
 
@@ -411,14 +406,14 @@ void draw_window_client_clipped(Surface *dst, const Window &w, const DirtyRect &
                                static_cast<uint32_t>(blit_w) * 4,
                                false,
                                0};
-        copy_surface_rect(dst, copy_x, copy_y, &src_surface, src_x, src_y - blit_y0, copy_w, copy_h);
+        copy_surface_rect(dst, copy_x, copy_y, &src_surface, src_x, src_y, copy_w, copy_h);
         return;
     }
 
     const int copy_right = copy_x + copy_w;
     for (int py = 0; py < copy_h; ++py) {
         const int dst_y = copy_y + py;
-        const int src_row_base = src_y + py - blit_y0;
+        const int src_row_base = src_y + py;
         if (dst_y < 0 || dst_y >= dst_height_int || src_row_base < 0 || src_row_base >= blit_h)
             continue;
 

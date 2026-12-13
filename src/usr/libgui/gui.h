@@ -273,7 +273,6 @@ int gui_wait_frame(uint64_t *frame_ticks, uint32_t *completed_sequence);
 int gui_poll_frame(uint64_t *frame_ticks, uint32_t *completed_sequence);
 int gui_window_set_min_size(int width, int height);
 int gui_window_get_min_size(int *width, int *height);
-int gui_set_content_size(Surface *s, int content_w, int content_h);
 // Declare the interactive (non-drag) rects of the unified headerbar band, in
 // client canvas coordinates. The WM forwards clicks/hovers landing in them to
 // this window instead of treating them as a titlebar drag. count 0 makes the
@@ -449,13 +448,11 @@ void gui_draw_panel_shadow_clipped(Surface *s, int32_t x, int32_t y, int32_t w, 
 // Modal dialog: scrim + shadow + panel + card header + body lines (or a text
 // field) + footer buttons. gui_dialog_layout computes every rect (panel width
 // is derived from the longest line); gui_draw_dialog renders the whole stack.
-// view_scroll_y supports scrolled app views (pass 0 otherwise).
-GuiDialogLayout gui_dialog_layout(int view_w, int view_h, int view_scroll_y, const char *const *lines, int line_count,
-                                  bool has_field);
-void gui_draw_dialog(Surface *s, int view_w, int view_h, int view_scroll_y, const GuiDialogLayout *layout,
-                     const char *title, const char *const *lines, int line_count, const char *field_value,
-                     const char *confirm_label, bool confirm_hovered, bool confirm_pressed, const char *cancel_label,
-                     bool cancel_hovered, bool cancel_pressed);
+GuiDialogLayout gui_dialog_layout(int view_w, int view_h, const char *const *lines, int line_count, bool has_field);
+void gui_draw_dialog(Surface *s, int view_w, int view_h, const GuiDialogLayout *layout, const char *title,
+                     const char *const *lines, int line_count, const char *field_value, const char *confirm_label,
+                     bool confirm_hovered, bool confirm_pressed, const char *cancel_label, bool cancel_hovered,
+                     bool cancel_pressed);
 
 // Vertical scrollbar: track + rounded thumb. thumb_offset is the thumb top
 // relative to the track top; pass hovered to brighten the thumb.

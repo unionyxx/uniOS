@@ -104,7 +104,6 @@ void resend_window_resize_configure(Window &w)
 void wm_resize_snapshot_release(Window &w)
 {
     gui_destroy_surface(&w.resize_snapshot);
-    w.resize_snapshot_y0 = 0;
 }
 
 // Copy a transparent system window's canvas (menubar, dock) into a WM-owned
@@ -141,9 +140,7 @@ void wm_commit_snapshot_release(Window &w)
 // Copy the window's backing into a WM-owned surface while the backing is
 // stable (configure post / ack). During the following redraw window the
 // compositor presents from this copy instead of the shared buffer the client
-// is overwriting. Very tall content backings are captured as a band around
-// the visible slice; a scroll outside the band falls back to the live buffer
-// for that frame.
+// is overwriting. Backings are viewport-sized, so the snapshot is a full copy.
 void wm_resize_snapshot_capture(Window &w)
 {
     if (!w.buffer || w.buffer_w <= 0 || w.buffer_h <= 0 || w.buffer_w > 8192) {
@@ -152,22 +149,6 @@ void wm_resize_snapshot_capture(Window &w)
     }
     int cw = w.buffer_w;
     int ch = w.buffer_h;
-    int y0 = 0;
-    // Always band: copy only the visible slice plus a margin, not the full
-    // content buffer.  For typical windows (buffer_h ≈ window_h) the band
-    // covers the whole buffer; for content-sized windows (file browser,
-    // scrollable lists) this avoids a multi-megabyte copy per configure.
-    int band_h = w.h + 256;
-    if (band_h < ch) {
-        if (band_h < 1)
-            band_h = 1;
-        y0 = w.scroll_y - 128;
-        if (y0 < 0)
-            y0 = 0;
-        if (y0 + band_h > ch)
-            y0 = ch - band_h;
-        ch = band_h;
-    }
     if (!w.resize_snapshot.buffer || static_cast<int>(w.resize_snapshot.width) != cw ||
         static_cast<int>(w.resize_snapshot.height) != ch) {
         gui_destroy_surface(&w.resize_snapshot);
@@ -179,7 +160,6 @@ void wm_resize_snapshot_capture(Window &w)
     const uint32_t dst_stride = w.resize_snapshot.pitch / 4;
     for (int y = 0; y < ch; y++) {
         memcpy(&w.resize_snapshot.buffer[static_cast<size_t>(y) * dst_stride],
-               &w.buffer[static_cast<size_t>(y + y0) * src_stride], static_cast<size_t>(cw) * sizeof(uint32_t));
+               &w.buffer[static_cast<size_t>(y) * src_stride], static_cast<size_t>(cw) * sizeof(uint32_t));
     }
-    w.resize_snapshot_y0 = y0;
 }

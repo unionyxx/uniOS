@@ -1252,7 +1252,7 @@ static void draw_dialog(Surface *win, AppState *state, LayoutCache *cache)
     int view_h = (int)win->height;
     bool is_help = state->dialog_mode == DIALOG_HELP;
 
-    widget_dialog_draw(win, &state->dialog, view_w, view_h, 0, state->dialog_title, is_help ? tips : nullptr,
+    widget_dialog_draw(win, &state->dialog, view_w, view_h, state->dialog_title, is_help ? tips : nullptr,
                        is_help ? (int)(sizeof(tips) / sizeof(tips[0])) : 0, is_help ? "Close" : "OK",
                        is_help ? nullptr : "Cancel");
 }

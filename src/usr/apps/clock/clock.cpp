@@ -677,7 +677,7 @@ static void clock_draw_help(Surface *canvas)
         "The analog face and digital readout show the same time",
         "Resize the window; the face follows the smaller axis",
     };
-    widget_help_draw(canvas, (int)canvas->width, (int)canvas->height, 0, "Clock Help", tips, 3);
+    widget_help_draw(canvas, (int)canvas->width, (int)canvas->height, "Clock Help", tips, 3);
 }
 
 static void clock_draw(App *app, Surface *canvas)

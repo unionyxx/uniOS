@@ -146,9 +146,9 @@ bool point_in_header_input(const Window &w, int px, int py)
         return false;
 
     // The rects live in client canvas space; the pointer is in screen space and
-    // the client body is inset by the chrome frame and offset by the scroll.
-    int cx = px - w.x - wm_frame_body_inset() + w.scroll_x;
-    int cy = py - w.y - wm_frame_body_inset() + w.scroll_y;
+    // the client body is inset by the chrome frame.
+    int cx = px - w.x - wm_frame_body_inset();
+    int cy = py - w.y - wm_frame_body_inset();
     for (int i = 0; i < count; i++) {
         const Rect &r = rects[i];
         if (r.w > 0 && r.h > 0 && cx >= r.x && cx < r.x + r.w && cy >= r.y && cy < r.y + r.h)

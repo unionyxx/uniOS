@@ -180,7 +180,7 @@ static void calendar_draw_help(Surface *win)
         "T jumps to today, the Today button does too",
         "Dimmed days belong to the previous or next month",
     };
-    widget_help_draw(win, (int)win->width, (int)win->height, 0, "Calendar Help", tips, 4);
+    widget_help_draw(win, (int)win->width, (int)win->height, "Calendar Help", tips, 4);
 }
 
 static void draw_calendar(Surface *win, CalendarApp *app)

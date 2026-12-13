@@ -490,8 +490,6 @@ bool add_win_internal(int shm_id, int x, int y, int w, int h, const char *title,
     win.last_rendered_y = y;
     win.last_rendered_w = w;
     win.last_rendered_h = h;
-    win.scroll_x = 0;
-    win.scroll_y = 0;
     win.min_w = entry ? entry->min_w : 0;
     win.min_h = entry ? entry->min_h : 0;
     win.active = true;

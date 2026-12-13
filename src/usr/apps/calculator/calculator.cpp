@@ -460,7 +460,7 @@ static void calc_draw_help(Surface *win)
         "% divides by 100, +/- flips the sign",
         "Edit > Copy Result copies the display (Ctrl+C)",
     };
-    widget_help_draw(win, (int)win->width, (int)win->height, 0, "Calculator Help", tips, 5);
+    widget_help_draw(win, (int)win->width, (int)win->height, "Calculator Help", tips, 5);
 }
 
 static void render_full_ui(Surface *win, CalcApp *app)

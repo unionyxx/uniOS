@@ -98,8 +98,6 @@ typedef struct WindowEntry
     volatile uint32_t position_serial;
     volatile int restore_x, restore_y, restore_w, restore_h;
     volatile int buffer_w, buffer_h;
-    volatile int content_w, content_h;
-    volatile int scroll_x, scroll_y;
     volatile int min_w, min_h;
     char title[64];
     volatile uint32_t flags;

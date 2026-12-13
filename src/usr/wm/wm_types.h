@@ -127,8 +127,6 @@ struct Window
     int target_x, target_y, target_w, target_h;
     int buffer_w, buffer_h;
     int last_rendered_x, last_rendered_y, last_rendered_w, last_rendered_h;
-    int content_w, content_h;
-    int scroll_x, scroll_y;
     int min_w, min_h;
     bool active;
     bool transparent;
@@ -180,7 +178,6 @@ struct Window
     // compositor renders from this copy — never from the shared buffer it is
     // actively overwriting.
     Surface resize_snapshot;
-    int resize_snapshot_y0 = 0;
 
     // WM-owned copy of a transparent system window's canvas (menubar, dock),
     // captured when damage is processed.  The compositor reads from this

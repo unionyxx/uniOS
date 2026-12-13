@@ -554,16 +554,16 @@ int widget_dialog_event(WidgetDialog *d, const Event *ev)
     return WIDGET_NONE;
 }
 
-void widget_dialog_draw(Surface *s, WidgetDialog *d, int view_w, int view_h, int scroll_y, const char *title,
+void widget_dialog_draw(Surface *s, WidgetDialog *d, int view_w, int view_h, const char *title,
                         const char *const *lines, int line_count, const char *confirm_label, const char *cancel_label)
 {
     if (!s || !d || !d->open)
         return;
 
-    d->layout = gui_dialog_layout(view_w, view_h, scroll_y, lines, line_count, d->has_field);
-    gui_draw_dialog(s, view_w, view_h, scroll_y, &d->layout, title, lines, line_count,
-                    d->has_field ? d->input : nullptr, confirm_label, d->hover == 1, d->pressed == 1,
-                    d->has_cancel ? cancel_label : nullptr, d->hover == 2, d->pressed == 2);
+    d->layout = gui_dialog_layout(view_w, view_h, lines, line_count, d->has_field);
+    gui_draw_dialog(s, view_w, view_h, &d->layout, title, lines, line_count, d->has_field ? d->input : nullptr,
+                    confirm_label, d->hover == 1, d->pressed == 1, d->has_cancel ? cancel_label : nullptr,
+                    d->hover == 2, d->pressed == 2);
 }
 
 // --- Help overlay ------------------------------------------------------------------------
@@ -583,14 +583,13 @@ bool widget_help_event(WidgetHelp *h, const Event *ev)
     return false;
 }
 
-void widget_help_draw(Surface *s, int view_w, int view_h, int scroll_y, const char *title, const char *const *lines,
-                      int line_count)
+void widget_help_draw(Surface *s, int view_w, int view_h, const char *title, const char *const *lines, int line_count)
 {
     if (!s || line_count <= 0)
         return;
-    GuiDialogLayout layout = gui_dialog_layout(view_w, view_h, scroll_y, lines, line_count, false);
-    gui_draw_dialog(s, view_w, view_h, scroll_y, &layout, title, lines, line_count, nullptr, "Close", false, false,
-                    nullptr, false, false);
+    GuiDialogLayout layout = gui_dialog_layout(view_w, view_h, lines, line_count, false);
+    gui_draw_dialog(s, view_w, view_h, &layout, title, lines, line_count, nullptr, "Close", false, false, nullptr,
+                    false, false);
 }
 
 // --- Scroll view -----------------------------------------------------------------------

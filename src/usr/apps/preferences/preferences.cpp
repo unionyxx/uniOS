@@ -1160,7 +1160,7 @@ static void draw_preferences(App *app, Surface *win)
             "Storage mode controls whether changes persist to /data",
             "Settings marked session-only reset on the next boot",
         };
-        widget_help_draw(win, view_w, view_h, 0, "Settings Help", tips, 6);
+        widget_help_draw(win, view_w, view_h, "Settings Help", tips, 6);
     }
 }
 

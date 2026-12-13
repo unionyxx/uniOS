@@ -26,9 +26,7 @@ struct WindowEntrySnapshot
     int x, y, w, h;
     uint32_t position_serial;
     int buffer_w, buffer_h;
-    int content_w, content_h;
     int min_w, min_h;
-    int scroll_x, scroll_y;
     uint32_t flags;
     uint32_t state;
     uint32_t owner_pid;
@@ -108,11 +106,6 @@ void wm_resize_snapshot_release(Window &w);
 void wm_commit_snapshot_capture(Window &w);
 void wm_commit_snapshot_release(Window &w);
 
-// Content scrolling.
-bool clamp_window_scroll(Window &w);
-bool scroll_window_content(Window &w, int delta_x, int delta_y);
-void publish_window_scroll(const Window &w);
-
 // Damage marking.
 void mark_window_frame_damage(const Window &w);
 void mark_window_chrome_damage(const Window &w);
@@ -159,8 +152,8 @@ static inline bool point_hits_window_visible_pixel(const Window &w, int px, int 
     if (!w.buffer || w.buffer_w <= 0 || w.buffer_h <= 0)
         return false;
 
-    int local_x = px - w.x + w.scroll_x;
-    int local_y = py - w.y + w.scroll_y;
+    int local_x = px - w.x;
+    int local_y = py - w.y;
     if (local_x < 0 || local_y < 0 || local_x >= w.buffer_w || local_y >= w.buffer_h)
         return false;
 

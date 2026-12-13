@@ -530,20 +530,11 @@ void wm_handle_events(Registry *registry, Event &ev)
                 }
             }
             if (tgt >= 2) {
-                int scroll_step = gui_scaled_metric(48);
-                if (scroll_step < 16)
-                    scroll_step = 16;
-                // Vertical and horizontal are sign-inverted: a positive
-                // wheel-y (up) reveals earlier content so the offset
-                // decreases, but a positive wheel-x (tilt right) reveals
-                // later content so the offset increases. This matches the
-                // scroll-view widget so WM-scrolled and widget-scrolled
-                // windows move the same way.
-                if (scroll_window_content(g_windows[tgt], ev.mouse.scroll_x * scroll_step,
-                                          -ev.mouse.scroll_y * scroll_step))
-                    continue;
+                // Clients own their scroll offset and redraw the viewport.
+                // The compositor only delivers the wheel event; it never
+                // translates client pixels, so viewport chrome stays solid.
                 post_mouse_event_to_window(g_windows[tgt], ev.type, g_input.mouse_x, g_input.mouse_y, 0,
-                                           ev.mouse.scroll_y);
+                                           ev.mouse.scroll_x, ev.mouse.scroll_y);
                 continue;
             }
             if (system_window_hit(g_input.mouse_x, g_input.mouse_y) >= 0)

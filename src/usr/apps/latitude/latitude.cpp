@@ -2904,8 +2904,8 @@ static void draw_latitude(Surface *win, AppState *state, LatitudeRects *rects)
             "Ctrl+F find, Ctrl+L edit the file path",
         };
         GuiDialogLayout layout =
-            gui_dialog_layout((int)win->width, (int)win->height, 0, tips, (int)(sizeof(tips) / sizeof(tips[0])), false);
-        gui_draw_dialog(win, (int)win->width, (int)win->height, 0, &layout, "Latitude Help", tips,
+            gui_dialog_layout((int)win->width, (int)win->height, tips, (int)(sizeof(tips) / sizeof(tips[0])), false);
+        gui_draw_dialog(win, (int)win->width, (int)win->height, &layout, "Latitude Help", tips,
                         (int)(sizeof(tips) / sizeof(tips[0])), nullptr, "Close", false, false, nullptr, false, false);
     }
 }

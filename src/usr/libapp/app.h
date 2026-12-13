@@ -22,7 +22,8 @@ typedef void (*AppDrawFn)(App *app, Surface *canvas);
 
 // Input and lifecycle events. EVT_WINDOW_CLOSE is handled by the runtime
 // (clean exit); EVT_WINDOW_RESIZE arrives after the window and canvas were
-// re-synced; EVT_WINDOW_SCROLL arrives after the canvas was invalidated.
+// re-synced. EVT_MOUSE_SCROLL is ordinary input: the app owns its scroll
+// offset and redraws only the viewport.
 typedef void (*AppEventFn)(App *app, const Event *ev);
 
 // A menubar command was chosen (WindowEntry.menu_command_id).
@@ -82,10 +83,8 @@ void app_exit(App *app, int code);
 void *app_user(App *app);
 Surface *app_window(App *app); // shared window surface (compositor-visible)
 Surface *app_canvas(App *app); // private backbuffer; draw target for on_draw
-int app_view_w(App *app);      // visible client size (window, not content)
+int app_view_w(App *app);      // visible client size, always the canvas size
 int app_view_h(App *app);
-int app_scroll_x(App *app); // WM-driven scroll offset for content windows
-int app_scroll_y(App *app);
 bool app_focused(App *app);
 
 // Redraw and damage. app_invalidate_all marks the whole canvas dirty;
@@ -96,11 +95,8 @@ void app_invalidate(App *app, int x, int y, int w, int h);
 void app_invalidate_all(App *app);
 bool app_needs_draw(App *app);
 
-// Scrollable-content windows: grow the window backing (and canvas) so the
-// whole content is retained and the WM scrolls it. Call at the start of a
-// frame, before drawing into the grown area.
-int app_set_content_size(App *app, int content_w, int content_h);
-
+// Scrolling is client-owned: apps keep their own offset, draw only the
+// viewport, and handle EVT_MOUSE_SCROLL like any other input event.
 void app_set_title(App *app, const char *title);
 void app_publish_menus(App *app);
 void app_set_frame_ticks(App *app, uint64_t frame_ticks);

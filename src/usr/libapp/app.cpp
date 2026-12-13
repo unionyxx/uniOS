@@ -54,11 +54,11 @@ static bool app_sync_canvas(App *app)
         uint32_t *grown = (uint32_t *)malloc(needed);
         if (!grown)
             return false;
-        // gui_app_begin clears the canvas before app_set_content_size grows
-        // it, so the freshly allocated region is otherwise uninitialized and
-        // uncovered pixels would reach the backing as garbage when the
-        // viewport scrolls into them. Fill the whole allocation with the app
-        // background first, then preserve the previously drawn rows over it.
+        // gui_app_begin clears the canvas before a resize grows it, so the
+        // freshly allocated region is otherwise uninitialized and uncovered
+        // pixels would reach the backing as garbage. Fill the whole allocation
+        // with the app background first, then preserve the previously drawn
+        // rows over it.
         uint32_t new_stride = w->pitch / 4;
         const uint32_t bg = g_gui_style.app_bg;
         for (uint64_t i = 0; i < (uint64_t)new_stride * w->height; i++)
@@ -185,18 +185,6 @@ int app_view_h(App *app)
     return (g_my_window && g_my_window->h > 0) ? g_my_window->h : 0;
 }
 
-int app_scroll_x(App *app)
-{
-    (void)app;
-    return g_my_window ? g_my_window->scroll_x : 0;
-}
-
-int app_scroll_y(App *app)
-{
-    (void)app;
-    return g_my_window ? g_my_window->scroll_y : 0;
-}
-
 bool app_focused(App *app)
 {
     return app ? app->focused : false;
@@ -238,18 +226,6 @@ void app_invalidate(App *app, int x, int y, int w, int h)
 bool app_needs_draw(App *app)
 {
     return app && (app->dirty_full || app->dirty_count > 0);
-}
-
-int app_set_content_size(App *app, int content_w, int content_h)
-{
-    if (!app)
-        return -1;
-    int rc = gui_set_content_size(&app->window, content_w, content_h);
-    if (rc < 0)
-        return rc;
-    if (!app->config.on_draw)
-        return rc;
-    return app_sync_canvas(app) ? rc : -1;
 }
 
 void app_set_title(App *app, const char *title)
@@ -360,12 +336,6 @@ static bool app_drain_events(App *app)
                     if (app->config.on_event)
                         app->config.on_event(app, &ev);
                 }
-                break;
-
-            case EVT_WINDOW_SCROLL:
-                app_invalidate_all(app);
-                if (app->config.on_event)
-                    app->config.on_event(app, &ev);
                 break;
 
             case EVT_FOCUS:

@@ -16,12 +16,8 @@ static WindowEntrySnapshot read_window_entry_snapshot(const WindowEntry &e)
     s.position_serial = e.position_serial;
     s.buffer_w = e.buffer_w;
     s.buffer_h = e.buffer_h;
-    s.content_w = e.content_w;
-    s.content_h = e.content_h;
     s.min_w = e.min_w;
     s.min_h = e.min_h;
-    s.scroll_x = e.scroll_x;
-    s.scroll_y = e.scroll_y;
     s.flags = e.flags;
     s.state = e.state;
     s.owner_pid = e.owner_pid;
@@ -46,8 +42,7 @@ static bool window_entry_snapshot_equal_for_commit(const WindowEntrySnapshot &a,
 {
     return a.shm_id == b.shm_id && a.x == b.x && a.y == b.y && a.w == b.w && a.h == b.h &&
            a.position_serial == b.position_serial && a.buffer_w == b.buffer_w && a.buffer_h == b.buffer_h &&
-           a.content_w == b.content_w && a.content_h == b.content_h && a.min_w == b.min_w && a.min_h == b.min_h &&
-           a.scroll_x == b.scroll_x && a.scroll_y == b.scroll_y && a.flags == b.flags && a.state == b.state &&
+           a.min_w == b.min_w && a.min_h == b.min_h && a.flags == b.flags && a.state == b.state &&
            a.owner_pid == b.owner_pid && a.resize_serial == b.resize_serial &&
            a.buffer_resize_serial == b.buffer_resize_serial && a.buffer_generation == b.buffer_generation &&
            a.buffer_ack_generation == b.buffer_ack_generation && a.active == b.active && a.ready == b.ready &&
@@ -109,40 +104,11 @@ static void sync_window_runtime_metadata(Window &w, const WindowEntrySnapshot &e
                 g_frame_stats.resize_stale_acks++;
             }
 
-            // A configure ack clamps the offset to the new bounds, but the
-            // client drew this ack with the pre-clamp offset, so the sticky
-            // panels land off-canvas until it redraws. Publish the clamped
-            // offset and nudge the client to redraw with it.
-            const bool scroll_clamped = clamp_window_scroll(w);
-            if (scroll_clamped && w.entry) {
-                w.entry->scroll_x = w.scroll_x;
-                w.entry->scroll_y = w.scroll_y;
-                smp_wmb();
-            }
-            if (scroll_clamped)
-                post_scroll_event_to_window(w);
-
             w.needs_full_redraw = true;
             invalidate_window_decoration_cache(w);
             DirtyRect client = window_visible_client_bounds(w);
             enqueue_damage_rect(client.x, client.y, client.w, client.h);
             invalidate_window_visibility_cache();
-        }
-    }
-
-    const int new_content_w = entry.content_w;
-    const int new_content_h = entry.content_h;
-    if (w.content_w != new_content_w || w.content_h != new_content_h) {
-        w.content_w = new_content_w;
-        w.content_h = new_content_h;
-        if (clamp_window_scroll(w)) {
-            if (w.entry) {
-                w.entry->scroll_x = w.scroll_x;
-                w.entry->scroll_y = w.scroll_y;
-                smp_wmb();
-            }
-            DirtyRect client = window_visible_client_bounds(w);
-            enqueue_damage_rect(client.x, client.y, client.w, client.h);
         }
     }
 
@@ -358,14 +324,6 @@ void wm_commit_windows(Registry *registry)
                     w.w = nw;
                     w.h = nh;
                     w.needs_full_redraw = (old.w != nw) || (old.h != nh);
-                    const bool scroll_clamped = clamp_window_scroll(w);
-                    if (scroll_clamped && w.entry) {
-                        w.entry->scroll_x = w.scroll_x;
-                        w.entry->scroll_y = w.scroll_y;
-                        smp_wmb();
-                    }
-                    if (scroll_clamped)
-                        post_scroll_event_to_window(w);
                     mark_window_transition_damage(old, w);
                     invalidate_window_visibility_cache();
                 }
@@ -415,8 +373,8 @@ void wm_commit_windows(Registry *registry)
                     w.needs_full_redraw = true;
                 }
                 if (is_window_visible(w)) {
-                    int64_t dx64 = (int64_t)w.x + d.x - w.scroll_x;
-                    int64_t dy64 = (int64_t)w.y + d.y - w.scroll_y;
+                    int64_t dx64 = (int64_t)w.x + d.x;
+                    int64_t dy64 = (int64_t)w.y + d.y;
                     DirtyRect damaged = {clamp_i64_to_int(dx64), clamp_i64_to_int(dy64), d.w, d.h};
                     DirtyRect client = window_visible_client_bounds(w);
                     DirtyRect visible = {};

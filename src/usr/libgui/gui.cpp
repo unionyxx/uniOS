@@ -1782,47 +1782,6 @@ int gui_sync_window_size(Surface *s)
     return resized ? 1 : 0;
 }
 
-int gui_set_content_size(Surface *s, int content_w, int content_h)
-{
-    if (!s || !g_my_window)
-        return -1;
-
-    int view_w = g_my_window->w > 0 ? g_my_window->w : static_cast<int>(s->width);
-    int view_h = g_my_window->h > 0 ? g_my_window->h : static_cast<int>(s->height);
-    if (content_w < view_w)
-        content_w = view_w;
-    if (content_h < view_h)
-        content_h = view_h;
-
-    if (static_cast<uint32_t>(content_w) > g_window_buffer_w || static_cast<uint32_t>(content_h) > g_window_buffer_h) {
-        if (!gui_resize_window_backing(s, static_cast<uint32_t>(content_w), static_cast<uint32_t>(content_h)))
-            return -1;
-    }
-
-    s->width = static_cast<uint32_t>(content_w);
-    s->height = static_cast<uint32_t>(content_h);
-    g_my_window->content_w = content_w;
-    g_my_window->content_h = content_h;
-    // Clamp the WM-owned scroll offset to the new content bounds in the same
-    // store-fence group as the content size. The WM re-clamps in its commit
-    // pass, but that runs after the app already drew this frame with the stale
-    // offset, which left sticky panels off-canvas for a frame on shrink
-    // (navigate to a smaller folder while scrolled). Clamping here makes the
-    // app draw and the compositor agree on the offset immediately.
-    int max_scroll_x = content_w > view_w ? content_w - view_w : 0;
-    int max_scroll_y = content_h > view_h ? content_h - view_h : 0;
-    if (max_scroll_x <= 0 || g_my_window->scroll_x < 0)
-        g_my_window->scroll_x = 0;
-    else if (g_my_window->scroll_x > max_scroll_x)
-        g_my_window->scroll_x = max_scroll_x;
-    if (max_scroll_y <= 0 || g_my_window->scroll_y < 0)
-        g_my_window->scroll_y = 0;
-    else if (g_my_window->scroll_y > max_scroll_y)
-        g_my_window->scroll_y = max_scroll_y;
-    asm volatile("sfence" ::: "memory");
-    return 0;
-}
-
 void gui_window_set_header_input(const Rect *rects, int count)
 {
     if (!g_my_window)
@@ -3426,14 +3385,11 @@ static int dialog_panel_radius()
     return gui_radius_xl();
 }
 
-GuiDialogLayout gui_dialog_layout(int view_w, int view_h, int view_scroll_y, const char *const *lines, int line_count,
-                                  bool has_field)
+GuiDialogLayout gui_dialog_layout(int view_w, int view_h, const char *const *lines, int line_count, bool has_field)
 {
     GuiDialogLayout layout = {};
     if (view_w <= 0 || view_h <= 0)
         return layout;
-    if (view_scroll_y < 0)
-        view_scroll_y = 0;
 
     int content_w = 0;
     for (int i = 0; lines && i < line_count; i++) {
@@ -3460,11 +3416,11 @@ GuiDialogLayout gui_dialog_layout(int view_w, int view_h, int view_scroll_y, con
         panel_h = 0;
 
     int panel_x = (view_w - panel_w) / 2;
-    int panel_y = view_scroll_y + (view_h - panel_h) / 2;
+    int panel_y = (view_h - panel_h) / 2;
     if (panel_x < 0)
         panel_x = 0;
-    if (panel_y < view_scroll_y)
-        panel_y = view_scroll_y;
+    if (panel_y < 0)
+        panel_y = 0;
     layout.panel = gui_rect_make(panel_x, panel_y, panel_w, panel_h);
 
     if (has_field) {
@@ -3480,17 +3436,15 @@ GuiDialogLayout gui_dialog_layout(int view_w, int view_h, int view_scroll_y, con
     return layout;
 }
 
-void gui_draw_dialog(Surface *s, int view_w, int view_h, int view_scroll_y, const GuiDialogLayout *layout,
-                     const char *title, const char *const *lines, int line_count, const char *field_value,
-                     const char *confirm_label, bool confirm_hovered, bool confirm_pressed, const char *cancel_label,
-                     bool cancel_hovered, bool cancel_pressed)
+void gui_draw_dialog(Surface *s, int view_w, int view_h, const GuiDialogLayout *layout, const char *title,
+                     const char *const *lines, int line_count, const char *field_value, const char *confirm_label,
+                     bool confirm_hovered, bool confirm_pressed, const char *cancel_label, bool cancel_hovered,
+                     bool cancel_pressed)
 {
     if (!s || !layout || layout->panel.w <= 0 || layout->panel.h <= 0)
         return;
-    if (view_scroll_y < 0)
-        view_scroll_y = 0;
 
-    gui_fill_rect_blend(s, 0, view_scroll_y, view_w, view_h, g_gui_style.overlay_scrim);
+    gui_fill_rect_blend(s, 0, 0, view_w, view_h, g_gui_style.overlay_scrim);
 
     const Rect &panel = layout->panel;
     int r = gui_corner_radius(panel.w, panel.h, dialog_panel_radius());

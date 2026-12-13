@@ -169,7 +169,7 @@ const char *widget_dialog_input(const WidgetDialog *d);
 // CANCEL / DISMISS. Enter confirms, Escape cancels (or confirms when there is
 // no cancel button). Typing edits the field when has_field is set.
 int widget_dialog_event(WidgetDialog *d, const Event *ev);
-void widget_dialog_draw(Surface *s, WidgetDialog *d, int view_w, int view_h, int scroll_y, const char *title,
+void widget_dialog_draw(Surface *s, WidgetDialog *d, int view_w, int view_h, const char *title,
                         const char *const *lines, int line_count, const char *confirm_label, const char *cancel_label);
 
 // --- Help overlay ------------------------------------------------------------------------
@@ -182,8 +182,7 @@ typedef struct WidgetHelp
 
 // Returns true when the event closed the overlay (invalidate the window).
 bool widget_help_event(WidgetHelp *h, const Event *ev);
-void widget_help_draw(Surface *s, int view_w, int view_h, int scroll_y, const char *title, const char *const *lines,
-                      int line_count);
+void widget_help_draw(Surface *s, int view_w, int view_h, const char *title, const char *const *lines, int line_count);
 
 // --- Scroll view -----------------------------------------------------------------------
 // Pixel-scroll state for a viewport over larger content. The app owns the
