@@ -64,15 +64,7 @@ static constexpr const char *SYSTEM_BOOTSTRAP_CONFIG_PATH = "/etc/system.conf";
 static constexpr uint32_t TERM_HISTORY_LINES = 2048;
 static constexpr uint32_t TERM_HISTORY_LINE_LEN = 1024;
 static constexpr uint32_t TERM_MAX_VISIBLE_ROWS = 512;
-static constexpr uint8_t KEY_UP_ARROW = 0x80;
-static constexpr uint8_t KEY_DOWN_ARROW = 0x81;
-static constexpr uint8_t KEY_LEFT_ARROW = 0x82;
-static constexpr uint8_t KEY_RIGHT_ARROW = 0x83;
-static constexpr uint8_t KEY_HOME = 0x84;
-static constexpr uint8_t KEY_END = 0x85;
-static constexpr uint8_t KEY_DELETE = 0x86;
-static constexpr uint8_t KEY_PAGEUP = 0x87;
-static constexpr uint8_t KEY_PAGEDOWN = 0x88;
+// Special-key codes (KEY_UP_ARROW, KEY_PAGEUP, ...) come from uapi/event.h.
 static constexpr uint32_t TERM_SCROLLBAR_RESERVE = 12;
 
 // Menubar command IDs (dispatched through WindowEntry.menu_command_id).

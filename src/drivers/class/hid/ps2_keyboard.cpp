@@ -6,6 +6,7 @@
 #include <kernel/irq.h>
 #include <kernel/scheduler.h>
 #include <stdint.h>
+#include <uapi/event.h>
 
 extern "C" void signal_send_current(int sig);
 
@@ -22,23 +23,8 @@ static uint8_t alt_held = 0;
 static uint8_t caps_lock = 0;
 static uint8_t extended_scancode = 0; // For 0xE0 prefixed scancodes
 
-// Special key codes for arrow keys and other keys (match shell.cpp definitions)
-#define KEY_UP_ARROW 0x80
-#define KEY_DOWN_ARROW 0x81
-#define KEY_LEFT_ARROW 0x82
-#define KEY_RIGHT_ARROW 0x83
-#define KEY_HOME 0x84
-#define KEY_END 0x85
-#define KEY_DELETE 0x86
-#define KEY_PAGEUP 0x87
-#define KEY_PAGEDOWN 0x88
-// Shift+Arrow for text selection
-#define KEY_SHIFT_LEFT 0x90
-#define KEY_SHIFT_RIGHT 0x91
-#define KEY_SHIFT_UP 0x92
-#define KEY_SHIFT_DOWN 0x93
-#define KEY_SHIFT_HOME 0x94
-#define KEY_SHIFT_END 0x95
+// Special key codes (KEY_UP_ARROW, KEY_SHIFT_LEFT, ...) come from uapi/event.h,
+// the shared ABI every consumer decodes.
 
 // US keyboard layout (lowercase)
 static const char scancode_to_ascii[128] = {

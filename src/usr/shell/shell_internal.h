@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <syscall.h>
+#include <uapi/event.h>
 #include <uapi/fs.h>
 #include <uapi/syscalls.h>
 #include <unistd.h>
@@ -78,15 +79,7 @@ struct ControlBlock
     int start_line;
 };
 
-#define KEY_UP_ARROW 0x80
-#define KEY_DOWN_ARROW 0x81
-#define KEY_LEFT_ARROW 0x82
-#define KEY_RIGHT_ARROW 0x83
-#define KEY_HOME 0x84
-#define KEY_END 0x85
-#define KEY_DELETE 0x86
-#define KEY_SHIFT_LEFT 0x90
-#define KEY_SHIFT_RIGHT 0x91
+// Special-key codes (KEY_UP_ARROW, KEY_SHIFT_LEFT, ...) come from uapi/event.h.
 
 extern char cmd_buffer[256];
 extern int cmd_len;

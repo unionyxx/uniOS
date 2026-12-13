@@ -508,27 +508,27 @@ static void calendar_event(App *app, const Event *ev)
                 calendar_goto_today(state);
                 calendar_clear_hover(cal);
                 app_invalidate_all(app);
-            } else if (key == 0x82) { // Left
+            } else if (key == KEY_LEFT_ARROW) {
                 calendar_step_day(state, -1);
                 calendar_clear_hover(cal);
                 app_invalidate_all(app);
-            } else if (key == 0x83) { // Right
+            } else if (key == KEY_RIGHT_ARROW) {
                 calendar_step_day(state, 1);
                 calendar_clear_hover(cal);
                 app_invalidate_all(app);
-            } else if (key == 0x80) { // Up
+            } else if (key == KEY_UP_ARROW) {
                 calendar_step_day(state, -7);
                 calendar_clear_hover(cal);
                 app_invalidate_all(app);
-            } else if (key == 0x81) { // Down
+            } else if (key == KEY_DOWN_ARROW) {
                 calendar_step_day(state, 7);
                 calendar_clear_hover(cal);
                 app_invalidate_all(app);
-            } else if (key == 0x87) { // Page Up
+            } else if (key == KEY_PAGEUP) {
                 calendar_prev_month(state);
                 calendar_clear_hover(cal);
                 app_invalidate_all(app);
-            } else if (key == 0x88) { // Page Down
+            } else if (key == KEY_PAGEDOWN) {
                 calendar_next_month(state);
                 calendar_clear_hover(cal);
                 app_invalidate_all(app);

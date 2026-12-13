@@ -24,21 +24,7 @@ static constexpr int DEFAULT_TAB_SPACES = 4;
 static constexpr uint64_t MAX_OPEN_TEXT_BYTES = 512ull * 1024ull;
 static constexpr int TEXT_SNIFF_BYTES = 1024;
 
-static constexpr uint8_t KEY_UP_ARROW = 0x80;
-static constexpr uint8_t KEY_DOWN_ARROW = 0x81;
-static constexpr uint8_t KEY_LEFT_ARROW = 0x82;
-static constexpr uint8_t KEY_RIGHT_ARROW = 0x83;
-static constexpr uint8_t KEY_HOME = 0x84;
-static constexpr uint8_t KEY_END = 0x85;
-static constexpr uint8_t KEY_DELETE = 0x86;
-static constexpr uint8_t KEY_PAGEUP = 0x87;
-static constexpr uint8_t KEY_PAGEDOWN = 0x88;
-static constexpr uint8_t KEY_SHIFT_LEFT = 0x90;
-static constexpr uint8_t KEY_SHIFT_RIGHT = 0x91;
-static constexpr uint8_t KEY_SHIFT_UP = 0x92;
-static constexpr uint8_t KEY_SHIFT_DOWN = 0x93;
-static constexpr uint8_t KEY_SHIFT_HOME = 0x94;
-static constexpr uint8_t KEY_SHIFT_END = 0x95;
+// Special-key codes (KEY_UP_ARROW, KEY_SHIFT_LEFT, ...) come from uapi/event.h.
 
 static constexpr int MAX_UNDO_ENTRIES = 96;
 static constexpr int MAX_UNDO_LINES_PER_ENTRY = 512;

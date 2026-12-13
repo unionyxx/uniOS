@@ -15,6 +15,7 @@
 #include <libk/kstd.h>
 #include <libk/kstring.h>
 #include <stddef.h>
+#include <uapi/event.h>
 
 // Keyboard state
 static bool keyboard_available = false;
@@ -59,16 +60,8 @@ static bool repeat_shift = false;
 static Spinlock g_kb_lock = SPINLOCK_INIT;
 static Spinlock g_mouse_lock = SPINLOCK_INIT;
 
-// Special key codes (matching PS/2)
-#define KEY_UP 0x80
-#define KEY_DOWN 0x81
-#define KEY_LEFT 0x82
-#define KEY_RIGHT 0x83
-#define KEY_HOME 0x84
-#define KEY_END 0x85
-#define KEY_DELETE 0x86
-#define KEY_PAGEUP 0x87
-#define KEY_PAGEDOWN 0x88
+// Special key codes (KEY_UP_ARROW, KEY_HOME, ...) come from uapi/event.h, the
+// shared ABI, so PS/2 and USB HID emit identical values.
 
 // HID keycode to ASCII (lowercase)
 static const char hid_to_ascii[128] = {0,
@@ -150,10 +143,10 @@ static const char hid_to_ascii[128] = {0,
                                        (char)KEY_DELETE,
                                        (char)KEY_END,
                                        (char)KEY_PAGEDOWN,
-                                       (char)KEY_RIGHT,
-                                       (char)KEY_LEFT,
-                                       (char)KEY_DOWN,
-                                       (char)KEY_UP,
+                                       (char)KEY_RIGHT_ARROW,
+                                       (char)KEY_LEFT_ARROW,
+                                       (char)KEY_DOWN_ARROW,
+                                       (char)KEY_UP_ARROW,
                                        0,
                                        '/',
                                        '*',
@@ -287,11 +280,11 @@ static void queue_key_press(uint8_t key, bool shift, bool ctrl)
     }
 
     if (key == 0x50) {
-        kb_push((char)KEY_LEFT);
+        kb_push((char)KEY_LEFT_ARROW);
         return;
     }
     if (key == 0x4F) {
-        kb_push((char)KEY_RIGHT);
+        kb_push((char)KEY_RIGHT_ARROW);
         return;
     }
 

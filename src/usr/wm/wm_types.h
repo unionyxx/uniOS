@@ -57,11 +57,7 @@ static constexpr uint32_t GUI_ROUNDED_EDGE_TOP = 1u;
 static constexpr uint32_t GUI_ROUNDED_EDGE_BOTTOM = 2u;
 static constexpr uint32_t GUI_ROUNDED_EDGE_ALL = GUI_ROUNDED_EDGE_TOP | GUI_ROUNDED_EDGE_BOTTOM;
 
-// Key codes.
-#define KEY_UP_ARROW 0x80
-#define KEY_DOWN_ARROW 0x81
-#define KEY_LEFT_ARROW 0x82
-#define KEY_RIGHT_ARROW 0x83
+// Key codes (KEY_UP_ARROW, ...) come from uapi/event.h.
 
 enum ResizeEdge
 {
