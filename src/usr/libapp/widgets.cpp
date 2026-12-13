@@ -33,6 +33,27 @@ static bool event_clears_hover(const Event *ev)
     return ev->type == EVT_UNFOCUS || ev->type == EVT_MOUSE_LEAVE;
 }
 
+// Hover state machine shared by the rect-based widgets: UNFOCUS/MOUSE_LEAVE
+// clears the flag, MOUSE_MOVE tracks containment. Returns WIDGET_CHANGED only
+// when the flag actually flipped, so callers can invalidate just on change.
+static int widget_hover_track(bool *hovered, Rect rect, const Event *ev)
+{
+    if (event_clears_hover(ev)) {
+        if (!*hovered)
+            return WIDGET_NONE;
+        *hovered = false;
+        return WIDGET_CHANGED;
+    }
+    if (ev->type == EVT_MOUSE_MOVE) {
+        bool over = widget_contains(rect, ev->mouse.x, ev->mouse.y);
+        if (over == *hovered)
+            return WIDGET_NONE;
+        *hovered = over;
+        return WIDGET_CHANGED;
+    }
+    return WIDGET_NONE;
+}
+
 // --- Region list / grid --------------------------------------------------------
 
 void widget_regions_reset(WidgetRegions *r)
@@ -118,44 +139,28 @@ int widget_button_event(WidgetButton *b, const Event *ev)
     if (!b || !ev || gui_rect_is_empty(b->rect))
         return WIDGET_NONE;
 
-    if (event_clears_hover(ev)) {
-        if (!b->hovered && !b->pressed)
-            return WIDGET_NONE;
-        widget_button_reset(b);
-        return WIDGET_CHANGED;
-    }
-
-    if (ev->type == EVT_MOUSE_MOVE) {
-        bool over = widget_contains(b->rect, ev->mouse.x, ev->mouse.y);
-        int changed = WIDGET_NONE;
-        if (over != b->hovered) {
-            b->hovered = over;
-            changed = WIDGET_CHANGED;
-        }
-        // Moving off a pressed button cancels the press visually.
-        if (b->pressed && !over) {
-            b->pressed = false;
-            changed = WIDGET_CHANGED;
-        }
-        return changed;
+    int changed = widget_hover_track(&b->hovered, b->rect, ev);
+    // Moving off a held button (or leaving the window) cancels the press.
+    if ((ev->type == EVT_MOUSE_MOVE || event_clears_hover(ev)) && b->pressed && !b->hovered) {
+        b->pressed = false;
+        changed = WIDGET_CHANGED;
     }
 
     if (event_left_down(ev) && widget_contains(b->rect, ev->mouse.x, ev->mouse.y)) {
         b->pressed = true;
-        return b->fire_on_down ? (WIDGET_CHANGED | WIDGET_CLICKED) : WIDGET_CHANGED;
-    }
-
-    if (event_left_up(ev) && b->pressed) {
+        changed = WIDGET_CHANGED;
+        if (b->fire_on_down)
+            changed |= WIDGET_CLICKED;
+    } else if (event_left_up(ev) && b->pressed) {
         b->pressed = false;
-        int result = WIDGET_CHANGED;
+        changed = WIDGET_CHANGED;
         // fire_on_down buttons already reported CLICKED on the press; only
         // fire-on-release buttons click again here.
         if (!b->fire_on_down && widget_contains(b->rect, ev->mouse.x, ev->mouse.y))
-            result |= WIDGET_CLICKED;
-        return result;
+            changed |= WIDGET_CLICKED;
     }
 
-    return WIDGET_NONE;
+    return changed;
 }
 
 void widget_button_draw(Surface *s, const WidgetButton *b, const char *label, bool primary, bool armed)
@@ -179,25 +184,10 @@ int widget_toggle_event(WidgetToggle *t, const Event *ev)
     if (!t || !ev || gui_rect_is_empty(t->rect))
         return WIDGET_NONE;
 
-    if (event_clears_hover(ev)) {
-        if (!t->hovered)
-            return WIDGET_NONE;
-        t->hovered = false;
-        return WIDGET_CHANGED;
-    }
-
-    if (ev->type == EVT_MOUSE_MOVE) {
-        bool over = widget_contains(t->rect, ev->mouse.x, ev->mouse.y);
-        if (over == t->hovered)
-            return WIDGET_NONE;
-        t->hovered = over;
-        return WIDGET_CHANGED;
-    }
-
+    int changed = widget_hover_track(&t->hovered, t->rect, ev);
     if (event_left_down(ev) && widget_contains(t->rect, ev->mouse.x, ev->mouse.y))
-        return WIDGET_CLICKED;
-
-    return WIDGET_NONE;
+        changed = WIDGET_CLICKED;
+    return changed;
 }
 
 void widget_toggle_draw(Surface *s, const WidgetToggle *t, const char *label, const char *detail, bool on)
@@ -224,10 +214,7 @@ int widget_slider_event(WidgetSlider *slider, const Event *ev, uint32_t max_valu
         return WIDGET_NONE;
 
     if (event_clears_hover(ev)) {
-        int changed = WIDGET_NONE;
-        if (slider->hovered)
-            changed = WIDGET_CHANGED;
-        slider->hovered = false;
+        int changed = widget_hover_track(&slider->hovered, slider->rect, ev);
         slider->dragging = false;
         return changed;
     }
@@ -248,22 +235,14 @@ int widget_slider_event(WidgetSlider *slider, const Event *ev, uint32_t max_valu
         return WIDGET_NONE;
     }
 
-    if (ev->type == EVT_MOUSE_MOVE) {
-        bool over = widget_contains(slider->rect, ev->mouse.x, ev->mouse.y);
-        if (over == slider->hovered)
-            return WIDGET_NONE;
-        slider->hovered = over;
-        return WIDGET_CHANGED;
-    }
-
+    int changed = widget_hover_track(&slider->hovered, slider->rect, ev);
     if (event_left_down(ev) && widget_contains(slider->rect, ev->mouse.x, ev->mouse.y)) {
         slider->dragging = true;
         Rect track = gui_app_slider_track_rect(slider->rect.x, slider->rect.y, slider->rect.w, slider->rect.h);
         slider->value = gui_app_slider_value_from_x(ev->mouse.x, &track, max_value);
-        return WIDGET_CHANGED;
+        changed = WIDGET_CHANGED;
     }
-
-    return WIDGET_NONE;
+    return changed;
 }
 
 void widget_slider_draw(Surface *s, const WidgetSlider *slider, const char *label, uint32_t max_value)
@@ -379,24 +358,16 @@ int widget_field_event(WidgetField *f, Rect rect, const Event *ev)
         return WIDGET_NONE;
 
     if (event_clears_hover(ev)) {
-        int changed = WIDGET_NONE;
-        if (f->hovered)
-            changed = WIDGET_CHANGED;
+        int changed = widget_hover_track(&f->hovered, rect, ev);
         if (f->focused) {
             f->focused = false;
-            changed |= WIDGET_CHANGED | WIDGET_FIELD_BLUR;
+            changed = WIDGET_CHANGED | WIDGET_FIELD_BLUR;
         }
-        f->hovered = false;
         return changed;
     }
 
-    if (ev->type == EVT_MOUSE_MOVE && !gui_rect_is_empty(rect)) {
-        bool over = widget_contains(rect, ev->mouse.x, ev->mouse.y);
-        if (over == f->hovered)
-            return WIDGET_NONE;
-        f->hovered = over;
-        return WIDGET_CHANGED;
-    }
+    if (ev->type == EVT_MOUSE_MOVE && !gui_rect_is_empty(rect))
+        return widget_hover_track(&f->hovered, rect, ev);
 
     if (event_left_down(ev) && !gui_rect_is_empty(rect)) {
         if (widget_contains(rect, ev->mouse.x, ev->mouse.y)) {
@@ -717,77 +688,49 @@ void widget_scroll_view_reveal_y(WidgetScrollView *sv, int y, int h)
         sv->scroll_y = scroll_clamp(y + h - sv->viewport.h, widget_scroll_view_max_y(sv));
 }
 
-// Vertical thumb geometry. Returns false when there is nothing to scroll.
-static bool scroll_view_v_thumb(const WidgetScrollView *sv, int *out_track_x, int *out_track_y, int *out_track_h,
-                                int *out_thumb_y, int *out_thumb_h)
+// Thumb geometry for one axis (vertical selects the y axis). Returns false when
+// there is nothing to scroll on that axis. cross/start/len describe the track
+// (cross = the bar's fixed cross-axis coordinate, start/len = along-axis span);
+// thumb_pos/thumb_len locate the thumb within the track.
+static bool scroll_view_thumb(const WidgetScrollView *sv, bool vertical, int *out_cross, int *out_start, int *out_len,
+                              int *out_thumb_pos, int *out_thumb_len)
 {
-    int max_y = widget_scroll_view_max_y(sv);
-    if (max_y <= 0)
+    int max_scroll = vertical ? widget_scroll_view_max_y(sv) : widget_scroll_view_max_x(sv);
+    if (max_scroll <= 0)
         return false;
 
     int sb_w = gui_scrollbar_w();
-    int track_x = sv->viewport.x + sv->viewport.w - sb_w;
-    int track_y = sv->viewport.y;
-    int track_h = sv->viewport.h;
+    int view_along = vertical ? sv->viewport.h : sv->viewport.w;
+    int content_along = vertical ? sv->content_h : sv->content_w;
+    int scroll = vertical ? sv->scroll_y : sv->scroll_x;
 
-    int thumb_h = (int)((int64_t)track_h * sv->viewport.h / sv->content_h);
-    if (thumb_h < gui_scrollbar_min_thumb())
-        thumb_h = gui_scrollbar_min_thumb();
-    if (thumb_h > track_h)
-        thumb_h = track_h;
-
-    int scrollable = track_h - thumb_h;
-    int thumb_y = scrollable > 0 ? (int)((int64_t)scrollable * sv->scroll_y / max_y) : 0;
-
-    if (out_track_x)
-        *out_track_x = track_x;
-    if (out_track_y)
-        *out_track_y = track_y;
-    if (out_track_h)
-        *out_track_h = track_h;
-    if (out_thumb_y)
-        *out_thumb_y = thumb_y;
-    if (out_thumb_h)
-        *out_thumb_h = thumb_h;
-    return true;
-}
-
-// Horizontal thumb geometry. Returns false when there is nothing to scroll.
-static bool scroll_view_h_thumb(const WidgetScrollView *sv, int *out_track_x, int *out_track_y, int *out_track_w,
-                                int *out_thumb_x, int *out_thumb_w)
-{
-    int max_x = widget_scroll_view_max_x(sv);
-    if (max_x <= 0)
+    int cross = vertical ? sv->viewport.x + sv->viewport.w - sb_w : sv->viewport.y + sv->viewport.h - sb_w;
+    int start = vertical ? sv->viewport.y : sv->viewport.x;
+    int len = view_along;
+    if (!vertical && widget_scroll_view_max_y(sv) > 0)
+        len -= sb_w; // leave the bottom-right corner to the vertical bar
+    if (len <= 0)
         return false;
 
-    int sb_w = gui_scrollbar_w();
-    int track_x = sv->viewport.x;
-    int track_y = sv->viewport.y + sv->viewport.h - sb_w;
-    int track_w = sv->viewport.w;
-    if (widget_scroll_view_max_y(sv) > 0)
-        track_w -= sb_w; // leave the bottom-right corner to the vertical bar
-    if (track_w <= 0)
-        return false;
+    int thumb_len = (int)((int64_t)len * view_along / content_along);
+    if (thumb_len < gui_scrollbar_min_thumb())
+        thumb_len = gui_scrollbar_min_thumb();
+    if (thumb_len > len)
+        thumb_len = len;
 
-    int thumb_w = (int)((int64_t)track_w * sv->viewport.w / sv->content_w);
-    if (thumb_w < gui_scrollbar_min_thumb())
-        thumb_w = gui_scrollbar_min_thumb();
-    if (thumb_w > track_w)
-        thumb_w = track_w;
+    int scrollable = len - thumb_len;
+    int thumb_pos = scrollable > 0 ? (int)((int64_t)scrollable * scroll / max_scroll) : 0;
 
-    int scrollable = track_w - thumb_w;
-    int thumb_x = scrollable > 0 ? (int)((int64_t)scrollable * sv->scroll_x / max_x) : 0;
-
-    if (out_track_x)
-        *out_track_x = track_x;
-    if (out_track_y)
-        *out_track_y = track_y;
-    if (out_track_w)
-        *out_track_w = track_w;
-    if (out_thumb_x)
-        *out_thumb_x = thumb_x;
-    if (out_thumb_w)
-        *out_thumb_w = thumb_w;
+    if (out_cross)
+        *out_cross = cross;
+    if (out_start)
+        *out_start = start;
+    if (out_len)
+        *out_len = len;
+    if (out_thumb_pos)
+        *out_thumb_pos = thumb_pos;
+    if (out_thumb_len)
+        *out_thumb_len = thumb_len;
     return true;
 }
 
@@ -816,13 +759,19 @@ int widget_scroll_view_event(WidgetScrollView *sv, const Event *ev)
         return (sv->scroll_y != before_y || sv->scroll_x != before_x) ? WIDGET_CHANGED : WIDGET_NONE;
     }
 
-    int track_x, track_y, track_len, thumb_pos, thumb_len;
+    // Thumb geometry for both axes, computed once per event. The track span and
+    // thumb length do not depend on the scroll offset, so a drag can move the
+    // offset without invalidating them.
+    int v_cross, v_start, v_len, v_pos, v_thumb;
+    int h_cross, h_start, h_len, h_pos, h_thumb;
+    bool has_v = scroll_view_thumb(sv, true, &v_cross, &v_start, &v_len, &v_pos, &v_thumb);
+    bool has_h = scroll_view_thumb(sv, false, &h_cross, &h_start, &h_len, &h_pos, &h_thumb);
+    int sb_w = gui_scrollbar_w();
 
     if (event_left_down(ev)) {
-        if (scroll_view_v_thumb(sv, &track_x, &track_y, &track_len, &thumb_pos, &thumb_len) && ev->mouse.x >= track_x &&
-            ev->mouse.x < track_x + gui_scrollbar_w()) {
-            int thumb_top = track_y + thumb_pos;
-            if (ev->mouse.y >= thumb_top && ev->mouse.y < thumb_top + thumb_len) {
+        if (has_v && ev->mouse.x >= v_cross && ev->mouse.x < v_cross + sb_w) {
+            int thumb_top = v_start + v_pos;
+            if (ev->mouse.y >= thumb_top && ev->mouse.y < thumb_top + v_thumb) {
                 sv->dragging_v = true;
                 sv->drag_grab_v = ev->mouse.y - thumb_top;
             } else {
@@ -833,10 +782,9 @@ int widget_scroll_view_event(WidgetScrollView *sv, const Event *ev)
             }
             return WIDGET_CHANGED;
         }
-        if (scroll_view_h_thumb(sv, &track_x, &track_y, &track_len, &thumb_pos, &thumb_len) && ev->mouse.y >= track_y &&
-            ev->mouse.y < track_y + gui_scrollbar_w()) {
-            int thumb_left = track_x + thumb_pos;
-            if (ev->mouse.x >= thumb_left && ev->mouse.x < thumb_left + thumb_len) {
+        if (has_h && ev->mouse.y >= h_cross && ev->mouse.y < h_cross + sb_w) {
+            int thumb_left = h_start + h_pos;
+            if (ev->mouse.x >= thumb_left && ev->mouse.x < thumb_left + h_thumb) {
                 sv->dragging_h = true;
                 sv->drag_grab_h = ev->mouse.x - thumb_left;
             } else {
@@ -852,10 +800,10 @@ int widget_scroll_view_event(WidgetScrollView *sv, const Event *ev)
     if (ev->type == EVT_MOUSE_MOVE) {
         int changed = WIDGET_NONE;
 
-        if (sv->dragging_v && scroll_view_v_thumb(sv, &track_x, &track_y, &track_len, &thumb_pos, &thumb_len)) {
-            int scrollable = track_len - thumb_len;
+        if (sv->dragging_v && has_v) {
+            int scrollable = v_len - v_thumb;
             if (scrollable > 0) {
-                int top = ev->mouse.y - sv->drag_grab_v - track_y;
+                int top = ev->mouse.y - sv->drag_grab_v - v_start;
                 int max_y = widget_scroll_view_max_y(sv);
                 int next = scroll_clamp((int)((int64_t)top * max_y / scrollable), max_y);
                 if (next != sv->scroll_y) {
@@ -863,10 +811,10 @@ int widget_scroll_view_event(WidgetScrollView *sv, const Event *ev)
                     changed = WIDGET_CHANGED;
                 }
             }
-        } else if (sv->dragging_h && scroll_view_h_thumb(sv, &track_x, &track_y, &track_len, &thumb_pos, &thumb_len)) {
-            int scrollable = track_len - thumb_len;
+        } else if (sv->dragging_h && has_h) {
+            int scrollable = h_len - h_thumb;
             if (scrollable > 0) {
-                int left = ev->mouse.x - sv->drag_grab_h - track_x;
+                int left = ev->mouse.x - sv->drag_grab_h - h_start;
                 int max_x = widget_scroll_view_max_x(sv);
                 int next = scroll_clamp((int)((int64_t)left * max_x / scrollable), max_x);
                 if (next != sv->scroll_x) {
@@ -876,19 +824,15 @@ int widget_scroll_view_event(WidgetScrollView *sv, const Event *ev)
             }
         }
 
-        bool over_v = false;
-        if (scroll_view_v_thumb(sv, &track_x, &track_y, &track_len, &thumb_pos, &thumb_len))
-            over_v = ev->mouse.x >= track_x && ev->mouse.x < track_x + gui_scrollbar_w() && ev->mouse.y >= track_y &&
-                     ev->mouse.y < track_y + track_len;
+        bool over_v = has_v && ev->mouse.x >= v_cross && ev->mouse.x < v_cross + sb_w && ev->mouse.y >= v_start &&
+                      ev->mouse.y < v_start + v_len;
         if (over_v != sv->hover_v) {
             sv->hover_v = over_v;
             changed = WIDGET_CHANGED;
         }
 
-        bool over_h = false;
-        if (scroll_view_h_thumb(sv, &track_x, &track_y, &track_len, &thumb_pos, &thumb_len))
-            over_h = ev->mouse.y >= track_y && ev->mouse.y < track_y + gui_scrollbar_w() && ev->mouse.x >= track_x &&
-                     ev->mouse.x < track_x + track_len;
+        bool over_h = has_h && ev->mouse.y >= h_cross && ev->mouse.y < h_cross + sb_w && ev->mouse.x >= h_start &&
+                      ev->mouse.x < h_start + h_len;
         if (over_h != sv->hover_h) {
             sv->hover_h = over_h;
             changed = WIDGET_CHANGED;
@@ -912,19 +856,18 @@ void widget_scroll_view_draw(const WidgetScrollView *sv, Surface *s)
     if (!sv || !s)
         return;
 
-    int track_x, track_y, track_len, thumb_pos, thumb_len;
-    if (scroll_view_v_thumb(sv, &track_x, &track_y, &track_len, &thumb_pos, &thumb_len))
-        gui_draw_scrollbar(s, track_x, track_y, gui_scrollbar_w(), track_len, thumb_pos, thumb_len,
-                           sv->hover_v || sv->dragging_v);
-    if (scroll_view_h_thumb(sv, &track_x, &track_y, &track_len, &thumb_pos, &thumb_len)) {
+    int cross, start, len, pos, thumb;
+    if (scroll_view_thumb(sv, true, &cross, &start, &len, &pos, &thumb))
+        gui_draw_scrollbar(s, cross, start, gui_scrollbar_w(), len, pos, thumb, sv->hover_v || sv->dragging_v);
+    if (scroll_view_thumb(sv, false, &cross, &start, &len, &pos, &thumb)) {
         // gui_draw_scrollbar is vertical-only; draw the horizontal bar with
         // the same track/thumb recipe.
         int sb_w = gui_scrollbar_w();
         int r = sb_w / 2;
-        gui_fill_rounded_rect(s, track_x, track_y, track_len, sb_w, r, g_gui_style.app_surface_alt);
-        if (thumb_len > 0) {
+        gui_fill_rounded_rect(s, start, cross, len, sb_w, r, g_gui_style.app_surface_alt);
+        if (thumb > 0) {
             uint32_t thumb_color = (sv->hover_h || sv->dragging_h) ? g_gui_style.text_muted : g_gui_style.text_dim;
-            gui_fill_rounded_rect(s, track_x + thumb_pos, track_y, thumb_len, sb_w, r, thumb_color);
+            gui_fill_rounded_rect(s, start + pos, cross, thumb, sb_w, r, thumb_color);
         }
     }
 }
