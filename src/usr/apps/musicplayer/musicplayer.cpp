@@ -559,9 +559,9 @@ void musicplayer_draw(App *app, Surface *canvas)
     int control_row = control_h + gui_space_1() * 2;
     int slider_row = gui_app_slider_h() + gui_space_1() * 2;
     int gap = gui_space_2();
-    int column_w = view_w < gui_scaled_metric(420) ? view_w - gui_scaled_metric(32) : gui_scaled_metric(380);
-    if (column_w < gui_scaled_metric(200))
-        column_w = gui_scaled_metric(200);
+    // Fixed centered column; the window min width guarantees it fits, so there
+    // is no narrow fallback layout.
+    int column_w = gui_scaled_metric(380);
 
     // A track is only seekable while its payload fits the slider's uint32;
     // oversized tracks hide the slider and log once.
@@ -855,7 +855,8 @@ extern "C" int main()
     config.title = "Music";
     config.width = gui_scaled_metric(520);
     config.height = gui_scaled_metric(420);
-    config.min_width = gui_scaled_metric(320);
+    // The min width guarantees the fixed 380px control column fits with margin.
+    config.min_width = gui_scaled_metric(420);
     config.min_height = gui_scaled_metric(240);
     config.flags = WIN_FLAG_RESIZABLE;
     config.idle_ms = 33;
