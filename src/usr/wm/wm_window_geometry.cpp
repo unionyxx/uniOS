@@ -19,6 +19,19 @@ DirtyRect window_outer_bounds(const Window &w)
     return {w.x - pad, w.y - pad, eff_w + pad * 2, eff_h + pad * 2};
 }
 
+DirtyRect window_last_rendered_outer_bounds(const Window &w)
+{
+    if (w.transparent)
+        return {w.last_rendered_x, w.last_rendered_y, w.last_rendered_w, w.last_rendered_h};
+    // The footprint the shadow was actually painted over last frame. The soft
+    // shadow spreads symmetrically by the shadow pad on all four sides, so the
+    // old outer bounds must include it on every side. Extending only right/
+    // bottom leaves the exposed top/left shadow rim undamaged, so a move or
+    // resize leaves a shadow trail. Mirrors window_outer_bounds exactly.
+    int pad = wm_frame_shadow_offset_y();
+    return {w.last_rendered_x - pad, w.last_rendered_y - pad, w.last_rendered_w + pad * 2, w.last_rendered_h + pad * 2};
+}
+
 static inline int window_safe_side_inset()
 {
     int inset = gui_scaled_metric(FRAME_OCCLUSION_INSET) + wm_frame_border() + wm_frame_shadow_offset_x();

@@ -241,15 +241,10 @@ void apply_window_bounds_now(Window &w, int x, int y, int width, int height, boo
         } else if (size_changed) {
             int pad = (g_input.pointer_down && g_input.drag_edges != RESIZE_NONE) ? wm_window_damage_pad_interactive()
                                                                                   : wm_window_damage_pad();
-            DirtyRect last_rendered_outer;
-            if (old.transparent) {
-                last_rendered_outer = {old.last_rendered_x, old.last_rendered_y, old.last_rendered_w,
-                                       old.last_rendered_h};
-            } else {
-                last_rendered_outer = {old.last_rendered_x, old.last_rendered_y,
-                                       old.last_rendered_w + wm_frame_shadow_offset_x(),
-                                       old.last_rendered_h + wm_frame_shadow_offset_y()};
-            }
+            // The old footprint must carry the shadow on all four sides (same
+            // as the move path): the interactive pad alone is smaller than the
+            // shadow spread, so an asymmetric old rect left top/left trails.
+            DirtyRect last_rendered_outer = window_last_rendered_outer_bounds(old);
             DirtyRect full_bounds = rect_expand(rect_union(last_rendered_outer, window_outer_bounds(w)), pad);
             enqueue_damage_rect(full_bounds.x, full_bounds.y, full_bounds.w, full_bounds.h);
         } else {

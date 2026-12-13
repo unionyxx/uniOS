@@ -58,6 +58,7 @@ void refresh_window_visible_regions();
 // Window geometry.
 DirtyRect window_client_bounds(const Window &w);
 DirtyRect window_outer_bounds(const Window &w);
+DirtyRect window_last_rendered_outer_bounds(const Window &w);
 DirtyRect window_occlusion_bounds(const Window &w);
 DirtyRect window_opaque_bounds(const Window &w);
 void get_window_opaque_cover_rects(const Window &w, DirtyRect *out_rects, int *out_count);

@@ -85,18 +85,10 @@ void mark_window_transition_damage(const Window &old_w, const Window &new_w)
 {
     int pad = (g_input.pointer_down && g_input.drag_index >= WM_FIRST_USER_WINDOW) ? wm_window_damage_pad_interactive()
                                                                                    : wm_window_damage_pad();
-    DirtyRect last_rendered_outer;
-    if (old_w.transparent) {
-        last_rendered_outer = {old_w.last_rendered_x, old_w.last_rendered_y, old_w.last_rendered_w,
-                               old_w.last_rendered_h};
-    } else {
-        // The outer bounds extend symmetrically by the shadow pad on all four
-        // sides, so the old shadow must be damaged on every side or a move leaves
-        // a shadow trail.
-        int pad = wm_frame_shadow_offset_y();
-        last_rendered_outer = {old_w.last_rendered_x - pad, old_w.last_rendered_y - pad,
-                               old_w.last_rendered_w + pad * 2, old_w.last_rendered_h + pad * 2};
-    }
+    // The outer bounds extend symmetrically by the shadow pad on all four
+    // sides, so the old shadow must be damaged on every side or a move leaves
+    // a shadow trail. Shared with the resize path so both agree.
+    DirtyRect last_rendered_outer = window_last_rendered_outer_bounds(old_w);
     DirtyRect o = rect_expand(last_rendered_outer, pad);
     DirtyRect n = rect_expand(window_outer_bounds(new_w), pad);
     enqueue_damage_rect(n.x, n.y, n.w, n.h);
