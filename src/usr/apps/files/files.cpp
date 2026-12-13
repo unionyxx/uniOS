@@ -128,14 +128,14 @@ struct AppState
     MenuCommand popup_commands[10];
     int popup_count;
     bool needs_redraw;
-    // Pointer/hover tracking (content-space coordinates).
+    // Pointer/hover tracking, in window (viewport) coordinates.
     int mouse_x;
     int mouse_y;
     bool have_mouse;
-    // Last WM-side scroll offsets, used to rebase the pointer position when
-    // the view scrolls under a stationary mouse.
-    int last_scroll_x;
-    int last_scroll_y;
+    // Client-owned scroll offset for the file body. The window and backing stay
+    // viewport-sized; scrolling translates the body inside the client instead
+    // of asking the compositor to scroll the whole backing under the chrome.
+    int scroll_y;
     // Signature of the region under the pointer; moves that keep it unchanged
     // do not repaint (hover washes are position-derived, not stateful).
     int hover_region;
@@ -905,6 +905,7 @@ static void load_directory(AppState *state)
     state->rows.clear();
     state->selected_row = -1;
     state->load_failed = false;
+    state->scroll_y = 0;
     clear_thumbs(state);
     reset_click_tracking(state);
     if (state->volume_home || state->current_path[0] == '\0')
@@ -1190,10 +1191,11 @@ static bool confirm_dialog(AppState *state)
     return false;
 }
 
-static void draw_volume_home(Surface *win, const GuiAppLayout *layout, AppState *state, LayoutCache *cache)
+static void draw_volume_home(Surface *win, const GuiAppLayout *layout, AppState *state, LayoutCache *cache, int view_h)
 {
     int volume_rows = visible_volume_count(state);
     int y = layout->body_rect.y;
+    int row_pitch = gui_app_row_h() + gui_app_row_gap();
     // row_rects was cleared by the caller and is only resized on the icon/list
     // paths; size it here too so the indexed writes below stay in bounds.
     int needed = (state->storage_mode == STORAGE_MODE_OFF || volume_rows == 0) ? 1 : volume_rows;
@@ -1201,19 +1203,27 @@ static void draw_volume_home(Surface *win, const GuiAppLayout *layout, AppState 
         return;
     if (state->storage_mode == STORAGE_MODE_OFF || volume_rows == 0) {
         cache->row_rects[0] = gui_rect_make(layout->body_rect.x, y, layout->body_rect.w, gui_app_row_h());
-        gui_app_draw_list_row(
-            win, cache->row_rects[0].x, cache->row_rects[0].y, cache->row_rects[0].w, cache->row_rects[0].h,
-            GUI_GLYPH_INFO, state->storage_mode == STORAGE_MODE_OFF ? "Storage is off" : "No storage volumes available",
-            state->storage_mode == STORAGE_MODE_OFF ? "Enable a storage mode to browse /data"
-                                                    : "Attach a supported FAT32 volume",
-            false, false, false);
+        if (y + gui_app_row_h() > 0 && y < view_h) {
+            gui_app_draw_list_row(win, cache->row_rects[0].x, cache->row_rects[0].y, cache->row_rects[0].w,
+                                  cache->row_rects[0].h, GUI_GLYPH_INFO,
+                                  state->storage_mode == STORAGE_MODE_OFF ? "Storage is off"
+                                                                          : "No storage volumes available",
+                                  state->storage_mode == STORAGE_MODE_OFF ? "Enable a storage mode to browse /data"
+                                                                          : "Attach a supported FAT32 volume",
+                                  false, false, false);
+        }
         return;
     }
     for (int visible = 0; visible < volume_rows; visible++) {
         int i = visible_volume_index_at(state, visible);
-        if (i < 0)
+        int row_y = y + visible * row_pitch;
+        if (i < 0) {
+            cache->row_rects[visible] = {};
             continue;
-        cache->row_rects[visible] = gui_rect_make(layout->body_rect.x, y, layout->body_rect.w, gui_app_row_h());
+        }
+        cache->row_rects[visible] = gui_rect_make(layout->body_rect.x, row_y, layout->body_rect.w, gui_app_row_h());
+        if (row_y + gui_app_row_h() <= 0 || row_y >= view_h)
+            continue;
         bool hovered = state->have_mouse && state->menu_kind == MENU_NONE &&
                        rect_contains(cache->row_rects[visible], state->mouse_x, state->mouse_y);
         gui_app_draw_list_row(win, cache->row_rects[visible].x, cache->row_rects[visible].y,
@@ -1221,7 +1231,6 @@ static void draw_volume_home(Surface *win, const GuiAppLayout *layout, AppState 
                               state->volumes[i].display_name[0] ? state->volumes[i].display_name
                                                                 : state->volumes[i].mount_path,
                               state->volumes[i].mount_path, visible == state->selected_volume_row, hovered, false);
-        y += gui_app_row_h() + gui_app_row_gap();
     }
 }
 
@@ -1237,15 +1246,13 @@ static void draw_dialog(Surface *win, AppState *state, LayoutCache *cache)
         "Storage home lists every mounted volume.",
     };
 
-    int scroll_y = (g_my_window) ? g_my_window->scroll_y : 0;
-    // Layout against the visible viewport, not the (grown) content canvas:
-    // with a scrolled list the canvas is much taller than the window and the
-    // dialog would center far below the fold.
-    int view_w = (g_my_window && g_my_window->w > 0) ? (int)g_my_window->w : (int)win->width;
-    int view_h = (g_my_window && g_my_window->h > 0) ? (int)g_my_window->h : (int)win->height;
+    // Dialogs live in viewport coordinates: the client owns scrolling, so the
+    // canvas is exactly the window and the overlay centers in the visible area.
+    int view_w = (int)win->width;
+    int view_h = (int)win->height;
     bool is_help = state->dialog_mode == DIALOG_HELP;
 
-    widget_dialog_draw(win, &state->dialog, view_w, view_h, scroll_y, state->dialog_title, is_help ? tips : nullptr,
+    widget_dialog_draw(win, &state->dialog, view_w, view_h, 0, state->dialog_title, is_help ? tips : nullptr,
                        is_help ? (int)(sizeof(tips) / sizeof(tips[0])) : 0, is_help ? "Close" : "OK",
                        is_help ? nullptr : "Cancel");
 }
@@ -1536,16 +1543,9 @@ static void draw_file_icon_cell(Surface *win, AppState *state, const Rect &cell,
     bool drew_thumb = false;
     if (!row.is_dir && name_is_image(row.name)) {
         ThumbCache *thumb = &state->thumbs[index];
-        bool cell_visible = true;
-        if (g_my_window) {
-            // Visibility against the viewport (window height), not the grown
-            // content canvas — otherwise every cell counts as visible and the
-            // whole directory is decoded eagerly.
-            int view_top = g_my_window->scroll_y;
-            int view_h = g_my_window->h > 0 ? (int)g_my_window->h : (int)win->height;
-            int view_bottom = view_top + view_h;
-            cell_visible = cell.y + cell.h > view_top && cell.y < view_bottom;
-        }
+        // Cells are laid out in viewport coordinates now, so decode only the
+        // ones actually on screen instead of the whole directory.
+        bool cell_visible = cell.y + cell.h > 0 && cell.y < (int)win->height;
         if ((!thumb->tried || strcmp(thumb->path, row.path) != 0) && cell_visible)
             refresh_thumb(state, index);
         if (thumb->img.pixels) {
@@ -1710,6 +1710,7 @@ static int compute_files_content_height(AppState *state, int content_w)
 
 static void draw_files(App *app, Surface *win, AppState *state, LayoutCache *cache)
 {
+    (void)app;
     memset(cache->place_rects, 0, sizeof(cache->place_rects));
     memset(cache->volume_rects, 0, sizeof(cache->volume_rects));
     cache->row_rects.clear();
@@ -1729,24 +1730,31 @@ static void draw_files(App *app, Surface *win, AppState *state, LayoutCache *cac
 
     int body_content_h = compute_files_content_height(state, main_w);
     int content_total = toolbar_h + body_content_h + gui_space_1();
-    app_set_content_size(app, view_w, content_total);
-
-    int scroll_y = (g_my_window) ? g_my_window->scroll_y : 0;
-    int sticky_sidebar_y = scroll_y;
+    // Client-side scroll: clamp against this frame's content, then translate
+    // the body. The sidebar and toolbar are drawn afterwards at fixed viewport
+    // coordinates, so they stay solid while the content moves underneath.
+    int max_scroll = content_total - view_h;
+    if (max_scroll < 0)
+        max_scroll = 0;
+    if (state->scroll_y > max_scroll)
+        state->scroll_y = max_scroll;
+    if (state->scroll_y < 0)
+        state->scroll_y = 0;
+    int scroll_y = state->scroll_y;
 
     // 1. Sidebar surface: full visible height, flush left, split from the
     // content column by a single hairline divider.
     if (state->show_sidebar && sidebar_w > 0) {
-        gui_fill_rect(win, 0, scroll_y, sidebar_w, view_h, g_gui_style.app_surface);
-        gui_draw_separator_v(win, sidebar_w - 1, scroll_y, view_h, gui_hairline_color());
+        gui_fill_rect(win, 0, 0, sidebar_w, view_h, g_gui_style.app_surface);
+        gui_draw_separator_v(win, sidebar_w - 1, 0, view_h, gui_hairline_color());
     }
 
-    // 2. Draw scrolling content
-    int list_y = toolbar_h + gui_space_0_5();
+    // 2. Draw scrolling content, translated inside the viewport.
+    int list_y = toolbar_h + gui_space_0_5() - scroll_y;
     if (state->volume_home) {
         GuiAppLayout home_layout = layout;
         home_layout.body_rect = gui_rect_make(main_x + gui_space_1(), list_y, main_w - gui_space_2(), body_content_h);
-        draw_volume_home(win, &home_layout, state, cache);
+        draw_volume_home(win, &home_layout, state, cache, view_h);
     } else if (state->load_failed) {
         gui_app_draw_list_row(win, main_x + gui_space_1(), list_y, main_w - gui_space_2(), gui_app_row_h(),
                               GUI_GLYPH_WARNING, "Unable to open directory", state->current_path, false, false, true);
@@ -1767,18 +1775,26 @@ static void draw_files(App *app, Surface *win, AppState *state, LayoutCache *cac
         for (int i = 0; i < icon_count; i++) {
             int col = i % cols;
             int grid_row = i / cols;
-            cache->row_rects[i] = gui_rect_make(grid_x + col * (cell_w + grid_gap),
-                                                list_y + grid_row * (cell_h + grid_gap), cell_w, cell_h);
+            int cell_y = list_y + grid_row * (cell_h + grid_gap);
+            if (cell_y + cell_h <= 0 || cell_y >= view_h) {
+                cache->row_rects[i] = {};
+                continue;
+            }
+            cache->row_rects[i] = gui_rect_make(grid_x + col * (cell_w + grid_gap), cell_y, cell_w, cell_h);
             draw_file_icon_cell(win, state, cache->row_rects[i], i);
         }
     } else {
         int list_count = row_count_of(state);
         if (!cache->row_rects.resize(list_count))
             list_count = 0;
+        int row_pitch = gui_app_row_h() + gui_app_row_gap();
         for (int i = 0; i < list_count; i++) {
-            cache->row_rects[i] =
-                gui_rect_make(main_x + gui_space_1(), list_y + i * (gui_app_row_h() + gui_app_row_gap()),
-                              main_w - gui_space_2(), gui_app_row_h());
+            int row_y = list_y + i * row_pitch;
+            if (row_y + gui_app_row_h() <= 0 || row_y >= view_h) {
+                cache->row_rects[i] = {};
+                continue;
+            }
+            cache->row_rects[i] = gui_rect_make(main_x + gui_space_1(), row_y, main_w - gui_space_2(), gui_app_row_h());
             bool hovered = state->have_mouse && state->menu_kind == MENU_NONE && state->dialog_mode == DIALOG_NONE &&
                            rect_contains(cache->row_rects[i], state->mouse_x, state->mouse_y);
             files_draw_table_row(win, &cache->row_rects[i], &state->rows[i], i == state->selected_row, hovered);
@@ -1801,7 +1817,7 @@ static void draw_files(App *app, Surface *win, AppState *state, LayoutCache *cac
         int item_w = sidebar_w - pill_inset * 2;
         int caption_x = gui_scaled_metric(10);
         int caption_w = sidebar_w - gui_scaled_metric(20);
-        int sy = sticky_sidebar_y + gui_headerbar_h() + gui_space_1();
+        int sy = gui_headerbar_h() + gui_space_1();
         gui_app_draw_section_caption(win, caption_x, sy, caption_w, "Places");
         sy += gui_line_height() + gui_scaled_metric(4);
         int data_index = find_data_volume_index(state);
@@ -1847,7 +1863,7 @@ static void draw_files(App *app, Surface *win, AppState *state, LayoutCache *cac
     // 4. Sticky content toolbar: breadcrumb on the left, status + view switcher
     // on the right — one continuous band at the top of the content column.
     {
-        gui_fill_rect(win, main_x, scroll_y, main_w, toolbar_h, g_gui_style.app_bg);
+        gui_fill_rect(win, main_x, 0, main_w, toolbar_h, g_gui_style.app_bg);
 
         // Without a sidebar the content column starts at the window's left edge
         // under the traffic lights; keep the path bar clear of them.
@@ -1856,7 +1872,7 @@ static void draw_files(App *app, Surface *win, AppState *state, LayoutCache *cac
         int switch_w = gui_scaled_metric(150);
         int switch_h = gui_app_control_h();
         int switch_x = view_w - switch_w - gui_space_1_5();
-        int switch_y = scroll_y + (toolbar_h - switch_h) / 2;
+        int switch_y = (toolbar_h - switch_h) / 2;
         cache->view_switch = gui_rect_make(switch_x, switch_y, switch_w, switch_h);
 
         // Transient status messages sit right-aligned beside the view switcher
@@ -1865,7 +1881,7 @@ static void draw_files(App *app, Surface *win, AppState *state, LayoutCache *cac
         if (state->status[0]) {
             int status_w = gui_measure_text(gui_font_default(), state->status);
             status_reserved = status_w + gui_space_2();
-            int status_y = gui_align_text_y(gui_font_default(), scroll_y, toolbar_h);
+            int status_y = gui_align_text_y(gui_font_default(), 0, toolbar_h);
             gui_draw_text_clipped(win, gui_font_default(), switch_x - gui_space_1() - status_w, status_y, status_w,
                                   state->status, g_gui_style.text_muted, g_gui_style.app_bg);
         }
@@ -1873,7 +1889,7 @@ static void draw_files(App *app, Surface *win, AppState *state, LayoutCache *cac
         // The path bar (breadcrumb) is always visible.
         char breadcrumb[256];
         files_breadcrumb(state, breadcrumb, sizeof(breadcrumb));
-        int bc_y = gui_align_text_y(gui_font_title(), scroll_y, toolbar_h);
+        int bc_y = gui_align_text_y(gui_font_title(), 0, toolbar_h);
         int bc_w = switch_x - gui_space_1() - status_reserved - text_x;
         if (bc_w < 0)
             bc_w = 0;
@@ -2429,6 +2445,21 @@ static int files_hover_region(const AppState *state, const LayoutCache *cache)
     return 0x30000;
 }
 
+// Damage only the scrolling body below the toolbar. The sidebar and toolbar
+// are viewport chrome: they do not move when the list scrolls, so repainting
+// them (and copying them to the compositor) would be pure waste.
+static void files_invalidate_body(App *app, const AppState *state)
+{
+    int view_w = app_view_w(app);
+    int view_h = app_view_h(app);
+    int sidebar_w = (state->show_sidebar && view_w >= 0) ? files_sidebar_w() : 0;
+    int toolbar_h = gui_headerbar_h();
+    int body_w = view_w - sidebar_w;
+    int body_h = view_h - toolbar_h;
+    if (body_w > 0 && body_h > 0)
+        app_invalidate(app, sidebar_w, toolbar_h, body_w, body_h);
+}
+
 static void files_event(App *app, const Event *ev)
 {
     FilesApp *st = (FilesApp *)app_user(app);
@@ -2451,16 +2482,26 @@ static void files_event(App *app, const Event *ev)
             state->needs_redraw = true;
             break;
 
-        case EVT_WINDOW_SCROLL:
-            // The view scrolled under a stationary pointer: the pointer's
-            // content-space position moved by the scroll delta, so rebase the
-            // tracked hover coordinates (libapp already invalidated all).
-            state->mouse_y += ev->scroll.scroll_y - state->last_scroll_y;
-            state->mouse_x += ev->scroll.scroll_x - state->last_scroll_x;
-            state->last_scroll_y = ev->scroll.scroll_y;
-            state->last_scroll_x = ev->scroll.scroll_x;
-            state->hover_region = files_hover_region(state, cache);
+        case EVT_MOUSE_SCROLL: {
+            // Menus and dialogs own the wheel while they are open.
+            if (state->dialog_mode != DIALOG_NONE || state->menu_kind != MENU_NONE)
+                break;
+            // Client-owned scrolling: move the body by one wheel notch and
+            // repaint the viewport. The sidebar and toolbar are viewport
+            // widgets and never move, so they stay solid under the pointer.
+            int step = gui_scaled_metric(48);
+            if (step < 16)
+                step = 16;
+            int next = state->scroll_y - ev->mouse.scroll_y * step;
+            if (next < 0)
+                next = 0;
+            if (next != state->scroll_y) {
+                state->scroll_y = next;
+                state->needs_redraw = true;
+                files_invalidate_body(app, state);
+            }
             break;
+        }
 
         case EVT_MOUSE_MOVE: {
             state->mouse_x = ev->mouse.x;
@@ -2585,9 +2626,9 @@ static void files_event(App *app, const Event *ev)
                 if (state->dialog_mode != DIALOG_NONE)
                     break;
 
-                int view_y = app_scroll_y(app);
-                // Clamp popups to the visible viewport (the canvas is grown
-                // to the content height and would defeat the clamp).
+                // Popups are clamped to the viewport, which is now exactly the
+                // client canvas.
+                int view_y = 0;
                 int view_h = app_view_h(app);
 
                 int sidebar_volume_count = visible_volume_count(state);

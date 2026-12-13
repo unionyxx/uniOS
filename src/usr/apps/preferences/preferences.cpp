@@ -95,6 +95,10 @@ struct PreferencesState
     char wallpaper_path[256];
     char status[128];
     int section;
+    // Client-owned scroll offset for the detail pane. The window stays
+    // viewport-sized; the nav rail and title band are viewport widgets and do
+    // not move when this changes.
+    int scroll_y;
     // Live network snapshot (Network tab, refreshed on section entry).
     NetStatus net;
     bool net_valid;
@@ -864,11 +868,18 @@ static void draw_preferences(App *app, Surface *win)
 
     int body_content_h = (stacked_nav) ? (nav_content_h + gui_app_section_gap() + detail_content_h) : detail_content_h;
     int content_total = gui_headerbar_h() + pad + body_content_h + pad;
-    app_set_content_size(app, view_w, content_total);
+    // Client-side scroll: clamp against this frame's content and translate the
+    // body. The nav rail and title band are viewport chrome.
+    int max_scroll = content_total - view_h;
+    if (max_scroll < 0)
+        max_scroll = 0;
+    if (state->scroll_y > max_scroll)
+        state->scroll_y = max_scroll;
+    if (state->scroll_y < 0)
+        state->scroll_y = 0;
+    int scroll_y = state->scroll_y;
 
     memset(st->nav, 0, sizeof(st->nav));
-
-    int scroll_y = app_scroll_y(app);
 
     // Edge-to-edge split view: the nav rail is flush with the window frame and
     // spans the full visible height; the detail pane fills the rest. No nested
@@ -876,8 +887,8 @@ static void draw_preferences(App *app, Surface *win)
     int nav_x = 0;
     int detail_y;
     if (!stacked_nav) {
-        gui_fill_rect(win, 0, scroll_y, nav_w, view_h, g_gui_style.app_surface);
-        gui_draw_separator_v(win, nav_w - 1, scroll_y, view_h, gui_hairline_color());
+        gui_fill_rect(win, 0, 0, nav_w, view_h, g_gui_style.app_surface);
+        gui_draw_separator_v(win, nav_w - 1, 0, view_h, gui_hairline_color());
         // Detail content starts below the headerbar deadzone.
         detail_y = gui_headerbar_h() + pad;
     } else {
@@ -885,9 +896,9 @@ static void draw_preferences(App *app, Surface *win)
         detail_y = gui_headerbar_h() + pad + nav_content_h + gui_app_section_gap();
     }
 
-    // Nav items start below the headerbar to clear the traffic-light deadzone.
-    int sticky_nav_y = (stacked_nav ? 0 : scroll_y) + gui_headerbar_h() + pad;
-    int y = detail_y;
+    // Non-stacked nav is fixed; the stacked row scrolls with the detail body.
+    int sticky_nav_y = gui_headerbar_h() + pad - (stacked_nav ? scroll_y : 0);
+    int y = detail_y - scroll_y;
     int gap = pref_group_gap();
     int control_row = pref_control_row_h();
     int tall = pref_boxed_row_h();
@@ -1131,11 +1142,11 @@ static void draw_preferences(App *app, Surface *win)
     {
         int band_x = stacked_nav ? 0 : nav_w;
         int band_w = view_w - band_x;
-        gui_fill_rect(win, band_x, scroll_y, band_w, gui_headerbar_h(), g_gui_style.app_bg);
+        gui_fill_rect(win, band_x, 0, band_w, gui_headerbar_h(), g_gui_style.app_bg);
         const char *section_titles[PREF_SECTION_COUNT] = {"Appearance", "Desktop", "Network",
                                                           "System",     "Devices", "About"};
         int title_x = content_x > gui_traffic_lights_w() ? content_x : gui_traffic_lights_w() + gui_space_1();
-        int title_y = scroll_y + gui_align_text_y(gui_font_title(), 0, gui_headerbar_h());
+        int title_y = gui_align_text_y(gui_font_title(), 0, gui_headerbar_h());
         gui_draw_text_clipped(win, gui_font_title(), title_x, title_y, view_w - title_x - pad,
                               section_titles[state->section], g_gui_style.text, 0);
     }
@@ -1149,7 +1160,7 @@ static void draw_preferences(App *app, Surface *win)
             "Storage mode controls whether changes persist to /data",
             "Settings marked session-only reset on the next boot",
         };
-        widget_help_draw(win, view_w, view_h, scroll_y, "Settings Help", tips, 6);
+        widget_help_draw(win, view_w, view_h, 0, "Settings Help", tips, 6);
     }
 }
 
@@ -1191,6 +1202,7 @@ static void preferences_menu(App *app, uint32_t cmd)
         app_invalidate_all(app);
     } else if (cmd == MENU_CMD_PREFERENCES_ABOUT) {
         st->state.section = PREF_SECTION_ABOUT;
+        st->state.scroll_y = 0;
         app_invalidate_all(app);
     }
 }
@@ -1215,6 +1227,22 @@ static void preferences_clear_hover(PreferencesApp *st)
     st->wallpaper.hovered = false;
 }
 
+// Damage only the scrolling body. The fixed nav rail and title band are
+// viewport chrome; in the stacked layout the nav row scrolls too, so the
+// damaged region spans the full width.
+static void preferences_invalidate_body(App *app)
+{
+    int view_w = app_view_w(app);
+    int view_h = app_view_h(app);
+    bool stacked_nav = view_w < gui_scaled_metric(620);
+    int nav_w = stacked_nav ? 0 : gui_scaled_metric(200);
+    int top = gui_headerbar_h();
+    int body_w = view_w - nav_w;
+    int body_h = view_h - top;
+    if (body_w > 0 && body_h > 0)
+        app_invalidate(app, nav_w, top, body_w, body_h);
+}
+
 static void preferences_event(App *app, const Event *ev)
 {
     PreferencesApp *st = (PreferencesApp *)app_user(app);
@@ -1228,13 +1256,32 @@ static void preferences_event(App *app, const Event *ev)
             app_invalidate_all(app);
             break;
 
-        case EVT_WINDOW_SCROLL:
-            // The content scrolled under a stationary pointer: cached widget
-            // hover flags were computed against pre-scroll coordinates, so
-            // clear them (the next mouse move re-establishes hover) instead
-            // of highlighting the wrong row.
-            preferences_clear_hover(st);
+        case EVT_MOUSE_SCROLL: {
+            if (st->help.open)
+                break;
+            // Client-owned scrolling: cached widget rects move with the body,
+            // so drop hover until the repaint re-establishes it.
+            int step = gui_scaled_metric(48);
+            if (step < 16)
+                step = 16;
+            int next = state->scroll_y - ev->mouse.scroll_y * step;
+            if (next < 0)
+                next = 0;
+            if (next != state->scroll_y) {
+                state->scroll_y = next;
+                // Body widget rects move with the scroll; the fixed nav rail
+                // keeps its hover because it is not repainted by a body-only
+                // damage. In the stacked layout the nav scrolls too, so clear
+                // it along with the body and let the repaint re-hit-test.
+                bool stacked_nav = app_view_w(app) < gui_scaled_metric(620);
+                int nav_hover = st->nav_hover;
+                preferences_clear_hover(st);
+                if (!stacked_nav)
+                    st->nav_hover = nav_hover;
+                preferences_invalidate_body(app);
+            }
             break;
+        }
 
         case EVT_MOUSE_MOVE: {
             // Slider drags are global (a drag started in one section continues
@@ -1320,7 +1367,9 @@ static void preferences_event(App *app, const Event *ev)
                     refresh_network_status(state);
                 // The previous section's widgets keep stale hover flags that
                 // must not survive the switch (they would re-light when the
-                // user returns until the next mouse move).
+                // user returns until the next mouse move). A new section also
+                // starts at its top like every tabbed settings UI.
+                state->scroll_y = 0;
                 preferences_clear_hover(st);
                 app_invalidate_all(app);
                 break;
