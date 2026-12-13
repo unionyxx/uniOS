@@ -133,10 +133,10 @@ struct CalendarApp
     CalendarState state;
     CalendarRects rects;
     WidgetHelp help;
-    int hover_row;
-    int hover_col;
-    int hover_arrow; // -1 prev, 1 next, 0 none
-    bool hover_today;
+    WidgetRegions days; // 42 day cells, row-major
+    WidgetButton prev_w;
+    WidgetButton next_w;
+    WidgetButton today_w;
 };
 
 static void draw_chevron(Surface *win, int cx, int cy, int size, bool left, uint32_t color)
@@ -201,26 +201,29 @@ static void draw_calendar(Surface *win, CalendarApp *app)
     int header_w = gui_measure_text(title_font, header);
 
     rects->prev_btn = gui_rect_make(nav_x, control_y, arrow_btn, control_h);
+    app->prev_w.rect = rects->prev_btn;
     int title_x = nav_x + arrow_btn + gui_scaled_metric(6);
     int header_text_y = gui_align_text_y(title_font, control_y, control_h);
     gui_draw_text_clipped(win, title_font, title_x, header_text_y, header_w, header, g_gui_style.text,
                           g_gui_style.app_bg);
     rects->next_btn = gui_rect_make(title_x + header_w + gui_scaled_metric(6), control_y, arrow_btn, control_h);
+    app->next_w.rect = rects->next_btn;
 
     int arrow_size = gui_scaled_metric(7);
-    uint32_t arrow_color = app->hover_arrow == -1 ? g_gui_style.text : g_gui_style.text_muted;
+    uint32_t arrow_color = app->prev_w.hovered ? g_gui_style.text : g_gui_style.text_muted;
     draw_chevron(win, rects->prev_btn.x + rects->prev_btn.w / 2, control_y + control_h / 2, arrow_size, true,
                  arrow_color);
-    arrow_color = app->hover_arrow == 1 ? g_gui_style.text : g_gui_style.text_muted;
+    arrow_color = app->next_w.hovered ? g_gui_style.text : g_gui_style.text_muted;
     draw_chevron(win, rects->next_btn.x + rects->next_btn.w / 2, control_y + control_h / 2, arrow_size, false,
                  arrow_color);
 
     bool viewing_today_month = state->year == state->today_year && state->month == state->today_month;
     int today_w = gui_measure_text(def_font, "Today") + gui_space_1();
     rects->today_btn = gui_rect_make(w - pad - today_w, control_y, today_w, control_h);
+    app->today_w.rect = rects->today_btn;
     {
         int r = gui_radius_xs();
-        if (app->hover_today)
+        if (app->today_w.hovered)
             gui_fill_rounded_rect(win, rects->today_btn.x, rects->today_btn.y, rects->today_btn.w, rects->today_btn.h,
                                   r, gui_hover_wash_color());
         uint32_t today_fg = viewing_today_month ? g_gui_style.text_muted : g_gui_style.accent;
@@ -313,7 +316,7 @@ static void draw_calendar(Surface *win, CalendarApp *app)
             int circle_r = circle_d / 2;
             int ccx = cx + circle_r;
             int ccy = cy + row_pitch / 2;
-            bool is_hovered = (app->hover_row == row && app->hover_col == col);
+            bool is_hovered = (app->days.hovered == row * 7 + col);
 
             if (in_month && is_today) {
                 gui_fill_circle(win, ccx, ccy, circle_r, g_gui_style.accent);
@@ -342,20 +345,22 @@ static void draw_calendar(Surface *win, CalendarApp *app)
         calendar_draw_help(win);
 }
 
-static void find_day_at(CalendarRects *rects, int x, int y, int *out_row, int *out_col)
+// Select the day under a clicked grid cell (0..41, row-major). Leading/trailing
+// dimmed days belong to the adjacent month, so selecting one steps the month.
+static void calendar_select_cell(CalendarState *state, int cell)
 {
-    if (!rects || !out_row || !out_col)
-        return;
-    *out_row = -1;
-    *out_col = -1;
-    for (int row = 0; row < 6; row++) {
-        for (int col = 0; col < 7; col++) {
-            if (widget_contains(rects->day_cells[row][col], x, y)) {
-                *out_row = row;
-                *out_col = col;
-                return;
-            }
-        }
+    int start_wd = app_weekday(state->year, state->month, 1);
+    int clicked_day = cell - start_wd + 1;
+    int dim = days_in_month(state->year, state->month);
+
+    if (clicked_day < 1) {
+        calendar_prev_month(state);
+        state->selected_day = days_in_month(state->year, state->month) + clicked_day;
+    } else if (clicked_day > dim) {
+        calendar_next_month(state);
+        state->selected_day = clicked_day - dim;
+    } else {
+        state->selected_day = clicked_day;
     }
 }
 
@@ -378,29 +383,28 @@ static void calendar_draw(App *app, Surface *canvas)
 
 static void calendar_clear_hover(CalendarApp *cal)
 {
-    cal->hover_row = -1;
-    cal->hover_col = -1;
+    widget_regions_reset(&cal->days);
+    widget_button_reset(&cal->prev_w);
+    widget_button_reset(&cal->next_w);
+    widget_button_reset(&cal->today_w);
 }
 
 static void calendar_event(App *app, const Event *ev)
 {
     CalendarApp *cal = (CalendarApp *)app_user(app);
     CalendarState *state = &cal->state;
-    CalendarRects *rects = &cal->rects;
+
+    // The Help overlay owns all input while it is up.
+    if (cal->help.open) {
+        if (widget_help_event(&cal->help, ev)) {
+            calendar_clear_hover(cal);
+            app_invalidate_all(app);
+        }
+        return;
+    }
 
     switch (ev->type) {
-        case EVT_UNFOCUS:
-        case EVT_MOUSE_LEAVE:
-            calendar_clear_hover(cal);
-            cal->hover_arrow = 0;
-            cal->hover_today = false;
-            app_invalidate_all(app);
-            break;
-
         case EVT_MOUSE_SCROLL:
-            // Don't change the month while the Help overlay is up.
-            if (cal->help.open)
-                break;
             if (ev->mouse.scroll_y > 0)
                 calendar_prev_month(state);
             else if (ev->mouse.scroll_y < 0)
@@ -410,118 +414,72 @@ static void calendar_event(App *app, const Event *ev)
             // The cells under the pointer now show different dates.
             calendar_clear_hover(cal);
             app_invalidate_all(app);
-            break;
-
-        case EVT_MOUSE_MOVE: {
-            int row = -1, col = -1;
-            find_day_at(rects, ev->mouse.x, ev->mouse.y, &row, &col);
-            int new_hover_arrow = 0;
-            if (widget_contains(rects->prev_btn, ev->mouse.x, ev->mouse.y))
-                new_hover_arrow = -1;
-            else if (widget_contains(rects->next_btn, ev->mouse.x, ev->mouse.y))
-                new_hover_arrow = 1;
-            bool new_hover_today = widget_contains(rects->today_btn, ev->mouse.x, ev->mouse.y);
-
-            bool changed = row != cal->hover_row || col != cal->hover_col || new_hover_arrow != cal->hover_arrow ||
-                           new_hover_today != cal->hover_today;
-            cal->hover_row = row;
-            cal->hover_col = col;
-            cal->hover_arrow = new_hover_arrow;
-            cal->hover_today = new_hover_today;
-            if (changed)
-                app_invalidate_all(app);
-            break;
-        }
-
-        case EVT_MOUSE_DOWN: {
-            if (ev->mouse.button != 1)
-                break;
-            if (cal->help.open) {
-                if (widget_help_event(&cal->help, ev))
-                    app_invalidate_all(app);
-                break;
-            }
-            if (widget_contains(rects->prev_btn, ev->mouse.x, ev->mouse.y)) {
-                calendar_prev_month(state);
-                calendar_clear_hover(cal);
-                app_invalidate_all(app);
-                break;
-            }
-            if (widget_contains(rects->next_btn, ev->mouse.x, ev->mouse.y)) {
-                calendar_next_month(state);
-                calendar_clear_hover(cal);
-                app_invalidate_all(app);
-                break;
-            }
-            if (widget_contains(rects->today_btn, ev->mouse.x, ev->mouse.y)) {
-                calendar_goto_today(state);
-                calendar_clear_hover(cal);
-                app_invalidate_all(app);
-                break;
-            }
-            int row = -1, col = -1;
-            find_day_at(rects, ev->mouse.x, ev->mouse.y, &row, &col);
-            if (row >= 0 && col >= 0) {
-                int start_wd = app_weekday(state->year, state->month, 1);
-                int clicked_day = row * 7 + col - start_wd + 1;
-                int dim = days_in_month(state->year, state->month);
-
-                if (clicked_day < 1) {
-                    calendar_prev_month(state);
-                    state->selected_day = days_in_month(state->year, state->month) + clicked_day;
-                } else if (clicked_day > dim) {
-                    calendar_next_month(state);
-                    state->selected_day = clicked_day - dim;
-                } else {
-                    state->selected_day = clicked_day;
-                }
-                app_invalidate_all(app);
-            }
-            break;
-        }
+            return;
 
         case EVT_KEY_DOWN: {
-            if (cal->help.open) {
-                if (widget_help_event(&cal->help, ev))
-                    app_invalidate_all(app);
-                break;
-            }
             uint8_t key = (uint8_t)ev->key.c;
-            if (ev->key.c == 't' || ev->key.c == 'T') {
+            bool handled = true;
+            if (ev->key.c == 't' || ev->key.c == 'T')
                 calendar_goto_today(state);
-                calendar_clear_hover(cal);
-                app_invalidate_all(app);
-            } else if (key == KEY_LEFT_ARROW) {
+            else if (key == KEY_LEFT_ARROW)
                 calendar_step_day(state, -1);
-                calendar_clear_hover(cal);
-                app_invalidate_all(app);
-            } else if (key == KEY_RIGHT_ARROW) {
+            else if (key == KEY_RIGHT_ARROW)
                 calendar_step_day(state, 1);
-                calendar_clear_hover(cal);
-                app_invalidate_all(app);
-            } else if (key == KEY_UP_ARROW) {
+            else if (key == KEY_UP_ARROW)
                 calendar_step_day(state, -7);
-                calendar_clear_hover(cal);
-                app_invalidate_all(app);
-            } else if (key == KEY_DOWN_ARROW) {
+            else if (key == KEY_DOWN_ARROW)
                 calendar_step_day(state, 7);
-                calendar_clear_hover(cal);
-                app_invalidate_all(app);
-            } else if (key == KEY_PAGEUP) {
+            else if (key == KEY_PAGEUP)
                 calendar_prev_month(state);
-                calendar_clear_hover(cal);
-                app_invalidate_all(app);
-            } else if (key == KEY_PAGEDOWN) {
+            else if (key == KEY_PAGEDOWN)
                 calendar_next_month(state);
+            else
+                handled = false;
+            if (handled) {
                 calendar_clear_hover(cal);
                 app_invalidate_all(app);
             }
-            break;
+            return;
         }
 
         default:
             break;
     }
+
+    // Pointer input goes through the shared widgets: the nav buttons and the day
+    // grid own their hover/press state, so there is no hand-rolled hover machine.
+    int rc_prev = widget_button_event(&cal->prev_w, ev);
+    int rc_next = widget_button_event(&cal->next_w, ev);
+    int rc_today = widget_button_event(&cal->today_w, ev);
+    int cell = -1;
+    int rc_days = widget_regions_event(&cal->days, &cal->rects.day_cells[0][0], 42, ev, &cell);
+
+    if (rc_prev & WIDGET_CLICKED) {
+        calendar_prev_month(state);
+        calendar_clear_hover(cal);
+        app_invalidate_all(app);
+        return;
+    }
+    if (rc_next & WIDGET_CLICKED) {
+        calendar_next_month(state);
+        calendar_clear_hover(cal);
+        app_invalidate_all(app);
+        return;
+    }
+    if (rc_today & WIDGET_CLICKED) {
+        calendar_goto_today(state);
+        calendar_clear_hover(cal);
+        app_invalidate_all(app);
+        return;
+    }
+    if (rc_days & WIDGET_CLICKED) {
+        calendar_select_cell(state, cell);
+        app_invalidate_all(app);
+        return;
+    }
+
+    if ((rc_prev | rc_next | rc_today | rc_days) & WIDGET_CHANGED)
+        app_invalidate_all(app);
 }
 
 static void calendar_menu(App *app, uint32_t cmd)
@@ -552,8 +510,11 @@ static void calendar_idle(App *app)
 extern "C" int main()
 {
     static CalendarApp cal = {};
-    cal.hover_row = -1;
-    cal.hover_col = -1;
+    cal.days.fire_on_down = true;
+    widget_regions_reset(&cal.days);
+    cal.prev_w.fire_on_down = true;
+    cal.next_w.fire_on_down = true;
+    cal.today_w.fire_on_down = true;
     calendar_init(&cal.state);
 
     AppConfig config = {};
