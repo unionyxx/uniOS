@@ -304,7 +304,8 @@ static void mount_removable_volumes()
 // client path end-to-end against the emulated gateway/DNS/HTTP server
 // (slirp always answers ARP and ICMP echo for the gateway; the DNS leg needs
 // a host resolver with IPv4 answers, so it is informational; the HTTP leg
-// fetches /hello.txt from 10.0.2.2:8931 where tools/smoke_net.py serves it).
+// fetches /hello.txt from 10.0.2.2:8931 where tools/smoke_net.py serves it,
+// and SKIPs when nothing is listening, as on a plain interactive boot).
 // Results land in the serial log (warn-level: quiet mode keeps those) and
 // one summary line is the smoke-net assertion surface.
 #define NET_SMOKE_HTTP_IP 0x0202000Au // host-order 10.0.2.2 (slirp gateway)
@@ -322,10 +323,19 @@ static void net_self_test_http(const char **status)
         return;
     }
 
-    if (!tcp_connect(sock, NET_SMOKE_HTTP_IP, NET_SMOKE_HTTP_PORT)) {
-        DEBUG_WARN("net self-test: http connect to 10.0.2.2:%d failed", NET_SMOKE_HTTP_PORT);
+    bool refused = false;
+    if (!tcp_connect(sock, NET_SMOKE_HTTP_IP, NET_SMOKE_HTTP_PORT, &refused)) {
         tcp_close(sock);
-        *status = "FAIL";
+        if (refused) {
+            // Nothing is listening on the host port: the normal interactive
+            // boot case, since only smoke-net runs tools/smoke_net.py. A
+            // refusal is not a TCP failure, so report SKIP rather than FAIL.
+            DEBUG_WARN("net self-test: http skipped (no server at 10.0.2.2:%d)", NET_SMOKE_HTTP_PORT);
+            *status = "SKIP";
+        } else {
+            DEBUG_WARN("net self-test: http connect to 10.0.2.2:%d failed", NET_SMOKE_HTTP_PORT);
+            *status = "FAIL";
+        }
         return;
     }
 

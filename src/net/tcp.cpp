@@ -835,8 +835,10 @@ int tcp_accept(int sock)
     return -1;
 }
 
-bool tcp_connect(int sock, uint32_t dst_ip, uint16_t dst_port)
+bool tcp_connect(int sock, uint32_t dst_ip, uint16_t dst_port, bool *refused)
 {
+    if (refused)
+        *refused = false;
     if (sock < 0 || sock >= TCP_MAX_SOCKETS || dst_ip == 0 || dst_port == 0) {
         return false;
     }
@@ -910,6 +912,12 @@ bool tcp_connect(int sock, uint32_t dst_ip, uint16_t dst_port)
     }
 
     if (s->state != TCP_ESTABLISHED) {
+        // A peer RST during the handshake already reset the slot to CLOSED;
+        // a timeout leaves it in SYN_SENT. Capture the refusal before the
+        // reset below so the caller can tell "nothing listening" from a
+        // stalled path.
+        if (refused)
+            *refused = (s->state == TCP_CLOSED);
         // A concurrent tcp_close() during the wait already reset this slot
         // and told the user it is gone: do not resurrect it (the old forced
         // in_use=true leaked the slot whenever close raced connect).

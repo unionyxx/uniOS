@@ -142,7 +142,10 @@ int tcp_socket();
 bool tcp_bind(int sock, uint16_t port);
 bool tcp_listen(int sock);
 int tcp_accept(int sock);
-bool tcp_connect(int sock, uint32_t dst_ip, uint16_t dst_port);
+// On failure, *refused (when non-null) is set true if the peer reset the
+// handshake (nothing listening), false on timeout or a local error. Lets a
+// caller tell "no server" apart from a stalled network path.
+bool tcp_connect(int sock, uint32_t dst_ip, uint16_t dst_port, bool *refused = nullptr);
 int tcp_send(int sock, const void *data, uint16_t length);
 int tcp_recv(int sock, void *buffer, uint16_t max_len);
 void tcp_close(int sock);
