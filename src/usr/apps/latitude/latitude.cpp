@@ -198,7 +198,9 @@ struct AppState
 
     char status[MAX_STATUS_LEN];
     uint32_t last_settings_generation;
-    bool needs_redraw;
+    // Runtime handle so state code can signal damage directly (app_invalidate)
+    // instead of keeping a private redraw flag. Set on the first draw.
+    App *app;
 };
 } // namespace
 
@@ -652,7 +654,7 @@ static bool set_buffer_path_from_input(AppState *state, bool mark_dirty)
     if (!resolve_input_path(state, state ? state->path_input : nullptr, resolved, sizeof(resolved))) {
         set_status(state, "Enter a file path");
         if (state)
-            state->needs_redraw = true;
+            app_invalidate_all(state->app);
         return false;
     }
 
@@ -660,14 +662,14 @@ static bool set_buffer_path_from_input(AppState *state, bool mark_dirty)
     if (stat(resolved, &st) == 0 && st.is_dir) {
         set_status(state, "That path is a folder");
         if (state)
-            state->needs_redraw = true;
+            app_invalidate_all(state->app);
         return false;
     } else if (stat(resolved, &st) == 0) {
         FileKind kind = classify_file(resolved, false, st.size);
         if (!file_kind_opens_as_text(kind)) {
             set_status(state, "Refusing to overwrite a non-text file");
             if (state)
-                state->needs_redraw = true;
+                app_invalidate_all(state->app);
             return false;
         }
     }
@@ -699,7 +701,7 @@ static void mark_modified(AppState *state)
     if (!state || !state->buffer)
         return;
     state->buffer->modified = true;
-    state->needs_redraw = true;
+    app_invalidate_all(state->app);
 }
 
 static TextLine *current_line(AppState *state)
@@ -935,7 +937,7 @@ static void insert_text_char(AppState *state, char c)
         state->desired_col = state->cursor_col;
         collapse_selection(state);
         ensure_cursor_visible(state);
-        state->needs_redraw = true;
+        app_invalidate_all(state->app);
         return;
     }
 
@@ -1159,7 +1161,7 @@ static void move_cursor(AppState *state, int line_delta, int col_delta, bool pre
         state->desired_col = state->cursor_col;
     }
     ensure_cursor_visible(state);
-    state->needs_redraw = true;
+    app_invalidate_all(state->app);
 }
 
 static void undo_free_entry(UndoEntry *e)
@@ -1320,7 +1322,7 @@ static void apply_top_entry(AppState *state, UndoEntry *from_stack, int *from_co
     state->buffer->modified = true;
     build_outline(state);
     ensure_cursor_visible(state);
-    state->needs_redraw = true;
+    app_invalidate_all(state->app);
 }
 
 static void perform_undo(AppState *state)
@@ -1373,7 +1375,7 @@ static void select_all(AppState *state)
     state->cursor_col = state->buffer->lines[state->cursor_line].len;
     state->desired_col = state->cursor_col;
     ensure_cursor_visible(state);
-    state->needs_redraw = true;
+    app_invalidate_all(state->app);
 }
 
 static void delete_selection(AppState *state)
@@ -1417,7 +1419,7 @@ static void delete_selection(AppState *state)
     mark_modified(state);
     build_outline(state);
     ensure_cursor_visible(state);
-    state->needs_redraw = true;
+    app_invalidate_all(state->app);
 }
 
 static bool selection_to_clipboard(AppState *state, bool cut)
@@ -1483,7 +1485,7 @@ static void paste_clipboard(AppState *state)
     size_t len = 0;
     if (!gui_clipboard_paste(text, sizeof(text), &len) || len == 0) {
         set_status(state, "Clipboard is empty");
-        state->needs_redraw = true;
+        app_invalidate_all(state->app);
         return;
     }
 
@@ -1529,7 +1531,7 @@ static void paste_clipboard(AppState *state)
     if (first_line_len > MAX_LINE_LEN - 1 || last_line_len > MAX_LINE_LEN - 1 || max_seg > MAX_LINE_LEN - 1 ||
         b->line_count + (nseg - 1) > MAX_LINES) {
         set_status(state, "Clipboard too large to paste");
-        state->needs_redraw = true;
+        app_invalidate_all(state->app);
         return;
     }
 
@@ -1581,7 +1583,7 @@ static void paste_clipboard(AppState *state)
     build_outline(state);
     ensure_cursor_visible(state);
     set_status(state, "Pasted clipboard");
-    state->needs_redraw = true;
+    app_invalidate_all(state->app);
 }
 
 static void reset_edit_history(AppState *state)
@@ -1623,21 +1625,21 @@ static bool save_file(AppState *state)
     }
 
     if (!ensure_writable_storage(state, state->buffer->path)) {
-        state->needs_redraw = true;
+        app_invalidate_all(state->app);
         return false;
     }
 
     VNodeStat existing = {};
     if (stat(state->buffer->path, &existing) == 0 && existing.is_dir) {
         set_status(state, "Save failed: path is a folder");
-        state->needs_redraw = true;
+        app_invalidate_all(state->app);
         return false;
     }
 
     char parent[512];
     if (!parent_directory_is_available(state->buffer->path, parent, sizeof(parent))) {
         set_status(state, "Save failed: folder does not exist");
-        state->needs_redraw = true;
+        app_invalidate_all(state->app);
         return false;
     }
 
@@ -1647,7 +1649,7 @@ static bool save_file(AppState *state)
             set_status(state, "Save failed: storage is read-only");
         else
             set_status(state, "Save failed: path is not writable");
-        state->needs_redraw = true;
+        app_invalidate_all(state->app);
         return false;
     }
 
@@ -1666,7 +1668,7 @@ static bool save_file(AppState *state)
     close(fd);
     if (!ok) {
         set_status(state, "Save failed while writing");
-        state->needs_redraw = true;
+        app_invalidate_all(state->app);
         return false;
     }
 
@@ -1681,7 +1683,7 @@ static bool save_file(AppState *state)
     parent_path(state->buffer->path, folder, sizeof(folder));
     if (strcmp(folder, state->project_path) == 0)
         load_project(state, state->project_path);
-    state->needs_redraw = true;
+    app_invalidate_all(state->app);
     return true;
 }
 
@@ -1703,7 +1705,7 @@ static void new_file(AppState *state)
     reset_edit_history(state);
     build_outline(state);
     set_status(state, "New file");
-    state->needs_redraw = true;
+    app_invalidate_all(state->app);
 }
 
 static bool append_loaded_char(TextBuffer *buffer, char c)
@@ -1754,7 +1756,7 @@ static bool load_file(AppState *state, const char *path)
     int fd = open(path, O_RDONLY);
     if (fd < 0) {
         set_status(state, "Open failed");
-        state->needs_redraw = true;
+        app_invalidate_all(state->app);
         return false;
     }
 
@@ -1776,7 +1778,7 @@ static bool load_file(AppState *state, const char *path)
         char status[160];
         snprintf(status, sizeof(status), "%s not opened as text", file_kind_label(path, kind));
         set_status(state, status);
-        state->needs_redraw = true;
+        app_invalidate_all(state->app);
         return false;
     }
 
@@ -1796,7 +1798,7 @@ static bool load_file(AppState *state, const char *path)
     if (binary) {
         close(fd);
         set_status(state, "Binary file not opened");
-        state->needs_redraw = true;
+        app_invalidate_all(state->app);
         return false;
     }
     lseek(fd, 0, SEEK_SET);
@@ -1845,7 +1847,7 @@ static bool load_file(AppState *state, const char *path)
     state->focus = FOCUS_EDITOR;
     clear_field_focus(state);
     sync_path_input(state);
-    state->needs_redraw = true;
+    app_invalidate_all(state->app);
     return true;
 }
 
@@ -1903,7 +1905,7 @@ static void load_project(AppState *state, const char *path)
     int fd = open(state->project_path, O_RDONLY);
     if (fd < 0) {
         set_status(state, "Project folder unavailable");
-        state->needs_redraw = true;
+        app_invalidate_all(state->app);
         return;
     }
 
@@ -1932,7 +1934,7 @@ static void load_project(AppState *state, const char *path)
             }
         }
     }
-    state->needs_redraw = true;
+    app_invalidate_all(state->app);
 }
 
 static void open_project_row(AppState *state, int index)
@@ -2426,7 +2428,7 @@ static void find_next(AppState *state)
                     state->desired_col = col;
                     ensure_cursor_visible(state);
                     set_status(state, "Match found");
-                    state->needs_redraw = true;
+                    app_invalidate_all(state->app);
                     return;
                 }
                 col++;
@@ -2434,7 +2436,7 @@ static void find_next(AppState *state)
         }
     }
     set_status(state, "No matches");
-    state->needs_redraw = true;
+    app_invalidate_all(state->app);
 }
 
 static uint32_t editor_bg()
@@ -2916,7 +2918,7 @@ static void jump_to_outline(AppState *state, int index)
     state->desired_col = 0;
     state->focus = FOCUS_EDITOR;
     ensure_cursor_visible(state);
-    state->needs_redraw = true;
+    app_invalidate_all(state->app);
 }
 
 static void editor_pos_from_point(AppState *state, LatitudeRects *rects, int x, int y, int *out_line, int *out_col)
@@ -2983,7 +2985,7 @@ static void click_editor(AppState *state, LatitudeRects *rects, int x, int y)
     state->focus = FOCUS_EDITOR;
     clear_field_focus(state);
     ensure_cursor_visible(state);
-    state->needs_redraw = true;
+    app_invalidate_all(state->app);
 }
 
 static void drag_editor(AppState *state, LatitudeRects *rects, int x, int y)
@@ -3011,7 +3013,7 @@ static void drag_editor(AppState *state, LatitudeRects *rects, int x, int y)
         state->cursor_line = line;
         state->cursor_col = col;
         state->desired_col = col;
-        state->needs_redraw = true;
+        app_invalidate_all(state->app);
     }
 }
 
@@ -3021,7 +3023,7 @@ static void commit_path_input_for_open(AppState *state)
     if (!resolve_input_path(state, state ? state->path_input : nullptr, resolved, sizeof(resolved))) {
         set_status(state, "Enter a file path");
         if (state)
-            state->needs_redraw = true;
+            app_invalidate_all(state->app);
         return;
     }
 
@@ -3032,7 +3034,7 @@ static void commit_path_input_for_open(AppState *state)
             clear_field_focus(state);
             state->focus = FOCUS_PROJECT;
             set_status(state, "Project folder opened");
-            state->needs_redraw = true;
+            app_invalidate_all(state->app);
         } else {
             load_file(state, resolved);
         }
@@ -3043,7 +3045,7 @@ static void commit_path_input_for_open(AppState *state)
     clear_field_focus(state);
     state->focus = FOCUS_EDITOR;
     set_status(state, "Path set for new file");
-    state->needs_redraw = true;
+    app_invalidate_all(state->app);
 }
 
 static void handle_path_key(AppState *state, uint8_t c)
@@ -3062,14 +3064,14 @@ static void handle_path_key(AppState *state, uint8_t c)
         sync_path_input(state);
         clear_field_focus(state);
         state->focus = FOCUS_EDITOR;
-        state->needs_redraw = true;
+        app_invalidate_all(state->app);
     } else if ((c == '\b' || c == 127) && len > 0) {
         state->path_input[len - 1] = '\0';
-        state->needs_redraw = true;
+        app_invalidate_all(state->app);
     } else if (c >= 32 && c <= 126 && len + 1 < sizeof(state->path_input)) {
         state->path_input[len] = (char)c;
         state->path_input[len + 1] = '\0';
-        state->needs_redraw = true;
+        app_invalidate_all(state->app);
     }
 }
 
@@ -3094,7 +3096,7 @@ static void move_project_selection(AppState *state, int delta)
     if (state->project_selected >= state->project_first_row + visible_rows)
         state->project_first_row = state->project_selected - visible_rows + 1;
     state->project_first_row = clamp_int(state->project_first_row, 0, max_int(0, project_count_of(state) - 1));
-    state->needs_redraw = true;
+    app_invalidate_all(state->app);
 }
 
 static void latitude_handle_menu_command(AppState *state, uint32_t cmd);
@@ -3118,20 +3120,20 @@ static void handle_key(AppState *state, uint8_t c)
             state->path_focused = true;
             state->search_focused = false;
             state->focus = FOCUS_PATH;
-            state->needs_redraw = true;
+            app_invalidate_all(state->app);
         } else if (c == '\n' || c == '\r') {
             find_next(state);
         } else if (c == 27) {
             clear_field_focus(state);
             state->focus = FOCUS_EDITOR;
-            state->needs_redraw = true;
+            app_invalidate_all(state->app);
         } else if ((c == '\b' || c == 127) && len > 0) {
             state->search[len - 1] = '\0';
-            state->needs_redraw = true;
+            app_invalidate_all(state->app);
         } else if (c >= 32 && c <= 126 && len + 1 < sizeof(state->search)) {
             state->search[len] = (char)c;
             state->search[len + 1] = '\0';
-            state->needs_redraw = true;
+            app_invalidate_all(state->app);
         }
         return;
     }
@@ -3148,7 +3150,7 @@ static void handle_key(AppState *state, uint8_t c)
         state->path_focused = false;
         state->search_focused = true;
         state->focus = FOCUS_SEARCH;
-        state->needs_redraw = true;
+        app_invalidate_all(state->app);
         return;
     }
     if (c == 12) { // Ctrl+L
@@ -3156,7 +3158,7 @@ static void handle_key(AppState *state, uint8_t c)
         state->path_focused = true;
         state->search_focused = false;
         state->focus = FOCUS_PATH;
-        state->needs_redraw = true;
+        app_invalidate_all(state->app);
         return;
     }
     if (c == 15) { // Ctrl+O opens the highlighted project row.
@@ -3194,7 +3196,7 @@ static void handle_key(AppState *state, uint8_t c)
         }
         if (c == 27 || c == KEY_RIGHT_ARROW) {
             state->focus = FOCUS_EDITOR;
-            state->needs_redraw = true;
+            app_invalidate_all(state->app);
             return;
         }
     }
@@ -3219,7 +3221,7 @@ static void handle_key(AppState *state, uint8_t c)
             state->desired_col = sc;
             collapse_selection(state);
             ensure_cursor_visible(state);
-            state->needs_redraw = true;
+            app_invalidate_all(state->app);
             return;
         }
         move_cursor(state, 0, -1, false);
@@ -3232,7 +3234,7 @@ static void handle_key(AppState *state, uint8_t c)
             state->desired_col = ec;
             collapse_selection(state);
             ensure_cursor_visible(state);
-            state->needs_redraw = true;
+            app_invalidate_all(state->app);
             return;
         }
         move_cursor(state, 0, 1, false);
@@ -3241,13 +3243,13 @@ static void handle_key(AppState *state, uint8_t c)
         state->cursor_col = line ? leading_indent(*line) : 0;
         state->desired_col = state->cursor_col;
         ensure_cursor_visible(state);
-        state->needs_redraw = true;
+        app_invalidate_all(state->app);
     } else if (c == KEY_END || c == KEY_SHIFT_END) {
         TextLine *line = current_line(state);
         state->cursor_col = line ? line->len : 0;
         state->desired_col = state->cursor_col;
         ensure_cursor_visible(state);
-        state->needs_redraw = true;
+        app_invalidate_all(state->app);
     } else if (c == KEY_PAGEUP) {
         move_cursor(state, -max_int(1, state->visible_lines - 1), 0, true);
     } else if (c == KEY_PAGEDOWN) {
@@ -3343,7 +3345,7 @@ static void latitude_request_new(AppState *state)
             state->pending_confirm = 1;
             state->pending_confirm_ticks = get_ticks();
             set_status(state, "Unsaved changes - trigger New again to discard");
-            state->needs_redraw = true;
+            app_invalidate_all(state->app);
         }
     } else {
         state->pending_confirm = 0;
@@ -3361,7 +3363,7 @@ static void latitude_request_reload(AppState *state)
             state->pending_confirm = 2;
             state->pending_confirm_ticks = get_ticks();
             set_status(state, "Unsaved changes - trigger Reload again to discard");
-            state->needs_redraw = true;
+            app_invalidate_all(state->app);
         }
     } else {
         state->pending_confirm = 0;
@@ -3414,22 +3416,22 @@ static void latitude_handle_menu_command(AppState *state, uint32_t cmd)
             state->first_seg = 0;
             app_setting_save_int("latitude_wrap", state->wrap_enabled ? 1 : 0);
             ensure_cursor_visible(state);
-            state->needs_redraw = true;
+            app_invalidate_all(state->app);
             break;
         case LAT_MENU_GUTTER:
             state->gutter_enabled = !state->gutter_enabled;
             app_setting_save_int("latitude_gutter", state->gutter_enabled ? 1 : 0);
             ensure_cursor_visible(state);
-            state->needs_redraw = true;
+            app_invalidate_all(state->app);
             break;
         case LAT_MENU_HIGHLIGHT:
             state->highlight_enabled = !state->highlight_enabled;
             app_setting_save_int("latitude_highlight", state->highlight_enabled ? 1 : 0);
-            state->needs_redraw = true;
+            app_invalidate_all(state->app);
             break;
         case LAT_MENU_HELP:
             state->help.open = true;
-            state->needs_redraw = true;
+            app_invalidate_all(state->app);
             break;
         default:
             break;
@@ -3447,8 +3449,8 @@ static void latitude_draw(App *app, Surface *canvas)
 {
     LatitudeApp *lat = (LatitudeApp *)app_user(app);
     AppState *state = &lat->state;
+    state->app = app;
     draw_latitude(canvas, state, &lat->rects);
-    state->needs_redraw = false;
 
     // Keep the titlebar in sync with the open file.
     char title[128];
@@ -3469,13 +3471,12 @@ static void latitude_menu(App *app, uint32_t cmd)
 {
     LatitudeApp *lat = (LatitudeApp *)app_user(app);
     latitude_handle_menu_command(&lat->state, cmd);
-    lat->state.needs_redraw = true;
+    app_invalidate_all(app);
 }
 
 static void latitude_settings(App *app)
 {
-    LatitudeApp *lat = (LatitudeApp *)app_user(app);
-    lat->state.needs_redraw = true;
+    app_invalidate_all(app);
 }
 
 static void latitude_idle(App *app)
@@ -3486,21 +3487,18 @@ static void latitude_idle(App *app)
     uint64_t loop_ticks = get_ticks();
     if (state->button_pressed != 0 && loop_ticks - state->button_pressed_ticks >= 150) {
         state->button_pressed = 0;
-        state->needs_redraw = true;
+        app_invalidate_all(state->app);
     }
     if (state->pending_confirm != 0 && loop_ticks - state->pending_confirm_ticks >= 3000) {
         state->pending_confirm = 0;
         set_status(state, state->buffer->modified ? "Unsaved changes" : "Ready");
-        state->needs_redraw = true;
+        app_invalidate_all(state->app);
     }
 
     // The menubar model tracks buffer state; keep it fresh while focused.
     Registry *registry = gui_registry();
     if (app_focused(app) && registry && registry->focused_owner_pid == (uint32_t)syscall1(SYS_GETPID, 0))
         latitude_publish_menus(state);
-
-    if (state->needs_redraw)
-        app_request_draw(app);
 }
 
 static void latitude_event(App *app, const Event *ev)
@@ -3518,7 +3516,7 @@ static void latitude_event(App *app, const Event *ev)
             state->outline_hovered = -1;
             state->button_pressed = 0;
             if (changed)
-                state->needs_redraw = true;
+                app_invalidate_all(state->app);
             break;
         }
 
@@ -3535,7 +3533,7 @@ static void latitude_event(App *app, const Event *ev)
                                  state->outline_hovered != previous_outline_hovered;
             if (hover_changed) {
                 state->hovered = hovered;
-                state->needs_redraw = true;
+                app_invalidate_all(state->app);
             }
             break;
         }
@@ -3545,7 +3543,7 @@ static void latitude_event(App *app, const Event *ev)
                 break;
             if (state->selecting) {
                 state->selecting = false;
-                state->needs_redraw = true;
+                app_invalidate_all(state->app);
             }
             break;
         }
@@ -3563,7 +3561,7 @@ static void latitude_event(App *app, const Event *ev)
                 // continuation fragment (drag_editor keeps the same invariant).
                 if (state->wrap_enabled)
                     state->first_seg = 0;
-                state->needs_redraw = true;
+                app_invalidate_all(state->app);
             } else if (widget_contains(rects->sidebar_rect, ev->mouse.x, ev->mouse.y)) {
                 int project_area_bottom = latitude_project_area_bottom(state, rects->sidebar_rect);
 
@@ -3576,7 +3574,7 @@ static void latitude_event(App *app, const Event *ev)
                     state->outline_first_row =
                         clamp_int(state->outline_first_row, 0, max_int(0, outline_count_of(state) - 1));
                 }
-                state->needs_redraw = true;
+                app_invalidate_all(state->app);
             }
             break;
         }
@@ -3586,7 +3584,7 @@ static void latitude_event(App *app, const Event *ev)
                 break;
             if (state->help.open) {
                 if (widget_help_event(&state->help, ev))
-                    state->needs_redraw = true;
+                    app_invalidate_all(state->app);
                 break;
             }
             HoverTarget target = update_hover(state, rects, ev->mouse.x, ev->mouse.y);
@@ -3604,7 +3602,7 @@ static void latitude_event(App *app, const Event *ev)
                         state->pending_confirm = 1;
                         state->pending_confirm_ticks = get_ticks();
                         set_status(state, "Unsaved changes - click New again to discard");
-                        state->needs_redraw = true;
+                        app_invalidate_all(state->app);
                     }
                 } else {
                     state->pending_confirm = 0;
@@ -3630,7 +3628,7 @@ static void latitude_event(App *app, const Event *ev)
                         state->pending_confirm = 2;
                         state->pending_confirm_ticks = get_ticks();
                         set_status(state, "Unsaved changes - click Reload again to discard");
-                        state->needs_redraw = true;
+                        app_invalidate_all(state->app);
                     }
                 } else {
                     state->pending_confirm = 0;
@@ -3646,12 +3644,12 @@ static void latitude_event(App *app, const Event *ev)
                 state->path_focused = true;
                 state->search_focused = false;
                 state->focus = FOCUS_PATH;
-                state->needs_redraw = true;
+                app_invalidate_all(state->app);
             } else if (target == HOVER_SEARCH) {
                 state->path_focused = false;
                 state->search_focused = true;
                 state->focus = FOCUS_SEARCH;
-                state->needs_redraw = true;
+                app_invalidate_all(state->app);
             } else if (target == HOVER_PROJECT_ROW && state->project_hovered >= 0) {
                 uint64_t now = get_ticks();
                 bool double_click = app_double_click(&state->project_click, state->project_hovered, now, 450);
@@ -3660,7 +3658,7 @@ static void latitude_event(App *app, const Event *ev)
                 clear_field_focus(state);
                 if (double_click)
                     open_project_row(state, state->project_hovered);
-                state->needs_redraw = true;
+                app_invalidate_all(state->app);
             } else if (target == HOVER_OUTLINE_ROW && state->outline_hovered >= 0) {
                 jump_to_outline(state, state->outline_hovered);
             } else if (target == HOVER_EDITOR) {
@@ -3668,7 +3666,7 @@ static void latitude_event(App *app, const Event *ev)
             } else {
                 clear_field_focus(state);
                 state->focus = FOCUS_EDITOR;
-                state->needs_redraw = true;
+                app_invalidate_all(state->app);
             }
             break;
         }
@@ -3676,7 +3674,7 @@ static void latitude_event(App *app, const Event *ev)
         case EVT_KEY_DOWN: {
             if (state->help.open) {
                 if (widget_help_event(&state->help, ev))
-                    state->needs_redraw = true;
+                    app_invalidate_all(state->app);
                 break;
             }
             handle_key(state, (uint8_t)ev->key.c);
@@ -3700,7 +3698,7 @@ extern "C" int main()
     state->outline_hovered = -1;
     app_double_click_reset(&state->project_click);
     state->focus = FOCUS_EDITOR;
-    state->needs_redraw = true;
+    app_invalidate_all(state->app);
     state->gutter_enabled = app_setting_load_int("latitude_gutter", 1) != 0;
     state->highlight_enabled = app_setting_load_int("latitude_highlight", 1) != 0;
     state->wrap_enabled = app_setting_load_int("latitude_wrap", 0) != 0;
