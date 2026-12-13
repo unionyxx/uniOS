@@ -142,8 +142,8 @@ void scheduler_notify_idle_cpus();
 // kmain — total deferred list length (maintained counter), parked
 // kernel-mode zombies on it (the leak class of the old null-matching
 // bug), and kernel-mode processes still in the list (any state) other
-// than the caller, whose names fill `survivors` comma-separated. Call
-// with no scheduler leaf held.
+// than the caller and persistent services, whose names fill `survivors`
+// comma-separated. Call with no scheduler leaf held.
 void scheduler_debug_teardown_state(uint64_t except_pid, uint64_t *deferred_total, uint64_t *deferred_kernel_tasks,
                                     uint64_t *remaining_kernel_tasks, char *survivors, uint64_t survivors_cap);
 #endif

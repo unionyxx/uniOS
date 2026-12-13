@@ -203,7 +203,18 @@ struct UsbDeviceInfo
 
 // USB subsystem functions
 void usb_init();
+// Runtime poll: drains the xHCI event ring and kicks the service task when
+// port/hub work is pending. Never enumerates in the caller's context once
+// usb_start_service_task() has run; before that (boot) it enumerates
+// synchronously so the boot storage settle loops see devices immediately.
 void usb_poll();
+// Full synchronous service pass (drain, hub poll, enumeration), serialized
+// against the service task. For boot/deferred storage settle loops that must
+// observe newly enumerated devices before scanning partitions. Sleeps.
+void usb_service_settle();
+// Publish the dedicated hotplug/enumeration task. Call after smp_init();
+// from this point usb_poll() is asynchronous. No-op without xHCI.
+void usb_start_service_task();
 int usb_enumerate_device(uint8_t port, uint8_t parent_hub_slot = 0, uint8_t parent_hub_port = 0, uint8_t speed = 0);
 bool usb_get_device_descriptor(uint8_t slot_id, UsbDeviceDescriptor *desc, uint16_t size = sizeof(UsbDeviceDescriptor));
 bool usb_get_config_descriptor(uint8_t slot_id, uint8_t index, void *buffer, uint16_t size);

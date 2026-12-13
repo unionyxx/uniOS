@@ -20,3 +20,7 @@ bool usb_hub_register(uint8_t slot_id, uint8_t root_port, uint8_t speed, uint8_t
 
 // Poll all registered hubs for status changes
 void usb_hub_poll();
+
+// True when any hub has an unprocessed status change (its interrupt URB
+// completed). Lockless hint for the service task's wake condition.
+bool usb_hub_has_work();

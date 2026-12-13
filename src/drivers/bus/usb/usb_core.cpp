@@ -4,6 +4,9 @@
 #include <drivers/storage/usb_msc.h>
 #include <kernel/debug.h>
 #include <kernel/mm/heap.h>
+#include <kernel/process.h>
+#include <kernel/scheduler.h>
+#include <kernel/sync/mutex.h>
 #include <kernel/time/timer.h>
 #include <libk/kstd.h>
 #include <libk/kstring.h>
@@ -237,8 +240,7 @@ static bool usb_parse_config(UsbDeviceInfo *dev, uint8_t *data, uint16_t length)
                 current_hid.mult = 0;
                 current_hid.max_esit_payload = current_hid.max_packet;
                 last_endpoint = ParsedEndpointKind::HidInterruptIn;
-            } else if (current_msc.present &&
-                       (ep->bmAttributes & USB_ENDPOINT_TYPE_MASK) == USB_ENDPOINT_TYPE_BULK) {
+            } else if (current_msc.present && (ep->bmAttributes & USB_ENDPOINT_TYPE_MASK) == USB_ENDPOINT_TYPE_BULK) {
                 const uint8_t ep_num = ep->bEndpointAddress & 0x0F;
                 const uint16_t max_packet = ep->wMaxPacketSize & 0x7FF;
                 if ((ep->bEndpointAddress & USB_ENDPOINT_DIR_IN) != 0 && !current_msc.has_bulk_in) {
@@ -619,10 +621,24 @@ void usb_init()
     g_usb_initialized = true;
 }
 
-void usb_poll()
+// Hotplug service task. Enumeration sleeps (port-reset recovery, descriptor
+// retries) and busy-waits on control transfers, so it must not run in syscall
+// context: pump_events() calls usb_poll() on every SYS_GET_EVENT, and an
+// inline enumeration there froze the WM for the whole 150ms+ hotplug
+// sequence. The task owns all sleeping USB service work; runtime usb_poll()
+// only drains the event ring (cheap when empty) and kicks the task.
+static Mutex g_usb_service_mutex = MUTEX_INIT; // serializes task passes against settle passes
+static WaitQueue g_usb_service_wq = {nullptr, nullptr};
+static volatile uint32_t g_usb_service_active = 0; // task published: usb_poll() goes async
+static volatile uint32_t g_usb_work_pending = 0;   // kick flag for the parked task
+
+constexpr uint64_t USB_SERVICE_FALLBACK_MS = 100;
+
+// One full service pass: drain events, poll hubs, enumerate changed root
+// ports. Sleeps; the caller holds g_usb_service_mutex so the task and the
+// boot/storage settle loops never enumerate concurrently.
+static void usb_service_pass()
 {
-    if (!xhci_is_initialized())
-        return;
     xhci_poll_events();
     usb_hub_poll();
 
@@ -664,4 +680,95 @@ void usb_poll()
             }
         }
     }
+}
+
+// Lockless hint: any root port flagged by an event drain, or any hub whose
+// status-change URB completed. False negatives are recovered by the task's
+// fallback deadline; false positives just re-run the pass.
+static bool usb_work_pending()
+{
+    const uint8_t max_ports = xhci_get_max_ports();
+    for (uint8_t port = 1; port <= max_ports; port++) {
+        if (xhci_get_port_needs_enumeration(port))
+            return true;
+    }
+    return usb_hub_has_work();
+}
+
+static void usb_service_kick()
+{
+    if (!usb_work_pending())
+        return;
+    __atomic_store_n(&g_usb_work_pending, 1, __ATOMIC_RELEASE);
+    scheduler_wake_all(&g_usb_service_wq);
+}
+
+void usb_service_settle()
+{
+    if (!xhci_is_initialized())
+        return;
+    mutex_lock(&g_usb_service_mutex);
+    usb_service_pass();
+    mutex_unlock(&g_usb_service_mutex);
+}
+
+void usb_poll()
+{
+    if (!xhci_is_initialized())
+        return;
+    if (!__atomic_load_n(&g_usb_service_active, __ATOMIC_ACQUIRE)) {
+        // Boot mode: no service task yet; enumerate synchronously so the
+        // boot storage settle loops see devices immediately.
+        usb_service_settle();
+        return;
+    }
+    xhci_poll_events();
+    usb_service_kick();
+}
+
+static void usb_service_task()
+{
+    KLOG(LogModule::Usb, LogLevel::Info, "USB service task started");
+    Process *self = process_get_current();
+    for (;;) {
+        // Clear before the pass: a kick landing during the pass leaves the
+        // flag set, so the recheck below re-runs the scan instead of parking.
+        __atomic_store_n(&g_usb_work_pending, 0, __ATOMIC_RELAXED);
+        mutex_lock(&g_usb_service_mutex);
+        usb_service_pass();
+        mutex_unlock(&g_usb_service_mutex);
+
+        // Park until kicked. The fallback deadline covers port changes
+        // consumed by drains that never pass through usb_poll() (the IRQ
+        // handler, transfer wait loops), so a hotplug is serviced even if
+        // every poller went quiet.
+        const uint64_t deadline = timer_get_ticks() + timer_ms_to_ticks(USB_SERVICE_FALLBACK_MS);
+        if (scheduler_note_wake_deadline(self, deadline)) {
+            scheduler_wait_rechecked(
+                &g_usb_service_wq, nullptr,
+                [](void *) -> bool { return __atomic_load_n(&g_usb_work_pending, __ATOMIC_ACQUIRE) != 0; }, nullptr);
+            scheduler_clear_wake_deadline(self);
+            self->timed_wake = false; // consume the timeout marker like sys_futex does
+        } else {
+            // Registration refused: never park without a timeout.
+            scheduler_sleep_ms(USB_SERVICE_FALLBACK_MS);
+        }
+    }
+}
+
+void usb_start_service_task()
+{
+    if (!xhci_is_initialized() || __atomic_load_n(&g_usb_service_active, __ATOMIC_ACQUIRE))
+        return;
+    Process *task = scheduler_create_task_deferred(usb_service_task, "UsbService");
+    if (!task) {
+        KLOG(LogModule::Usb, LogLevel::Error, "USB: service task creation failed; staying in synchronous poll mode");
+        return;
+    }
+    task->priority = 1;
+    task->persistent = true;
+    // Publish before enqueue: from this store every usb_poll() caller takes
+    // the async path, so no context enumerates concurrently with the task.
+    __atomic_store_n(&g_usb_service_active, 1, __ATOMIC_RELEASE);
+    scheduler_enqueue_task(task);
 }

@@ -233,7 +233,9 @@ static bool mount_fat32_volume(BlockDevice *dev, const char *mount_path, bool sy
 static void settle_usb_storage(uint32_t polls, uint32_t delay_ms)
 {
     for (uint32_t i = 0; i < polls; i++) {
-        usb_poll();
+        // Synchronous service pass, serialized against the UsbService task:
+        // the partition scan below must see devices enumerated here.
+        usb_service_settle();
         if (delay_ms != 0)
             sleep(delay_ms);
     }
@@ -440,7 +442,8 @@ static void launch_init_task()
 #ifdef DEBUG
 // Per-boot teardown audit (debug builds only): every kernel-mode task
 // boot created (DeferredInit, InitLaunch, NetSelfTest) must exit AND be
-// reaped, and the deferred-free list must hold no kernel-mode zombie —
+// reaped (persistent services like UsbService are exempt by design), and
+// the deferred-free list must hold no kernel-mode zombie —
 // exactly the leak class the null guards in process_reap_classify_locked
 // closed, where a reaped kernel task's null page table matched every
 // other kernel task's null and its struct plus kernel stack parked
@@ -685,6 +688,8 @@ extern "C" [[gnu::target("no-sse")]] void _start(BootInfo *boot_info)
     // APs are online from here on, so tasks must be fully configured BEFORE
     // they become runnable — scheduler_create_task_deferred() + explicit
     // enqueue publishes atomically instead of mutating a queued Process.
+    // UsbService first: DeferredInit's storage settle serializes against it.
+    usb_start_service_task();
     if (Process *deferred = scheduler_create_task_deferred(deferred_boot_services_task, "DeferredInit")) {
         deferred->priority = 0;
         scheduler_enqueue_task(deferred);

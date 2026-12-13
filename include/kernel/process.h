@@ -137,6 +137,11 @@ struct Process
     bool thread_detached; // detached at exit: routes to the kernel-zombie auto-reap
     bool timed_wake;      // woken by the deadline walker (futex timeouts)
 
+    // Permanent kernel service (e.g. UsbService): runs for the lifetime of
+    // the system and never exits. The debug teardown audit exempts it from
+    // the "every boot-created kernel task must exit" leak check.
+    bool persistent;
+
     // Set while this member's group is being exec-terminated (the window
     // from exec_terminate_thread_group's first kill scan to the
     // address-space swap): sys_thread_create refuses new members of that

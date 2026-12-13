@@ -350,7 +350,7 @@ void scheduler_debug_teardown_state(uint64_t except_pid, uint64_t *deferred_tota
     if (g_proc_list) {
         Process *curr = g_proc_list;
         do {
-            if (curr->pid != 0 && curr->page_table == nullptr && curr->pid != except_pid) {
+            if (curr->pid != 0 && curr->page_table == nullptr && curr->pid != except_pid && !curr->persistent) {
                 remaining++;
                 if (survivors && survivors_cap > used + 1) {
                     if (used > 0 && survivors_cap > used + 2)

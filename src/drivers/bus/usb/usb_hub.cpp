@@ -111,6 +111,15 @@ bool usb_hub_register(uint8_t slot_id, uint8_t root_port, uint8_t speed, uint8_t
     return true;
 }
 
+bool usb_hub_has_work()
+{
+    for (int i = 0; i < g_num_hubs; i++) {
+        if (g_hubs[i].status_changed)
+            return true;
+    }
+    return false;
+}
+
 void usb_hub_poll()
 {
     for (int i = 0; i < g_num_hubs; i++) {
