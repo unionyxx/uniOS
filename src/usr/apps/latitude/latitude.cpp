@@ -170,7 +170,7 @@ struct AppState
     int anchor_line;
     int anchor_col;
     bool selecting;
-    bool show_help;
+    WidgetHelp help;
 
     UndoEntry undo_stack[MAX_UNDO_ENTRIES];
     int undo_count;
@@ -2547,15 +2547,20 @@ static void draw_latitude(Surface *win, AppState *state, LatitudeRects *rects)
     int view_h = latitude_view_height(win);
     gui_fill_rect(win, 0, 0, view_w, view_h, g_gui_style.app_bg);
 
-    const int margin = gui_app_outer_padding();
     const int header_h = gui_headerbar_h();
-    const int min_bottom = 0;
+    // Edge-to-edge split, the same idiom as Files and Settings: the sidebar is
+    // flush with the window frame and spans the full visible height, and the
+    // editor column fills the rest. Structure comes from tone + a hairline
+    // divider, not from floating inner panels.
+    const int sidebar_w = gui_scaled_metric(160);
+    const int editor_x = sidebar_w;
 
-    // Unified headerbar: [New][Save][Reload] on the left (clear of the WM
-    // traffic lights), the buffer tab pill (or the path field while editing it)
-    // in the center, search on the right — all vertically centered in the
-    // headerband and published as header input so they stay clickable.
-    int left_x = gui_traffic_lights_w() + gui_space_1();
+    // Unified headerbar over the editor column: [New][Save][Reload] on the left,
+    // the buffer tab pill (or the path field while editing it) in the center,
+    // search on the right — vertically centered in the band and published as
+    // header input so they stay clickable. The WM traffic lights sit over the
+    // sidebar, so these controls need no traffic-light clearance.
+    int left_x = editor_x + gui_space_1();
     int right_pad = gui_space_1_5();
     int button_y = (header_h - gui_app_control_h()) / 2;
 
@@ -2620,25 +2625,19 @@ static void draw_latitude(Surface *win, AppState *state, LatitudeRects *rects)
         header_input[header_input_count++] = rects->path_field;
     gui_window_set_header_input(header_input, header_input_count);
 
-    int body_x = margin;
     int body_y = header_h;
-    int body_w = max_int(0, view_w - margin * 2);
-    int body_h = max_int(0, view_h - body_y - min_bottom);
+    int body_h = max_int(0, view_h - body_y);
+    // The window min width guarantees the editor pane (and its minimap) fit, so
+    // neither collapses at narrow sizes.
+    int editor_w = max_int(0, view_w - sidebar_w);
 
-    // Fixed sidebar + editor split. The window min width guarantees the editor
-    // pane (and its minimap) fit, so neither collapses at narrow sizes.
-    int sidebar_w = gui_scaled_metric(160);
-    int editor_x = body_x + sidebar_w;
-    int editor_w = body_w - sidebar_w;
-
-    rects->sidebar_rect = gui_rect_make(body_x, body_y, sidebar_w, body_h);
+    rects->sidebar_rect = gui_rect_make(0, body_y, sidebar_w, body_h);
     rects->editor_panel = gui_rect_make(editor_x, body_y, editor_w, body_h);
 
-    gui_fill_rounded_rect(win, rects->sidebar_rect.x, rects->sidebar_rect.y, rects->sidebar_rect.w,
-                          rects->sidebar_rect.h, gui_panel_radius(rects->sidebar_rect.w, rects->sidebar_rect.h),
-                          g_gui_style.app_surface);
-    gui_draw_separator_v(win, rects->sidebar_rect.x + rects->sidebar_rect.w - 1, rects->sidebar_rect.y + 1,
-                         rects->sidebar_rect.h - 2, gui_hairline_color());
+    // Sidebar surface: flush left, full visible height, split from the editor
+    // column by a single hairline — no floating rounded panel.
+    gui_fill_rect(win, 0, 0, sidebar_w, view_h, g_gui_style.app_surface);
+    gui_draw_separator_v(win, sidebar_w - 1, 0, view_h, gui_hairline_color());
 
     int sy = rects->sidebar_rect.y + gui_space_1();
     gui_app_draw_section_caption(win, rects->sidebar_rect.x + gui_space_1_5(), sy,
@@ -2699,9 +2698,10 @@ static void draw_latitude(Surface *win, AppState *state, LatitudeRects *rects)
         sy += gui_app_row_h() + gui_app_row_gap();
     }
 
-    gui_fill_rounded_rect(win, rects->editor_panel.x, rects->editor_panel.y, rects->editor_panel.w,
-                          rects->editor_panel.h, gui_panel_radius(rects->editor_panel.w, rects->editor_panel.h),
-                          editor_bg());
+    // Editor well: flush with the sidebar divider and the window edges, tone
+    // alone separates it from the headerband — no floating rounded panel.
+    gui_fill_rect(win, rects->editor_panel.x, rects->editor_panel.y, rects->editor_panel.w, rects->editor_panel.h,
+                  editor_bg());
 
     int panel_x = rects->editor_panel.x;
     int panel_y = rects->editor_panel.y;
@@ -2851,7 +2851,7 @@ static void draw_latitude(Surface *win, AppState *state, LatitudeRects *rects)
                           gui_align_text_y(gui_font_default(), status_y, status_h), rw, right_status,
                           g_gui_style.text_muted, 0);
 
-    if (state->show_help) {
+    if (state->help.open) {
         static const char *tips[] = {
             "Ctrl+S save, Ctrl+N new, Ctrl+O open selected file",
             "Ctrl+Z / Ctrl+Y undo and redo",
@@ -2860,10 +2860,8 @@ static void draw_latitude(Surface *win, AppState *state, LatitudeRects *rects)
             "Shift+arrows or mouse drag selects text",
             "Ctrl+F find, Ctrl+L edit the file path",
         };
-        GuiDialogLayout layout =
-            gui_dialog_layout((int)win->width, (int)win->height, tips, (int)(sizeof(tips) / sizeof(tips[0])), false);
-        gui_draw_dialog(win, (int)win->width, (int)win->height, &layout, "Latitude Help", tips,
-                        (int)(sizeof(tips) / sizeof(tips[0])), nullptr, "Close", false, false, nullptr, false, false);
+        widget_help_draw(win, (int)win->width, (int)win->height, "Latitude Help", tips,
+                         (int)(sizeof(tips) / sizeof(tips[0])));
     }
 }
 
@@ -3106,14 +3104,6 @@ static void handle_key(AppState *state, uint8_t c)
     if (!state || !state->buffer || c == 0)
         return;
 
-    if (state->show_help) {
-        if (c == 27 || c == '\n' || c == '\r') {
-            state->show_help = false;
-            state->needs_redraw = true;
-        }
-        return;
-    }
-
     if (state->path_focused) {
         handle_path_key(state, c);
         return;
@@ -3178,29 +3168,10 @@ static void handle_key(AppState *state, uint8_t c)
     if (state->focus == FOCUS_EDITOR) {
         // Route the standard edit shortcuts through the shared command
         // handler so menu and keyboard paths stay in one place.
-        uint32_t cmd = 0;
-        switch (c) {
-            case 26:
-                cmd = APP_CMD_UNDO;
-                break; // Ctrl+Z
-            case 25:
-                cmd = APP_CMD_REDO;
-                break; // Ctrl+Y
-            case 1:
-                cmd = APP_CMD_SELECT_ALL;
-                break; // Ctrl+A
-            case 24:
-                cmd = APP_CMD_CUT;
-                break; // Ctrl+X
-            case 3:
-                cmd = APP_CMD_COPY;
-                break; // Ctrl+C
-            case 22:
-                cmd = APP_CMD_PASTE;
-                break; // Ctrl+V
-            default:
-                break;
-        }
+        Event key_ev = {};
+        key_ev.type = EVT_KEY_DOWN;
+        key_ev.key.c = (char)c;
+        uint32_t cmd = app_edit_shortcut(&key_ev);
         if (cmd != 0) {
             latitude_handle_menu_command(state, cmd);
             return;
@@ -3457,7 +3428,8 @@ static void latitude_handle_menu_command(AppState *state, uint32_t cmd)
             state->needs_redraw = true;
             break;
         case LAT_MENU_HELP:
-            state->show_help = true;
+            state->help.open = true;
+            state->needs_redraw = true;
             break;
         default:
             break;
@@ -3612,9 +3584,9 @@ static void latitude_event(App *app, const Event *ev)
         case EVT_MOUSE_DOWN: {
             if (ev->mouse.button != 1)
                 break;
-            if (state->show_help) {
-                state->show_help = false;
-                state->needs_redraw = true;
+            if (state->help.open) {
+                if (widget_help_event(&state->help, ev))
+                    state->needs_redraw = true;
                 break;
             }
             HoverTarget target = update_hover(state, rects, ev->mouse.x, ev->mouse.y);
@@ -3702,6 +3674,11 @@ static void latitude_event(App *app, const Event *ev)
         }
 
         case EVT_KEY_DOWN: {
+            if (state->help.open) {
+                if (widget_help_event(&state->help, ev))
+                    state->needs_redraw = true;
+                break;
+            }
             handle_key(state, (uint8_t)ev->key.c);
             break;
         }
