@@ -114,7 +114,7 @@ static const CommandEntry commands[] = {
     {"kheap", "kheap", "show kernel heap usage", CMD_NONE, cmd_kheap, nullptr, nullptr},
     {"ps", "ps", "list processes", CMD_NONE, cmd_ps, nullptr, nullptr},
     {"kill", "kill <pid> [sig]", "send a signal", CMD_ARGS, nullptr, cmd_kill, nullptr},
-    {"date", "date", "show RTC time", CMD_NONE, cmd_date, nullptr, nullptr},
+    {"date", "date [-u]", "show local time (-u for UTC)", CMD_ARGS, nullptr, cmd_date, nullptr},
     {"uptime", "uptime", "show uptime", CMD_NONE, cmd_uptime, nullptr, nullptr},
     {"version", "version", "show kernel build", CMD_NONE, cmd_version, nullptr, nullptr},
     {"uname", "uname", "show system name", CMD_NONE, cmd_uname, nullptr, nullptr},
@@ -132,6 +132,7 @@ static const CommandEntry commands[] = {
      cmd_fetch, nullptr},
     {"ifconfig", "ifconfig", "show network interface status", CMD_NONE, cmd_ifconfig, nullptr, nullptr},
     {"dhcp", "dhcp", "renew the DHCP lease", CMD_NONE, cmd_dhcp_request, nullptr, nullptr},
+    {"ntp", "ntp [server]", "sync the clock over NTP", CMD_ARGS, nullptr, cmd_ntp, nullptr},
     {"sound", "sound <file>", "play audio through kernel parser", CMD_ARGS, nullptr, cmd_sound, nullptr},
     {"play", "play <file>", "play WAV audio through user parser", CMD_ARGS, nullptr, cmd_play, nullptr},
 };

@@ -13,7 +13,9 @@
 #include "../../libapp/widgets.h"
 #include "../../libc/config_utils.h"
 #include "../../libc/log.h"
+#include "../../libc/ntp.h"
 #include "../../libc/socket.h"
+#include "../../libc/time.h"
 #include "../../libc/unistd.h"
 #include "../../libc/wallpaper_defaults.h"
 
@@ -33,11 +35,18 @@ enum PrefSection
     PREF_SECTION_APPEARANCE = 0,
     PREF_SECTION_DESKTOP = 1,
     PREF_SECTION_NETWORK = 2,
-    PREF_SECTION_SYSTEM = 3,
-    PREF_SECTION_DEVICES = 4,
-    PREF_SECTION_ABOUT = 5,
-    PREF_SECTION_COUNT = 6,
+    PREF_SECTION_DATETIME = 3,
+    PREF_SECTION_SYSTEM = 4,
+    PREF_SECTION_DEVICES = 5,
+    PREF_SECTION_ABOUT = 6,
+    PREF_SECTION_COUNT = 7,
 };
+
+// Closest-city timezone database (Settings > Date & Time), staged from
+// rootfs/usr/share/zoneinfo/cities.txt: City|Country|std minutes|DST rule.
+static constexpr const char *CITY_DB_PATH = "/usr/share/zoneinfo/cities.txt";
+static constexpr int CITY_MAX = 256;
+static constexpr int CITY_RESULTS_MAX = 8;
 
 // Pointer-speed slider runs 50..200 (percent of 1.0x); the kernel multiplier is
 // Q8 (256 == 1.0x), so value 100 maps to 256. Key-repeat slider runs 0..100
@@ -113,6 +122,21 @@ struct PreferencesState
     AboutSnapshot about;
     bool about_ready;
     uint64_t about_refresh_tick;
+    // Date & Time section.
+    bool ntp_enabled;
+    char ntp_server[64];
+    char tz_city[64];
+    char tz_country[64];
+    int tz_std_offset; // standard UTC offset in minutes
+    int tz_rule;       // TIMEUTIL_TZ_*
+    char city_query[64];
+    int city_matches[CITY_RESULTS_MAX]; // indices into the city database
+    int city_match_count;
+    int city_selected; // keyboard selection within city_matches, -1 = none
+    SysTime time_now;  // live local time for the readout rows
+    uint64_t time_refresh_tick;
+    uint64_t last_sync_epoch;    // mirrored from the registry (0 = never)
+    uint32_t time_sync_gen_seen; // registry generation consumed
 };
 
 struct PreferencesApp
@@ -136,19 +160,100 @@ struct PreferencesApp
     WidgetSlider pointer_speed;
     WidgetSlider key_repeat;
     WidgetToggle device_toggles[INPUT_MAX_DEVICES];
+    WidgetToggle ntp_toggle;
+    WidgetField server_field;
+    WidgetButton sync_now;
+    WidgetField city_field;
+    WidgetRegions city_rows;
+    Rect server_rect;
+    Rect search_rect;
+    Rect city_row_rects[CITY_RESULTS_MAX];
     WidgetHelp help;
 };
 
-static void safe_copy_text(char *dst, size_t dst_size, const char *src)
+// --- Closest-city database -----------------------------------------------------
+
+struct CityEntry
 {
-    if (!dst || dst_size == 0)
+    const char *city;
+    const char *country;
+    int std_minutes;
+    int rule;
+};
+
+static CityEntry s_cities[CITY_MAX];
+static int s_city_count = 0;
+static char s_city_buf[16384];
+
+// Load and parse the city database once, on first entry to the section.
+// Pointers reference s_city_buf; fields are NUL-terminated in place.
+static bool city_db_load()
+{
+    if (s_city_count > 0)
+        return true;
+    if (!cfg_read_text_file(CITY_DB_PATH, s_city_buf, sizeof(s_city_buf)))
+        return false;
+
+    char *line = s_city_buf;
+    while (*line && s_city_count < CITY_MAX) {
+        char *next = strchr(line, '\n');
+        if (next)
+            *next = '\0';
+        size_t len = strlen(line);
+        if (len > 0 && line[len - 1] == '\r')
+            line[len - 1] = '\0';
+
+        if (line[0] && line[0] != '#') {
+            char *sep1 = strchr(line, '|');
+            char *sep2 = sep1 ? strchr(sep1 + 1, '|') : nullptr;
+            char *sep3 = sep2 ? strchr(sep2 + 1, '|') : nullptr;
+            if (sep1 && sep2 && sep3) {
+                *sep1 = *sep2 = *sep3 = '\0';
+                const int std_minutes = atoi(sep2 + 1);
+                if (std_minutes >= -14 * 60 && std_minutes <= 14 * 60) {
+                    CityEntry *e = &s_cities[s_city_count++];
+                    e->city = line;
+                    e->country = sep1 + 1;
+                    e->std_minutes = std_minutes;
+                    e->rule = time_tz_rule_from_name(sep3 + 1);
+                }
+            }
+        }
+        if (!next)
+            break;
+        line = next + 1;
+    }
+    return s_city_count > 0;
+}
+
+// Prefix matches on the city name rank first, then substring matches on the
+// city or country name; results are capped at CITY_RESULTS_MAX.
+static void city_search_recompute(PreferencesState *state)
+{
+    state->city_match_count = 0;
+    if (!state->city_query[0] || s_city_count == 0)
         return;
-    if (!src)
-        src = "";
-    size_t i = 0;
-    for (; i + 1 < dst_size && src[i]; i++)
-        dst[i] = src[i];
-    dst[i] = '\0';
+
+    const size_t query_len = strlen(state->city_query);
+    for (int pass = 0; pass < 2 && state->city_match_count < CITY_RESULTS_MAX; pass++) {
+        for (int i = 0; i < s_city_count && state->city_match_count < CITY_RESULTS_MAX; i++) {
+            bool already = false;
+            for (int j = 0; j < state->city_match_count; j++) {
+                if (state->city_matches[j] == i) {
+                    already = true;
+                    break;
+                }
+            }
+            if (already)
+                continue;
+            const CityEntry *e = &s_cities[i];
+            const bool hit = pass == 0 ? strncasecmp(e->city, state->city_query, query_len) == 0
+                                       : (strcasestr(e->city, state->city_query) != nullptr ||
+                                          strcasestr(e->country, state->city_query) != nullptr);
+            if (hit)
+                state->city_matches[state->city_match_count++] = i;
+        }
+    }
 }
 
 // --- About section -----------------------------------------------------------
@@ -400,10 +505,18 @@ static void load_preferences_state(PreferencesState *state, Registry *registry)
     state->device_count = 0;
     state->last_enum_tick = 0;
     state->section = PREF_SECTION_APPEARANCE;
-    safe_copy_text(state->wallpaper_path, sizeof(state->wallpaper_path),
-                   wallpaper_default_path_for_theme(state->theme_mode));
+    state->ntp_enabled = true;
+    strlcpy(state->ntp_server, NTP_DEFAULT_SERVER, sizeof(state->ntp_server));
+    // Default zone is UTC until a closest city is picked (the kernel offset
+    // starts at 0, so the readouts agree before any selection).
+    strlcpy(state->tz_city, "UTC", sizeof(state->tz_city));
+    strlcpy(state->tz_country, "Coordinated Universal Time", sizeof(state->tz_country));
+    state->tz_std_offset = 0;
+    state->tz_rule = TIMEUTIL_TZ_NONE;
+    state->city_selected = -1;
+    strlcpy(state->wallpaper_path, wallpaper_default_path_for_theme(state->theme_mode), sizeof(state->wallpaper_path));
 
-    char config[512];
+    char config[768];
     const char *system_candidates[] = {SYSTEM_CONFIG_PATH, SYSTEM_BOOTSTRAP_CONFIG_PATH};
     if (cfg_read_text_from_candidates(system_candidates, sizeof(system_candidates) / sizeof(system_candidates[0]),
                                       config, sizeof(config))) {
@@ -466,10 +579,29 @@ static void load_preferences_state(PreferencesState *state, Registry *registry)
             if (rate >= 10 && rate <= 500)
                 state->input_repeat_rate = (uint32_t)rate;
         }
+        if (cfg_line_value(config, "ntp_enabled", value, sizeof(value)))
+            state->ntp_enabled = cfg_value_enabled(value, state->ntp_enabled);
+        if (cfg_line_value(config, "ntp_server", value, sizeof(value)) && value[0])
+            strlcpy(state->ntp_server, value, sizeof(state->ntp_server));
+        if (cfg_line_value(config, "tz_city", value, sizeof(value)) && value[0]) {
+            strlcpy(state->tz_city, value, sizeof(state->tz_city));
+            state->tz_country[0] = '\0';
+            if (cfg_line_value(config, "tz_country", value, sizeof(value)))
+                strlcpy(state->tz_country, value, sizeof(state->tz_country));
+            state->tz_std_offset = 0;
+            if (cfg_line_value(config, "tz_std_offset", value, sizeof(value))) {
+                int std_minutes = atoi(value);
+                if (std_minutes >= -14 * 60 && std_minutes <= 14 * 60)
+                    state->tz_std_offset = std_minutes;
+            }
+            state->tz_rule = TIMEUTIL_TZ_NONE;
+            if (cfg_line_value(config, "tz_rule", value, sizeof(value)))
+                state->tz_rule = time_tz_rule_from_name(value);
+        }
     }
     if (wallpaper_is_default_family_path(state->wallpaper_path)) {
-        safe_copy_text(state->wallpaper_path, sizeof(state->wallpaper_path),
-                       wallpaper_default_path_for_theme(state->theme_mode));
+        strlcpy(state->wallpaper_path, wallpaper_default_path_for_theme(state->theme_mode),
+                sizeof(state->wallpaper_path));
     }
 
     const char *wallpaper_candidates[] = {WALLPAPER_CONFIG_PATH, WALLPAPER_BOOTSTRAP_CONFIG_PATH};
@@ -478,7 +610,7 @@ static void load_preferences_state(PreferencesState *state, Registry *registry)
                                       sizeof(config))) {
         char value[256];
         if (cfg_line_value(config, "", value, sizeof(value))) {
-            safe_copy_text(state->wallpaper_path, sizeof(state->wallpaper_path), value);
+            strlcpy(state->wallpaper_path, value, sizeof(state->wallpaper_path));
         } else {
             for (size_t i = 0; config[i]; i++) {
                 if (config[i] == '\n' || config[i] == '\r') {
@@ -487,13 +619,13 @@ static void load_preferences_state(PreferencesState *state, Registry *registry)
                 }
             }
             if (config[0]) {
-                safe_copy_text(state->wallpaper_path, sizeof(state->wallpaper_path), config);
+                strlcpy(state->wallpaper_path, config, sizeof(state->wallpaper_path));
             }
         }
     }
     if (wallpaper_is_default_family_path(state->wallpaper_path)) {
-        safe_copy_text(state->wallpaper_path, sizeof(state->wallpaper_path),
-                       wallpaper_default_path_for_theme(state->theme_mode));
+        strlcpy(state->wallpaper_path, wallpaper_default_path_for_theme(state->theme_mode),
+                sizeof(state->wallpaper_path));
     }
 
     if (registry) {
@@ -505,14 +637,14 @@ static void load_preferences_state(PreferencesState *state, Registry *registry)
         if (registry->storage_mode <= STORAGE_MODE_WRITABLE)
             state->storage_mode = (int)registry->storage_mode;
         if (registry->wallpaper_active[0]) {
-            safe_copy_text(state->wallpaper_path, sizeof(state->wallpaper_path), registry->wallpaper_active);
+            strlcpy(state->wallpaper_path, registry->wallpaper_active, sizeof(state->wallpaper_path));
         } else if (registry->wallpaper_requested[0]) {
-            safe_copy_text(state->wallpaper_path, sizeof(state->wallpaper_path), registry->wallpaper_requested);
+            strlcpy(state->wallpaper_path, registry->wallpaper_requested, sizeof(state->wallpaper_path));
         }
     }
     if (wallpaper_is_default_family_path(state->wallpaper_path)) {
-        safe_copy_text(state->wallpaper_path, sizeof(state->wallpaper_path),
-                       wallpaper_default_path_for_theme(state->theme_mode));
+        strlcpy(state->wallpaper_path, wallpaper_default_path_for_theme(state->theme_mode),
+                sizeof(state->wallpaper_path));
     }
     int storage_mode = get_storage_mode();
     if (storage_mode >= STORAGE_MODE_OFF && storage_mode <= STORAGE_MODE_WRITABLE)
@@ -540,7 +672,7 @@ static void set_session_only_status(PreferencesState *state, const char *session
 
 static bool persist_system_settings(const PreferencesState &state)
 {
-    char config[512];
+    char config[768];
     snprintf(config, sizeof(config),
              "theme=%s\n"
              "show_desktop_grid=%d\n"
@@ -551,13 +683,20 @@ static bool persist_system_settings(const PreferencesState &state)
              "volume_level=%u\n"
              "input_pointer_speed=%u\n"
              "input_repeat_delay=%u\n"
-             "input_repeat_rate=%u\n",
+             "input_repeat_rate=%u\n"
+             "ntp_enabled=%d\n"
+             "ntp_server=%s\n"
+             "tz_city=%s\n"
+             "tz_country=%s\n"
+             "tz_std_offset=%d\n"
+             "tz_rule=%s\n",
              state.theme_mode == GUI_THEME_LIGHT ? "light" : "dark",
              (state.system_flags & SYSTEM_FLAG_SHOW_DESKTOP_GRID) ? 1 : 0,
              (state.system_flags & SYSTEM_FLAG_CLOCK_SHOW_SECONDS) ? 1 : 0,
              (state.system_flags & SYSTEM_FLAG_LAUNCH_TERMINAL_ON_BOOT) ? 1 : 0, state.animations_enabled ? 1 : 0,
              state.transparency_level, state.volume_level <= 100 ? state.volume_level : 100, state.input_pointer_speed,
-             state.input_repeat_delay, state.input_repeat_rate);
+             state.input_repeat_delay, state.input_repeat_rate, state.ntp_enabled ? 1 : 0, state.ntp_server,
+             state.tz_city, state.tz_country, state.tz_std_offset, time_tz_rule_name(state.tz_rule));
     // Atomic write-temp-then-rename so a crashed write cannot corrupt the boot
     // config (the bootstrap /etc/system.conf covers the rename window).
     return cfg_write_text_file_atomic(SYSTEM_CONFIG_PATH, config);
@@ -604,7 +743,7 @@ static bool apply_wallpaper(PreferencesState *state, Registry *registry, const c
         return false;
     char resolved_path[256];
     const char *requested_path = wallpaper_resolve_path_for_theme(path, state->theme_mode);
-    safe_copy_text(resolved_path, sizeof(resolved_path), requested_path);
+    strlcpy(resolved_path, requested_path, sizeof(resolved_path));
     Surface image = {};
     if (!gui_load_uowp(resolved_path, wallpaper_uowp_variant_for_theme(state->theme_mode), 0, 0, &image)) {
         snprintf(state->status, sizeof(state->status), "Wallpaper is not a readable UOWP");
@@ -612,9 +751,9 @@ static bool apply_wallpaper(PreferencesState *state, Registry *registry, const c
     }
     gui_destroy_surface(&image);
 
-    safe_copy_text(state->wallpaper_path, sizeof(state->wallpaper_path), resolved_path);
+    strlcpy(state->wallpaper_path, resolved_path, sizeof(state->wallpaper_path));
     if (registry) {
-        safe_copy_text(registry->wallpaper_requested, sizeof(registry->wallpaper_requested), resolved_path);
+        strlcpy(registry->wallpaper_requested, resolved_path, sizeof(registry->wallpaper_requested));
         registry->wallpaper_generation = registry->wallpaper_generation + 1u;
         registry->wallpaper_reload_requested = true;
         asm volatile("sfence" ::: "memory");
@@ -632,6 +771,71 @@ static bool apply_wallpaper(PreferencesState *state, Registry *registry, const c
         snprintf(state->status, sizeof(state->status), "Wallpaper applied for this session");
     }
     return true;
+}
+
+// --- Date & Time actions -------------------------------------------------------
+
+static void datetime_refresh_live(PreferencesState *state, Registry *registry)
+{
+    get_time(&state->time_now);
+    if (registry && registry->time_sync_generation != state->time_sync_gen_seen) {
+        state->time_sync_gen_seen = registry->time_sync_generation;
+        state->last_sync_epoch = registry->time_last_sync_epoch;
+    }
+}
+
+// Current DST-correct display offset for the configured zone.
+static int datetime_current_offset(const PreferencesState *state)
+{
+    return time_tz_offset_minutes(state->tz_rule, state->tz_std_offset, (int64_t)get_utc_epoch());
+}
+
+static void datetime_select_city(App *app, PreferencesApp *st, int db_index)
+{
+    PreferencesState *state = &st->state;
+    if (db_index < 0 || db_index >= s_city_count)
+        return;
+    const CityEntry *c = &s_cities[db_index];
+    const int offset = time_tz_offset_minutes(c->rule, c->std_minutes, (int64_t)get_utc_epoch());
+    set_timezone(offset);
+    strlcpy(state->tz_city, c->city, sizeof(state->tz_city));
+    strlcpy(state->tz_country, c->country, sizeof(state->tz_country));
+    state->tz_std_offset = c->std_minutes;
+    state->tz_rule = c->rule;
+    // Collapse the search back to the current-selection row, like macOS.
+    state->city_query[0] = '\0';
+    widget_field_set(&st->city_field, "");
+    st->city_field.focused = false;
+    state->city_selected = -1;
+    city_search_recompute(state);
+    apply_settings(state, gui_registry(), "Time zone updated", "Time zone applied for this session");
+    char offset_text[24];
+    time_format_utc_offset(offset_text, sizeof(offset_text), offset);
+    snprintf(state->status, sizeof(state->status), "Time zone set to %s (%s)", c->city, offset_text);
+    app_invalidate_all(app);
+}
+
+static void datetime_sync_now(App *app, PreferencesApp *st)
+{
+    PreferencesState *state = &st->state;
+    Registry *registry = gui_registry();
+    // Persist the server/toggle first so the daemon agrees with this sync.
+    apply_settings(state, registry, "Time settings updated", "Time settings applied for this session");
+    gui_time_sync_request(registry);
+    snprintf(state->status, sizeof(state->status), "Syncing with %s...", state->ntp_server);
+    app_invalidate_all(app);
+    app_commit(app);
+
+    uint64_t epoch = 0;
+    if (ntp_sync(state->ntp_server, &epoch) == 0) {
+        state->last_sync_epoch = epoch;
+        snprintf(state->status, sizeof(state->status), "Clock synced with %s", state->ntp_server);
+        LOG_INFO("preferences", "ntp synced with %s", state->ntp_server);
+    } else {
+        snprintf(state->status, sizeof(state->status), "Sync failed (no network or no NTP reply)");
+    }
+    datetime_refresh_live(state, registry);
+    app_invalidate_all(app);
 }
 
 static inline int pref_control_row_h(void)
@@ -661,6 +865,15 @@ static int compute_preferences_content_height(PreferencesState *state)
     } else if (state->section == PREF_SECTION_NETWORK) {
         section_h += 2 * pref_boxed_row_h();
         section_h += gap + gui_line_height() * 2;
+    } else if (state->section == PREF_SECTION_DATETIME) {
+        section_h += pref_boxed_row_h() + control_row; // NTP toggle + server/sync row
+        section_h += gap + control_row;                // city search field
+        // Results: matches while searching, otherwise the current-selection
+        // row plus a search hint. A query with no hits shows one placeholder.
+        const int rows = state->city_query[0] ? (state->city_match_count > 0 ? state->city_match_count : 1) : 2;
+        section_h += rows * pref_boxed_row_h();
+        section_h += gap + 3 * pref_kv_row_h(); // local time / offset / last synced
+        section_h += gap + gui_line_height();   // status
     } else if (state->section == PREF_SECTION_SYSTEM) {
         section_h += pref_boxed_row_h();
         section_h += gap + control_row; // storage mode
@@ -825,6 +1038,35 @@ static void draw_about_section(Surface *win, PreferencesState *state, int conten
     }
 }
 
+// One closest-city row: city (accent when it is the current zone) + dimmed
+// country on the left, DST-correct UTC offset right-aligned. Hover/keyboard
+// selection is a tonal wash like the Files list rows.
+static void datetime_draw_city_row(Surface *win, const Rect *r, const char *city, const char *country,
+                                   int offset_minutes, bool current, bool highlight)
+{
+    if (!win || !r || r->w <= 0 || r->h <= 0)
+        return;
+    if (highlight)
+        gui_fill_rounded_rect(win, r->x, r->y, r->w, r->h, gui_radius_sm(), gui_hover_wash_color());
+
+    char offset_text[24];
+    time_format_utc_offset(offset_text, sizeof(offset_text), offset_minutes);
+    int text_y = gui_align_text_y(gui_font_default(), r->y, r->h);
+    int offset_w = gui_measure_text(gui_font_default(), offset_text);
+    int offset_x = r->x + r->w - gui_space_2() - offset_w;
+    gui_draw_text_clipped(win, gui_font_default(), offset_x, text_y, offset_w, offset_text, g_gui_style.text_muted, 0);
+
+    int city_x = r->x + gui_space_2();
+    int city_w = gui_measure_text(gui_font_default(), city);
+    int city_max_w = offset_x - gui_space_1() - city_x;
+    gui_draw_text_clipped(win, gui_font_default(), city_x, text_y, city_max_w, city,
+                          current ? g_gui_style.accent : g_gui_style.text, 0);
+    int country_x = city_x + city_w + gui_space_1();
+    if (country_x < offset_x - gui_space_1())
+        gui_draw_text_clipped(win, gui_font_default(), country_x, text_y, offset_x - gui_space_1() - country_x, country,
+                              g_gui_style.text_dim, 0);
+}
+
 static void draw_preferences(App *app, Surface *win)
 {
     PreferencesApp *st = (PreferencesApp *)app_user(app);
@@ -987,6 +1229,108 @@ static void draw_preferences(App *app, Surface *win)
         gui_draw_string(win, content_x, y, "DHCP is the only address source; the shell `dhcp` command renews too.",
                         g_gui_style.text_muted, 0);
         gui_draw_string(win, content_x, y + gui_line_height(), state->status, g_gui_style.text_muted, 0);
+    } else if (state->section == PREF_SECTION_DATETIME) {
+        city_db_load();
+        const int city_rows = state->city_query[0] ? (state->city_match_count > 0 ? state->city_match_count : 1) : 2;
+
+        // Group 1: automatic sync toggle, then the server field + Sync Now.
+        {
+            int heights[2] = {tall, control_row};
+            PrefGroup g;
+            pref_group_begin(win, &g, content_x, y, content_w, heights, 2);
+            st->ntp_toggle.rect = pref_group_next(&g, tall);
+            widget_toggle_draw(win, &st->ntp_toggle, "Set time automatically", "Sync with network time servers",
+                               state->ntp_enabled);
+            Rect row = pref_group_next(&g, control_row);
+            int cy = row.y + (row.h - gui_app_control_h()) / 2;
+            int sync_w = gui_scaled_metric(110);
+            int right_edge = row.x + row.w - gui_space_2();
+            st->sync_now.rect = gui_rect_make(right_edge - sync_w, cy, sync_w, gui_app_control_h());
+            st->server_rect =
+                gui_rect_make(row.x + gui_space_2(), cy, st->sync_now.rect.x - gui_space_1() - (row.x + gui_space_2()),
+                              gui_app_control_h());
+            widget_field_draw(win, &st->server_field, st->server_rect.x, st->server_rect.y, st->server_rect.w,
+                              st->server_rect.h);
+            widget_button_draw(win, &st->sync_now, "Sync Now", true, false);
+        }
+        y += tall + control_row + gap;
+
+        // Group 2: closest-city search field + result rows.
+        {
+            int heights[CITY_RESULTS_MAX + 1];
+            heights[0] = control_row;
+            for (int i = 0; i < city_rows; i++)
+                heights[i + 1] = tall;
+            PrefGroup g;
+            pref_group_begin(win, &g, content_x, y, content_w, heights, city_rows + 1);
+            Rect row = pref_group_next(&g, control_row);
+            int cy = row.y + (row.h - gui_app_control_h()) / 2;
+            st->search_rect = gui_rect_make(row.x + gui_space_2(), cy, row.w - gui_space_2() * 2, gui_app_control_h());
+            widget_field_draw(win, &st->city_field, st->search_rect.x, st->search_rect.y, st->search_rect.w,
+                              st->search_rect.h);
+            if (!state->city_query[0] && !st->city_field.focused) {
+                int text_y = gui_align_text_y(gui_font_default(), st->search_rect.y, st->search_rect.h);
+                gui_draw_text_clipped(win, gui_font_default(), st->search_rect.x + gui_space_1(), text_y,
+                                      st->search_rect.w - gui_space_2(), "Search for a city", g_gui_style.text_muted,
+                                      0);
+            }
+
+            memset(st->city_row_rects, 0, sizeof(st->city_row_rects));
+            if (!state->city_query[0]) {
+                // No query: the current zone plus a search hint.
+                Rect r = pref_group_next(&g, tall);
+                datetime_draw_city_row(win, &r, state->tz_city, state->tz_country, datetime_current_offset(state), true,
+                                       false);
+                r = pref_group_next(&g, tall);
+                int text_y = gui_align_text_y(gui_font_default(), r.y, r.h);
+                gui_draw_text_clipped(win, gui_font_default(), r.x + gui_space_2(), text_y, r.w - gui_space_4(),
+                                      "Type a city name to search", g_gui_style.text_muted, 0);
+            } else if (state->city_match_count == 0) {
+                Rect r = pref_group_next(&g, tall);
+                int text_y = gui_align_text_y(gui_font_default(), r.y, r.h);
+                gui_draw_text_clipped(win, gui_font_default(), r.x + gui_space_2(), text_y, r.w - gui_space_4(),
+                                      "No matching cities", g_gui_style.text_muted, 0);
+            } else {
+                const int64_t utc = (int64_t)get_utc_epoch();
+                for (int i = 0; i < state->city_match_count; i++) {
+                    Rect r = pref_group_next(&g, tall);
+                    st->city_row_rects[i] = r;
+                    const CityEntry *e = &s_cities[state->city_matches[i]];
+                    const bool current =
+                        strcmp(e->city, state->tz_city) == 0 && strcmp(e->country, state->tz_country) == 0;
+                    const bool highlight = i == st->city_rows.hovered || i == state->city_selected;
+                    datetime_draw_city_row(win, &r, e->city, e->country,
+                                           time_tz_offset_minutes(e->rule, e->std_minutes, utc), current, highlight);
+                }
+            }
+        }
+        y += control_row + city_rows * tall + gap;
+
+        // Group 3: live readouts.
+        {
+            char time_buf[32], offset_buf[24], synced_buf[48];
+            snprintf(time_buf, sizeof(time_buf), "%02u:%02u:%02u", state->time_now.hour, state->time_now.minute,
+                     state->time_now.second);
+            time_format_utc_offset(offset_buf, sizeof(offset_buf), datetime_current_offset(state));
+            if (state->last_sync_epoch == 0) {
+                strlcpy(synced_buf, state->ntp_enabled ? "Never" : "Disabled", sizeof(synced_buf));
+            } else {
+                SysTime synced;
+                time_sys_from_epoch((int64_t)state->last_sync_epoch + datetime_current_offset(state) * 60, &synced);
+                snprintf(synced_buf, sizeof(synced_buf), "%02u:%02u:%02u", synced.hour, synced.minute, synced.second);
+            }
+            int heights[3] = {pref_kv_row_h(), pref_kv_row_h(), pref_kv_row_h()};
+            PrefGroup g;
+            pref_group_begin(win, &g, content_x, y, content_w, heights, 3);
+            Rect r = pref_group_next(&g, pref_kv_row_h());
+            pref_kv_row(win, &r, "Local time", time_buf);
+            r = pref_group_next(&g, pref_kv_row_h());
+            pref_kv_row(win, &r, "UTC offset", offset_buf);
+            r = pref_group_next(&g, pref_kv_row_h());
+            pref_kv_row(win, &r, "Last synced", synced_buf);
+        }
+        y += 3 * pref_kv_row_h() + gap;
+        gui_draw_string(win, content_x, y, state->status, g_gui_style.text_muted, 0);
     } else if (state->section == PREF_SECTION_SYSTEM) {
         {
             int heights[1] = {tall};
@@ -1051,7 +1395,7 @@ static void draw_preferences(App *app, Surface *win)
                     snprintf(detail, sizeof(detail), "%04X:%04X", state->devices[i].vendor_id,
                              state->devices[i].product_id);
                 else
-                    safe_copy_text(detail, sizeof(detail), "Built-in");
+                    strlcpy(detail, "Built-in", sizeof(detail));
                 widget_toggle_draw(win, &st->device_toggles[i], state->devices[i].name, detail,
                                    state->devices[i].enabled);
             }
@@ -1067,9 +1411,11 @@ static void draw_preferences(App *app, Surface *win)
     }
 
     // Sticky nav rail.
-    const char *nav_labels[PREF_SECTION_COUNT] = {"Appearance", "Desktop", "Network", "System", "Devices", "About"};
-    const GuiGlyphKind nav_glyphs[PREF_SECTION_COUNT] = {GUI_GLYPH_APPEARANCE, GUI_GLYPH_DESKTOP, GUI_GLYPH_NETWORK,
-                                                         GUI_GLYPH_SETTINGS,   GUI_GLYPH_DEVICES, GUI_GLYPH_INFO};
+    const char *nav_labels[PREF_SECTION_COUNT] = {"Appearance", "Desktop", "Network", "Date & Time",
+                                                  "System",     "Devices", "About"};
+    const GuiGlyphKind nav_glyphs[PREF_SECTION_COUNT] = {GUI_GLYPH_APPEARANCE, GUI_GLYPH_DESKTOP,  GUI_GLYPH_NETWORK,
+                                                         GUI_GLYPH_CLOCK,      GUI_GLYPH_SETTINGS, GUI_GLYPH_DEVICES,
+                                                         GUI_GLYPH_INFO};
     int pill_inset = gui_scaled_metric(8);
     int nav_item_h = gui_app_nav_h();
     int nav_pitch = nav_item_h + gui_app_row_gap();
@@ -1090,7 +1436,7 @@ static void draw_preferences(App *app, Surface *win)
         int band_x = nav_w;
         int band_w = view_w - band_x;
         gui_fill_rect(win, band_x, 0, band_w, gui_headerbar_h(), g_gui_style.app_bg);
-        const char *section_titles[PREF_SECTION_COUNT] = {"Appearance", "Desktop", "Network",
+        const char *section_titles[PREF_SECTION_COUNT] = {"Appearance", "Desktop", "Network", "Date & Time",
                                                           "System",     "Devices", "About"};
         int title_x = content_x > gui_traffic_lights_w() ? content_x : gui_traffic_lights_w() + gui_space_1();
         int title_y = gui_align_text_y(gui_font_title(), 0, gui_headerbar_h());
@@ -1105,12 +1451,13 @@ static void draw_preferences(App *app, Surface *win)
         static const char *tips[] = {
             "Pick a section on the left to change its settings",
             "Theme, volume and toggles apply immediately",
+            "Date & Time syncs the clock over NTP; search a city to set the zone",
             "Devices lists connected mice and keyboards; toggles freeze a source",
             "Pointer speed and key repeat apply to all input devices",
             "Storage mode controls whether changes persist to /data",
             "Settings marked session-only reset on the next boot",
         };
-        widget_help_draw(win, view_w, view_h, "Settings Help", tips, 6);
+        widget_help_draw(win, view_w, view_h, "Settings Help", tips, 7);
     }
 }
 
@@ -1133,7 +1480,7 @@ static void preferences_sync_from_registry(PreferencesApp *st, Registry *registr
     st->pointer_speed.value = pointer_mult_to_slider(state->input_pointer_speed);
     st->key_repeat.value = key_repeat_rate_to_slider(state->input_repeat_rate);
     if (registry->wallpaper_active[0])
-        safe_copy_text(state->wallpaper_path, sizeof(state->wallpaper_path), registry->wallpaper_active);
+        strlcpy(state->wallpaper_path, registry->wallpaper_active, sizeof(state->wallpaper_path));
     widget_field_set(&st->wallpaper, state->wallpaper_path);
 }
 
@@ -1174,7 +1521,12 @@ static void preferences_clear_hover(PreferencesApp *st)
     widget_segment_reset(&st->storage);
     widget_button_reset(&st->apply);
     widget_button_reset(&st->def);
+    widget_button_reset(&st->sync_now);
+    widget_toggle_reset(&st->ntp_toggle);
+    widget_regions_reset(&st->city_rows);
     st->wallpaper.hovered = false;
+    st->server_field.hovered = false;
+    st->city_field.hovered = false;
 }
 
 // Damage only the scrolling body. The fixed nav rail and title band are
@@ -1282,6 +1634,15 @@ static void preferences_event(App *app, const Event *ev)
                 case PREF_SECTION_NETWORK:
                     changed |= (widget_button_event(&st->renew, ev) & WIDGET_CHANGED) != 0;
                     break;
+                case PREF_SECTION_DATETIME:
+                    changed |= (widget_toggle_event(&st->ntp_toggle, ev) & WIDGET_CHANGED) != 0;
+                    changed |= (widget_button_event(&st->sync_now, ev) & WIDGET_CHANGED) != 0;
+                    changed |= (widget_field_event(&st->server_field, st->server_rect, ev) & WIDGET_CHANGED) != 0;
+                    changed |= (widget_field_event(&st->city_field, st->search_rect, ev) & WIDGET_CHANGED) != 0;
+                    changed |= (widget_regions_event(&st->city_rows, st->city_row_rects, state->city_match_count, ev,
+                                                     nullptr) &
+                                WIDGET_CHANGED) != 0;
+                    break;
                 case PREF_SECTION_SYSTEM:
                     changed |= (widget_toggle_event(&st->terminal, ev) & WIDGET_CHANGED) != 0;
                     changed |= (widget_segment_event(&st->storage, ev, 3, nullptr) & WIDGET_CHANGED) != 0;
@@ -1322,6 +1683,11 @@ static void preferences_event(App *app, const Event *ev)
                     refresh_input_devices(state);
                 if (state->section == PREF_SECTION_NETWORK)
                     refresh_network_status(state);
+                if (state->section == PREF_SECTION_DATETIME) {
+                    city_db_load();
+                    city_search_recompute(state);
+                    datetime_refresh_live(state, registry);
+                }
                 // The previous section's widgets keep stale hover flags that
                 // must not survive the switch (they would re-light when the
                 // user returns until the next mouse move). A new section also
@@ -1341,8 +1707,8 @@ static void preferences_event(App *app, const Event *ev)
                         bool wallpaper_tracks_theme = wallpaper_is_default_family_path(state->wallpaper_path);
                         state->theme_mode = (seg_index == 1) ? GUI_THEME_LIGHT : GUI_THEME_DARK;
                         if (wallpaper_tracks_theme) {
-                            safe_copy_text(state->wallpaper_path, sizeof(state->wallpaper_path),
-                                           wallpaper_default_path_for_theme(state->theme_mode));
+                            strlcpy(state->wallpaper_path, wallpaper_default_path_for_theme(state->theme_mode),
+                                    sizeof(state->wallpaper_path));
                             widget_field_set(&st->wallpaper, state->wallpaper_path);
                         }
                         apply_settings(state, registry, "Theme updated", "Theme applied for this session");
@@ -1414,6 +1780,31 @@ static void preferences_event(App *app, const Event *ev)
                             snprintf(state->status, sizeof(state->status), "DHCP renew failed (no ACK)");
                         app_invalidate_all(app);
                         break;
+                    }
+                    break;
+                }
+                case PREF_SECTION_DATETIME: {
+                    if (widget_toggle_event(&st->ntp_toggle, ev) & WIDGET_CLICKED) {
+                        state->ntp_enabled = !state->ntp_enabled;
+                        apply_settings(state, registry, "Time settings updated",
+                                       "Time settings applied for this session");
+                        gui_time_sync_request(registry);
+                        app_invalidate_all(app);
+                        break;
+                    }
+                    // Sync Now presses here; the exchange fires on mouse-up.
+                    if (widget_button_event(&st->sync_now, ev) & WIDGET_CHANGED)
+                        app_invalidate_all(app);
+                    if (widget_field_event(&st->server_field, st->server_rect, ev) & WIDGET_CHANGED)
+                        app_invalidate_all(app);
+                    if (widget_field_event(&st->city_field, st->search_rect, ev) & WIDGET_CHANGED)
+                        app_invalidate_all(app);
+                    int row_index = -1;
+                    if (widget_regions_event(&st->city_rows, st->city_row_rects, state->city_match_count, ev,
+                                             &row_index) &
+                        WIDGET_CLICKED) {
+                        if (row_index >= 0 && row_index < state->city_match_count)
+                            datetime_select_city(app, st, state->city_matches[row_index]);
                     }
                     break;
                 }
@@ -1491,6 +1882,12 @@ static void preferences_event(App *app, const Event *ev)
                 app_invalidate_all(app);
                 break;
             }
+            // Release-to-apply: the NTP exchange fires on mouse-up so a drag
+            // away cancels it (same semantics as the wallpaper buttons).
+            if (widget_button_event(&st->sync_now, ev) & WIDGET_CLICKED) {
+                datetime_sync_now(app, st);
+                break;
+            }
             // Release-to-apply: the wallpaper change fires on mouse-up so a
             // drag away cancels it.
             if (widget_button_event(&st->apply, ev) & WIDGET_CLICKED) {
@@ -1523,6 +1920,43 @@ static void preferences_event(App *app, const Event *ev)
                     widget_field_set(&st->wallpaper, state->wallpaper_path);
                     app_invalidate_all(app);
                 } else if (field_rc & WIDGET_CHANGED) {
+                    app_invalidate_all(app);
+                }
+            } else if (state->section == PREF_SECTION_DATETIME) {
+                // City search: typing refilters, Up/Down move the keyboard
+                // selection, Enter picks it (or the first match). The field
+                // widget passes arrow keys through (they are not printable).
+                int field_rc = widget_field_event(&st->city_field, st->search_rect, ev);
+                if (field_rc & WIDGET_FIELD_ENTER) {
+                    if (state->city_match_count > 0) {
+                        const int pick = state->city_selected >= 0 ? state->city_selected : 0;
+                        datetime_select_city(app, st, state->city_matches[pick]);
+                    } else {
+                        app_invalidate_all(app);
+                    }
+                } else if (field_rc & WIDGET_CHANGED) {
+                    city_search_recompute(state);
+                    state->city_selected = -1;
+                    app_invalidate_all(app);
+                } else if (st->city_field.focused && state->city_match_count > 0) {
+                    const uint8_t key = (uint8_t)ev->key.c;
+                    if (key == KEY_DOWN_ARROW) {
+                        if (state->city_selected < state->city_match_count - 1)
+                            state->city_selected++;
+                        app_invalidate_all(app);
+                    } else if (key == KEY_UP_ARROW) {
+                        if (state->city_selected > 0)
+                            state->city_selected--;
+                        app_invalidate_all(app);
+                    }
+                }
+                // Server field: Enter persists and wakes the daemon.
+                int server_rc = widget_field_event(&st->server_field, st->server_rect, ev);
+                if (server_rc & WIDGET_FIELD_ENTER) {
+                    apply_settings(state, registry, "Time settings updated", "Time settings applied for this session");
+                    gui_time_sync_request(registry);
+                    app_invalidate_all(app);
+                } else if (server_rc & WIDGET_CHANGED) {
                     app_invalidate_all(app);
                 }
             }
@@ -1571,6 +2005,17 @@ static void preferences_idle(App *app)
             app_invalidate_all(app);
         }
     }
+
+    // Date & Time: live local-time readout and the daemon's last-sync mirror,
+    // refreshed at 1 Hz while the section is shown.
+    if (state->section == PREF_SECTION_DATETIME) {
+        uint64_t now = get_ticks();
+        if (now - state->time_refresh_tick >= 1000) {
+            state->time_refresh_tick = now;
+            datetime_refresh_live(state, registry);
+            app_invalidate_all(app);
+        }
+    }
 }
 
 extern "C" int main()
@@ -1579,6 +2024,10 @@ extern "C" int main()
     st.nav_hover = -1;
     load_preferences_state(&st.state, nullptr);
     widget_field_init(&st.wallpaper, st.state.wallpaper_path, sizeof(st.state.wallpaper_path));
+    widget_field_init(&st.server_field, st.state.ntp_server, sizeof(st.state.ntp_server));
+    widget_field_set(&st.server_field, st.state.ntp_server);
+    widget_field_init(&st.city_field, st.state.city_query, sizeof(st.state.city_query));
+    st.city_rows.fire_on_down = true; // list rows activate on pointer-down
     st.pointer_speed.value = pointer_mult_to_slider(st.state.input_pointer_speed);
     st.key_repeat.value = key_repeat_rate_to_slider(st.state.input_repeat_rate);
     refresh_input_devices(&st.state);

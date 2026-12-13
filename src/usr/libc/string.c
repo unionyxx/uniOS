@@ -107,6 +107,55 @@ char *strstr(const char *haystack, const char *needle)
     return (char *)0;
 }
 
+size_t strlcpy(char *dst, const char *src, size_t dst_size)
+{
+    // BSD-style bounded copy: always NUL-terminates when dst_size > 0 and
+    // returns strlen(src). A NULL src copies an empty string (the defensive
+    // behavior of the per-app copy helpers this replaces).
+    if (!src)
+        src = "";
+    const size_t src_len = strlen(src);
+    if (dst && dst_size > 0) {
+        const size_t n = src_len < dst_size - 1 ? src_len : dst_size - 1;
+        memcpy(dst, src, n);
+        dst[n] = '\0';
+    }
+    return src_len;
+}
+
+static char ascii_lower(char c)
+{
+    return (c >= 'A' && c <= 'Z') ? (char)(c + ('a' - 'A')) : c;
+}
+
+int strncasecmp(const char *s1, const char *s2, size_t n)
+{
+    while (n && *s1 && ascii_lower(*s1) == ascii_lower(*s2)) {
+        s1++;
+        s2++;
+        n--;
+    }
+    if (n == 0)
+        return 0;
+    return (int)(unsigned char)ascii_lower(*s1) - (int)(unsigned char)ascii_lower(*s2);
+}
+
+char *strcasestr(const char *haystack, const char *needle)
+{
+    if (!*needle)
+        return (char *)haystack;
+    for (; *haystack; haystack++) {
+        const char *h = haystack, *n = needle;
+        while (*h && *n && ascii_lower(*h) == ascii_lower(*n)) {
+            h++;
+            n++;
+        }
+        if (!*n)
+            return (char *)haystack;
+    }
+    return NULL;
+}
+
 void *memset(void *dst, int c, size_t n)
 {
     uint8_t *d = (uint8_t *)dst;

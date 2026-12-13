@@ -247,6 +247,8 @@ libc = static_library(
     'src/usr/libc/log.c',
     'src/usr/libc/math.c',
     'src/usr/libc/pthread.c',
+    'src/usr/libc/time.c',
+    'src/usr/libc/ntp.c',
   ],
   include_directories : user_inc,
   c_args : user_c_args,
@@ -306,6 +308,7 @@ app_sources = {
   'calculator' : ['src/usr/apps/calculator'],
   'imageviewer' : ['src/usr/apps/imageviewer'],
   'musicplayer' : ['src/usr/apps/musicplayer'],
+  'timesync' : ['src/usr/timesync'],
   'threadtest' : ['src/usr/threadtest'],
 }
 
@@ -326,8 +329,9 @@ foreach app_name, search_roots : app_sources
   endif
   app_files = files(source_paths)
   app_link_with = [crt0, libc]
-  # threadtest is a plain-C boot self-test like the shell: no GUI stack.
-  if app_name != 'shell' and app_name != 'init' and app_name != 'threadtest'
+  # threadtest is a plain-C boot self-test like the shell; timesync is a
+  # headless libc-only daemon: no GUI stack.
+  if app_name != 'shell' and app_name != 'init' and app_name != 'threadtest' and app_name != 'timesync'
     app_link_with += [libapp, libgui]
   endif
   # Heavy libraries linked without --whole-archive: only translation units
@@ -886,12 +890,12 @@ if qemu.found() and ovmf_code != '' and fs.exists(ovmf_code)
   )
 
   # Network smoke: meson test -C build/debug --suite smoke-net
-  # Boots with slirp user networking against a host-side HTTP server
+  # Boots with slirp user networking against host-side HTTP and NTP servers
   # (tools/smoke_net.py) and asserts the debug net self-test summary:
-  # DHCP + ARP + ICMP ping + a real TCP HTTP download. The net markers only
-  # exist in debug builds (#ifdef DEBUG self-test), so they gate like the
-  # ktest marker does; in a release tree this reduces to the desktop-frame
-  # marker.
+  # DHCP + ARP + ICMP ping + a real TCP HTTP download + an SNTP exchange that
+  # disciplines the wall clock. The net markers only exist in debug builds
+  # (#ifdef DEBUG self-test), so they gate like the ktest marker does; in a
+  # release tree this reduces to the desktop-frame marker.
   smoke_net = files('tools/smoke_net.py')[0]
   # Field tokens like "ping=PASS" appear only in the self-test summary line
   # (the per-leg log lines use spaces, never '='), so they make unambiguous
@@ -905,12 +909,16 @@ if qemu.found() and ovmf_code != '' and fs.exists(ovmf_code)
       'ping=PASS',
       '--success',
       'http=PASS',
+      '--success',
+      'ntp=PASS',
       '--fail',
       'arp=FAIL',
       '--fail',
       'ping=FAIL',
       '--fail',
       'http=FAIL',
+      '--fail',
+      'ntp=FAIL',
     ]
   endif
   test(

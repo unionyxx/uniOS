@@ -12,6 +12,7 @@ Configuration files are plain text, one `key=value` per line (trailing CR/spaces
 | User database | `/etc/passwd`, `/etc/shadow` | persisted to `/data/etc/` |
 | Shell startup | `/etc/shell.rc` | `/data/shell.rc` |
 | Default wallpaper | `/usr/share/wallpapers/default.uowp` | — |
+| Closest-city timezone database | `/usr/share/zoneinfo/cities.txt` | — |
 
 The wallpaper config is a single path on the first line, not key/value.
 
@@ -31,6 +32,12 @@ The wallpaper config is a single path on the first line, not key/value.
 | `input_pointer_speed` | `16..1024` (Q8, 256 = 1.0x) | `256` | Kernel input layer, WM restores at boot |
 | `input_repeat_delay` | `50..2000` (ms) | `500` | Kernel input layer (USB HID repeat) |
 | `input_repeat_rate` | `10..500` (ms) | `33` | Kernel input layer (USB HID repeat) |
+| `ntp_enabled` | `0`, `1` | `1` | timesync daemon (hourly NTP sync when enabled) |
+| `ntp_server` | hostname | `pool.ntp.org` | timesync daemon, Settings Sync Now, shell `ntp` |
+| `tz_city` | city name | unset (UTC) | Settings closest-city display; init/daemon apply the zone |
+| `tz_country` | country name | unset | Settings display |
+| `tz_std_offset` | `-840..840` (minutes) | `0` | init/daemon/Settings compute the DST-correct display offset |
+| `tz_rule` | `none`, `us`, `eu`, `au`, `nz`, `cl`, `eg` | `none` | DST rule family (see [Time](time.md)) |
 
 Writes are performed by the WM (idle-frame persistence, read-modify-writing the input keys to preserve them since they have no registry mirror) and by the Preferences app (atomic write-temp-then-rename). Settings also propagate live through the registry's `settings_generation` counter; storage mode changes go through `storage_request_generation` because `SYS_STORAGE_SET_MODE` is WM-only. Input-device enable state is session-only (USB slot ids are transient) and is not persisted.
 

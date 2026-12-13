@@ -33,6 +33,7 @@
 #include <kernel/sync/spinlock.h>
 #include <kernel/syscall.h>
 #include <kernel/time/timer.h>
+#include <kernel/time/wallclock.h>
 #include <kernel/user_ptr.h>
 #include <libk/kstd.h>
 #include <libk/kstring.h>
@@ -2927,8 +2928,9 @@ extern "C" uint64_t syscall_handler(uint64_t syscall_num, uint64_t arg1, uint64_
         case SYS_GETTIME: {
             if (!validate_user_ptr(reinterpret_cast<void *>(arg1), sizeof(SysTime), true))
                 return static_cast<uint64_t>(-1);
+            // Local wall clock: RTC + NTP offset + display zone (wallclock.h).
             RTCTime rtc;
-            rtc_get_time(&rtc);
+            wallclock_get_local(&rtc);
             SysTime out_time = {};
             out_time.year = rtc.year;
             out_time.month = rtc.month;
@@ -3636,6 +3638,22 @@ extern "C" uint64_t syscall_handler(uint64_t syscall_num, uint64_t arg1, uint64_
                 sys_ping(static_cast<uint32_t>(arg1), static_cast<uint32_t>(arg2), reinterpret_cast<uint32_t *>(arg3)));
         case SYS_NET_RENEW:
             return static_cast<uint64_t>(sys_net_renew());
+        case SYS_SET_TIME: {
+            // NTP discipline: UTC epoch seconds, accepted range 2000..2100.
+            if (arg1 < 946684800ULL || arg1 >= 4102444800ULL)
+                return static_cast<uint64_t>(-22); // -EINVAL
+            wallclock_set_utc_epoch(arg1);
+            return 0;
+        }
+        case SYS_SET_TIMEZONE: {
+            const int32_t minutes = static_cast<int32_t>(arg1);
+            if (minutes < -14 * 60 || minutes > 14 * 60)
+                return static_cast<uint64_t>(-22); // -EINVAL
+            wallclock_set_tz_offset(minutes * 60);
+            return 0;
+        }
+        case SYS_GET_UTC_EPOCH:
+            return wallclock_utc_epoch();
         default:
             DEBUG_WARN("Unknown syscall: %d", syscall_num);
             return static_cast<uint64_t>(-1);

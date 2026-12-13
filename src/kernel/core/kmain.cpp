@@ -37,6 +37,7 @@
 #include <kernel/net/icmp.h>
 #include <kernel/net/net.h>
 #include <kernel/net/tcp.h>
+#include <kernel/net/udp.h>
 #include <kernel/panic.h>
 #include <kernel/process.h>
 #include <kernel/scheduler.h>
@@ -44,6 +45,7 @@
 #include <kernel/sync/futex.h>
 #include <kernel/terminal.h>
 #include <kernel/time/timer.h>
+#include <kernel/time/wallclock.h>
 #include <libk/kstring.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -377,6 +379,97 @@ static void net_self_test_http(const char **status)
     *status = found ? "PASS" : "FAIL";
 }
 
+// NTP leg: a 48-byte SNTP client request to the host responder that
+// tools/smoke_net.py runs on 127.0.0.1:8123 (slirp maps 10.0.2.2 to host
+// loopback; an unprivileged port so CI needs no root). A valid reply
+// disciplines the wall clock through the same wallclock_set_utc_epoch path
+// the userspace daemon uses. No responder (plain interactive boot) times out
+// into SKIP, like the HTTP leg's connection refusal.
+#define NET_SMOKE_NTP_IP 0x0202000Au // host-order 10.0.2.2 (slirp gateway)
+#define NET_SMOKE_NTP_PORT 8123
+#define NET_NTP_UNIX_OFFSET 2208988800u
+
+static uint32_t net_ntp_rd32(const uint8_t *p)
+{
+    return (static_cast<uint32_t>(p[0]) << 24) | (static_cast<uint32_t>(p[1]) << 16) |
+           (static_cast<uint32_t>(p[2]) << 8) | static_cast<uint32_t>(p[3]);
+}
+
+static void net_ntp_wr32(uint8_t *p, uint32_t v)
+{
+    p[0] = static_cast<uint8_t>(v >> 24);
+    p[1] = static_cast<uint8_t>(v >> 16);
+    p[2] = static_cast<uint8_t>(v >> 8);
+    p[3] = static_cast<uint8_t>(v);
+}
+
+static void net_self_test_ntp(const char **status)
+{
+    *status = "SKIP";
+    if (net_get_gateway() != NET_SMOKE_NTP_IP)
+        return; // not slirp user networking: no host responder to talk to
+
+    const int sock = udp_socket();
+    if (sock < 0) {
+        *status = "FAIL";
+        return;
+    }
+
+    uint8_t pkt[48] = {};
+    pkt[0] = 0x23; // LI=0, VN=4, Mode=3 (client)
+    // Nonce transmit timestamp: the responder echoes it in originate, so a
+    // stale packet in the single-slot UDP receive buffer cannot pass.
+    const uint32_t nonce_sec = 0x4E545300u | static_cast<uint32_t>(timer_get_ticks() & 0xFFFFu);
+    const uint32_t nonce_frac = 0xA5A5A5A5u;
+    net_ntp_wr32(pkt + 40, nonce_sec);
+    net_ntp_wr32(pkt + 44, nonce_frac);
+
+    if (!udp_sendto(sock, NET_SMOKE_NTP_IP, NET_SMOKE_NTP_PORT, pkt, sizeof(pkt))) {
+        udp_close(sock);
+        *status = "FAIL";
+        return;
+    }
+
+    const uint64_t start = timer_get_ticks();
+    const uint64_t freq = timer_get_frequency() ? timer_get_frequency() : 1;
+    const uint64_t deadline = start + 2 * freq;
+    uint8_t reply[1500];
+    bool replied = false;
+    bool ok = false;
+    while (timer_get_ticks() < deadline) {
+        uint32_t src_ip = 0;
+        uint16_t src_port = 0;
+        const int n = udp_recvfrom(sock, reply, sizeof(reply), &src_ip, &src_port);
+        if (n >= 48 && net_ntp_rd32(reply + 24) == nonce_sec && net_ntp_rd32(reply + 28) == nonce_frac) {
+            replied = true;
+            const uint32_t sec = net_ntp_rd32(reply + 40);
+            if ((reply[0] & 7u) == 4 && reply[1] >= 1 && reply[1] <= 15 && sec > NET_NTP_UNIX_OFFSET) {
+                uint64_t epoch = static_cast<uint64_t>(sec) - NET_NTP_UNIX_OFFSET +
+                                 (net_ntp_rd32(reply + 44) >= 0x80000000u ? 1u : 0u);
+                epoch += (timer_get_ticks() - start) / (2 * freq); // half the RTT
+                if (epoch >= 946684800ULL && epoch < 4102444800ULL) {
+                    wallclock_set_utc_epoch(epoch);
+                    ok = true;
+                }
+            }
+            break;
+        }
+        net_poll();
+        scheduler_yield();
+    }
+    udp_close(sock);
+
+    if (ok) {
+        DEBUG_WARN("net self-test: ntp 10.0.2.2:%d wall clock synced: PASS", NET_SMOKE_NTP_PORT);
+        *status = "PASS";
+    } else if (replied) {
+        DEBUG_WARN("net self-test: ntp 10.0.2.2:%d invalid reply: FAIL", NET_SMOKE_NTP_PORT);
+        *status = "FAIL";
+    } else {
+        DEBUG_WARN("net self-test: ntp skipped (no reply from 10.0.2.2:%d)", NET_SMOKE_NTP_PORT);
+    }
+}
+
 static void net_self_test_task()
 {
     if (!net_is_configured()) {
@@ -403,9 +496,12 @@ static void net_self_test_task()
     const char *http_status = "SKIP";
     net_self_test_http(&http_status);
 
+    const char *ntp_status = "SKIP";
+    net_self_test_ntp(&ntp_status);
+
     // Single summary line: the smoke-net suite's assertion surface.
-    DEBUG_WARN("net self-test summary: arp=%s ping=%s dns=%s http=%s", arp_ok ? "PASS" : "FAIL",
-               ping_ok ? "PASS" : "FAIL", dns_ip != 0 ? "PASS" : "FAIL", http_status);
+    DEBUG_WARN("net self-test summary: arp=%s ping=%s dns=%s http=%s ntp=%s", arp_ok ? "PASS" : "FAIL",
+               ping_ok ? "PASS" : "FAIL", dns_ip != 0 ? "PASS" : "FAIL", http_status, ntp_status);
 }
 #endif
 

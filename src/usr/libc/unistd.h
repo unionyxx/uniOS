@@ -39,6 +39,13 @@ int input_set_device_enabled(uint32_t id, int enabled);
 #include <uapi/sysinfo.h>
 int get_procs(struct ProcessInfo *out, size_t max_count);
 int get_time(struct SysTime *time);
+/* Wall clock: get_time returns local time (RTC + NTP offset + display zone).
+ * set_time disciplines UTC from an NTP epoch (seconds, 2000..2100);
+ * set_timezone sets the display zone offset in minutes (-840..840);
+ * get_utc_epoch returns UTC seconds without the display zone. */
+int set_time(uint64_t utc_epoch);
+int set_timezone(int32_t offset_minutes);
+uint64_t get_utc_epoch(void);
 uint64_t get_uptime(void);
 uint64_t get_ticks(void);
 uint64_t get_tsc_freq(void);

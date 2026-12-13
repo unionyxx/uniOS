@@ -1,0 +1,42 @@
+# Time and Timezones
+
+The wall clock is the CMOS RTC plus two kernel-held offsets (`src/kernel/time/wallclock.cpp`):
+
+```
+UTC   = RTC + utc_offset     (NTP discipline, SYS_SET_TIME)
+local = UTC + tz_offset      (display zone, SYS_SET_TIMEZONE)
+```
+
+`SYS_GETTIME` (201) returns **local** time, so every clock consumer — menubar, Clock, Calendar, the dock's calendar icon, Settings readouts, shell `date` — shows the configured zone without per-app changes. `SYS_GET_UTC_EPOCH` (301) returns UTC without the display zone. The RTC hardware is never written; a bogus or absent RTC is corrected by NTP instead. Offsets are atomics, safe to read from any core. Epoch math and DST rules are shared integer code in `include/uapi/timeutil.h` (Hinnant civil-date algorithms), ktest-covered in `src/kernel/time/wallclock_tests.cpp`.
+
+## NTP sync
+
+The SNTP client lives in libc (`src/usr/libc/ntp.c`): resolve the server, send a 48-byte mode-3 request to UDP/123, validate the reply (server mode, stratum 1-15, originate timestamp echoes a per-attempt nonce so stale packets in the single-slot UDP receive buffer cannot pass), and take the server's transmit timestamp plus half the measured round-trip time. Three attempts, two seconds each. `ntp_sync` feeds the result to `SYS_SET_TIME`, which accepts epochs in 2000..2100 only.
+
+Three consumers share the client:
+
+- **`/bin/timesync.elf`** — headless daemon (crt0 + libc, no GUI stack), spawned by init once the desktop is up. One maintenance cycle per minute: re-apply the configured zone (tracks DST flips and Settings edits) and sync when NTP is enabled and due (immediately at startup, then hourly). It sleeps in 1-second slices and wakes early when Settings bumps `time_sync_request_generation`, so the toggle takes effect within a second. Failures are silent and retried next cycle; a NIC-less boot idles. After a successful sync it publishes `time_last_sync_epoch` + `time_sync_generation` through `gui_time_sync_publish` (`uapi/gui.h`).
+- **Settings > Date & Time** — the "Sync Now" button runs the exchange in-process (like the DHCP renew button) and reports the result in the status line.
+- **Shell `ntp [server]`** — manual sync; default server `pool.ntp.org`.
+
+The kernel net self-test has an NTP leg too: against slirp it queries the host responder `tools/smoke_net.py` runs on `127.0.0.1:8123` and disciplines the wall clock through the same `wallclock_set_utc_epoch` path. See [Testing](testing.md).
+
+## Timezones and the closest-city picker
+
+Settings > Date & Time offers a macOS-style closest-city search. The database is `rootfs/usr/share/zoneinfo/cities.txt` (staged to `/usr/share/zoneinfo/cities.txt`), one city per line:
+
+```
+City|Country|standard UTC offset in minutes|DST rule
+Berlin|Germany|60|eu
+```
+
+Rules (`timeutil.h`): `none` (fixed), `us` (2nd Sun Mar 02:00 std → 1st Sun Nov 02:00 dst), `eu` (last Sun Mar → last Sun Oct, 01:00 UTC), `au` (1st Sun Oct → 1st Sun Apr), `nz` (last Sun Sep → 1st Sun Apr), `cl` (1st Sun Sep → 1st Sun Apr, Chile), `eg` (last Fri Apr → last Fri Oct, Egypt). Southern rules wrap the year. Transitions are evaluated exactly at the UTC instant. Offsets track current law (2026): zones that abolished DST use `none` with their permanent offset; Israel/Lebanon approximate `eu`, Cuba/Haiti/Bahamas approximate `us`, Morocco stays +1 outside Ramadan.
+
+Selecting a city computes the DST-correct offset for the current UTC instant, applies it with `SYS_SET_TIMEZONE`, and persists the zone to `SYSTEM.CFG` (`tz_city`, `tz_country`, `tz_std_offset`, `tz_rule`). The stored standard offset + rule (not a frozen offset) is what init and the daemon re-evaluate, so DST flips are tracked while the machine runs and across boots. With no zone configured the display offset is 0 (UTC).
+
+## Consumers
+
+- init applies the configured zone at boot before the first desktop frames.
+- The timesync daemon re-applies it every minute and keeps UTC disciplined hourly when enabled.
+- `date` prints local time; `date -u` prints UTC.
+- The Clock app's RTC phase servo sees local time through `SYS_GETTIME`; a genuine wall-clock step (NTP correction > 2 s) produces its single visible jump, small corrections stay smooth.

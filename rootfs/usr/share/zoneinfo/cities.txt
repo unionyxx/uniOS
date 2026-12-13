@@ -1,0 +1,294 @@
+# uniOS closest-city timezone database (Settings > Date & Time).
+# Format: City|Country|standard UTC offset in minutes|DST rule
+# Rules: none (fixed), us (2nd Sun Mar -> 1st Sun Nov), eu (last Sun Mar ->
+# last Sun Oct, 01:00 UTC), au (1st Sun Oct -> 1st Sun Apr), nz (last Sun Sep
+# -> 1st Sun Apr), cl (1st Sun Sep -> 1st Sun Apr), eg (last Fri Apr -> last
+# Fri Oct). Offsets track current law (2026): zones that abolished DST use
+# none with their permanent offset. Israel/Lebanon approximate eu; Cuba,
+# Haiti and the Bahamas approximate us; Morocco stays +1 outside Ramadan.
+UTC|Coordinated Universal Time|0|none
+# Americas
+New York|United States|-300|us
+Los Angeles|United States|-480|us
+Chicago|United States|-360|us
+Houston|United States|-360|us
+Phoenix|United States|-420|none
+Philadelphia|United States|-300|us
+San Antonio|United States|-360|us
+San Diego|United States|-480|us
+Dallas|United States|-360|us
+San Francisco|United States|-480|us
+Seattle|United States|-480|us
+Denver|United States|-420|us
+Washington|United States|-300|us
+Boston|United States|-300|us
+Atlanta|United States|-300|us
+Miami|United States|-300|us
+Detroit|United States|-300|us
+Minneapolis|United States|-360|us
+Las Vegas|United States|-480|us
+Portland|United States|-480|us
+Anchorage|United States|-540|us
+Honolulu|United States|-600|none
+Toronto|Canada|-300|us
+Montreal|Canada|-300|us
+Vancouver|Canada|-480|us
+Calgary|Canada|-420|us
+Edmonton|Canada|-420|us
+Ottawa|Canada|-300|us
+Winnipeg|Canada|-360|us
+Halifax|Canada|-240|us
+St. John's|Canada|-210|us
+Mexico City|Mexico|-360|none
+Guadalajara|Mexico|-360|none
+Monterrey|Mexico|-360|none
+Cancun|Mexico|-300|none
+Tijuana|Mexico|-480|us
+Guatemala City|Guatemala|-360|none
+San Salvador|El Salvador|-360|none
+Tegucigalpa|Honduras|-360|none
+Managua|Nicaragua|-360|none
+San Jose|Costa Rica|-360|none
+Panama City|Panama|-300|none
+Havana|Cuba|-300|us
+Bogota|Colombia|-300|none
+Medellin|Colombia|-300|none
+Lima|Peru|-300|none
+Quito|Ecuador|-300|none
+Guayaquil|Ecuador|-300|none
+La Paz|Bolivia|-240|none
+Santa Cruz|Bolivia|-240|none
+Santiago|Chile|-240|cl
+Valparaiso|Chile|-240|cl
+Buenos Aires|Argentina|-180|none
+Cordoba|Argentina|-180|none
+Montevideo|Uruguay|-180|none
+Asuncion|Paraguay|-180|none
+Caracas|Venezuela|-240|none
+Sao Paulo|Brazil|-180|none
+Rio de Janeiro|Brazil|-180|none
+Brasilia|Brazil|-180|none
+Salvador|Brazil|-180|none
+Fortaleza|Brazil|-180|none
+Belo Horizonte|Brazil|-180|none
+Manaus|Brazil|-240|none
+Recife|Brazil|-180|none
+Porto Alegre|Brazil|-180|none
+Georgetown|Guyana|-240|none
+Paramaribo|Suriname|-180|none
+Cayenne|French Guiana|-180|none
+Bridgetown|Barbados|-240|none
+Port of Spain|Trinidad and Tobago|-240|none
+Kingston|Jamaica|-300|none
+Nassau|Bahamas|-300|us
+Hamilton|Bermuda|-240|us
+San Juan|Puerto Rico|-240|none
+Santo Domingo|Dominican Republic|-240|none
+Port-au-Prince|Haiti|-300|us
+Belize City|Belize|-360|none
+Stanley|Falkland Islands|-180|none
+Nuuk|Greenland|-120|eu
+Ponta Delgada|Azores|-60|eu
+Funchal|Madeira|0|eu
+Las Palmas|Canary Islands|0|eu
+Santa Cruz de Tenerife|Canary Islands|0|eu
+Thorshavn|Faroe Islands|0|eu
+Praia|Cape Verde|-60|none
+# Europe
+London|United Kingdom|0|eu
+Edinburgh|United Kingdom|0|eu
+Dublin|Ireland|0|eu
+Lisbon|Portugal|0|eu
+Porto|Portugal|0|eu
+Madrid|Spain|60|eu
+Barcelona|Spain|60|eu
+Paris|France|60|eu
+Lyon|France|60|eu
+Marseille|France|60|eu
+Berlin|Germany|60|eu
+Munich|Germany|60|eu
+Hamburg|Germany|60|eu
+Frankfurt|Germany|60|eu
+Amsterdam|Netherlands|60|eu
+Rotterdam|Netherlands|60|eu
+Brussels|Belgium|60|eu
+Luxembourg|Luxembourg|60|eu
+Zurich|Switzerland|60|eu
+Geneva|Switzerland|60|eu
+Vienna|Austria|60|eu
+Rome|Italy|60|eu
+Milan|Italy|60|eu
+Naples|Italy|60|eu
+Prague|Czechia|60|eu
+Bratislava|Slovakia|60|eu
+Budapest|Hungary|60|eu
+Warsaw|Poland|60|eu
+Krakow|Poland|60|eu
+Copenhagen|Denmark|60|eu
+Stockholm|Sweden|60|eu
+Gothenburg|Sweden|60|eu
+Oslo|Norway|60|eu
+Helsinki|Finland|60|eu
+Tallinn|Estonia|60|eu
+Riga|Latvia|60|eu
+Vilnius|Lithuania|60|eu
+Athens|Greece|60|eu
+Thessaloniki|Greece|60|eu
+Bucharest|Romania|60|eu
+Sofia|Bulgaria|60|eu
+Belgrade|Serbia|60|eu
+Zagreb|Croatia|60|eu
+Ljubljana|Slovenia|60|eu
+Sarajevo|Bosnia and Herzegovina|60|eu
+Skopje|North Macedonia|60|eu
+Tirana|Albania|60|eu
+Kyiv|Ukraine|60|eu
+Lviv|Ukraine|60|eu
+Chisinau|Moldova|60|eu
+Minsk|Belarus|180|none
+Moscow|Russia|180|none
+Saint Petersburg|Russia|180|none
+Novosibirsk|Russia|420|none
+Yekaterinburg|Russia|300|none
+Kazan|Russia|180|none
+Vladivostok|Russia|600|none
+Kaliningrad|Russia|120|none
+Istanbul|Turkey|180|none
+Ankara|Turkey|180|none
+Reykjavik|Iceland|0|none
+Valletta|Malta|60|eu
+Nicosia|Cyprus|60|eu
+Monaco|Monaco|60|eu
+Andorra la Vella|Andorra|60|eu
+# Africa
+Cairo|Egypt|120|eg
+Alexandria|Egypt|120|eg
+Lagos|Nigeria|60|none
+Abuja|Nigeria|60|none
+Accra|Ghana|0|none
+Nairobi|Kenya|180|none
+Addis Ababa|Ethiopia|180|none
+Dar es Salaam|Tanzania|180|none
+Kampala|Uganda|180|none
+Khartoum|Sudan|120|none
+Casablanca|Morocco|60|none
+Rabat|Morocco|60|none
+Algiers|Algeria|60|none
+Tunis|Tunisia|60|none
+Tripoli|Libya|120|none
+Dakar|Senegal|0|none
+Abidjan|Ivory Coast|0|none
+Kinshasa|DR Congo|60|none
+Luanda|Angola|60|none
+Johannesburg|South Africa|120|none
+Cape Town|South Africa|120|none
+Durban|South Africa|120|none
+Harare|Zimbabwe|120|none
+Lusaka|Zambia|120|none
+Maputo|Mozambique|120|none
+Antananarivo|Madagascar|180|none
+Windhoek|Namibia|120|none
+Gaborone|Botswana|120|none
+Kigali|Rwanda|120|none
+Mogadishu|Somalia|180|none
+Port Louis|Mauritius|240|none
+Saint-Denis|Reunion|240|none
+# Middle East
+Jerusalem|Israel|120|eu
+Tel Aviv|Israel|120|eu
+Amman|Jordan|180|none
+Beirut|Lebanon|120|eu
+Damascus|Syria|180|none
+Baghdad|Iraq|180|none
+Riyadh|Saudi Arabia|180|none
+Jeddah|Saudi Arabia|180|none
+Dubai|United Arab Emirates|240|none
+Abu Dhabi|United Arab Emirates|240|none
+Doha|Qatar|180|none
+Kuwait City|Kuwait|180|none
+Manama|Bahrain|180|none
+Muscat|Oman|240|none
+Tehran|Iran|210|none
+# Asia
+Kabul|Afghanistan|270|none
+Karachi|Pakistan|300|none
+Lahore|Pakistan|300|none
+Islamabad|Pakistan|300|none
+Delhi|India|330|none
+Mumbai|India|330|none
+Bangalore|India|330|none
+Kolkata|India|330|none
+Chennai|India|330|none
+Hyderabad|India|330|none
+Kathmandu|Nepal|345|none
+Dhaka|Bangladesh|360|none
+Colombo|Sri Lanka|330|none
+Yangon|Myanmar|390|none
+Bangkok|Thailand|420|none
+Jakarta|Indonesia|420|none
+Singapore|Singapore|480|none
+Kuala Lumpur|Malaysia|480|none
+Manila|Philippines|480|none
+Ho Chi Minh City|Vietnam|420|none
+Hanoi|Vietnam|420|none
+Phnom Penh|Cambodia|420|none
+Vientiane|Laos|420|none
+Beijing|China|480|none
+Shanghai|China|480|none
+Guangzhou|China|480|none
+Shenzhen|China|480|none
+Chengdu|China|480|none
+Wuhan|China|480|none
+Xi'an|China|480|none
+Hangzhou|China|480|none
+Nanjing|China|480|none
+Chongqing|China|480|none
+Tianjin|China|480|none
+Harbin|China|480|none
+Urumqi|China|480|none
+Lhasa|China|480|none
+Taipei|Taiwan|480|none
+Kaohsiung|Taiwan|480|none
+Tokyo|Japan|540|none
+Osaka|Japan|540|none
+Kyoto|Japan|540|none
+Sapporo|Japan|540|none
+Fukuoka|Japan|540|none
+Seoul|South Korea|540|none
+Busan|South Korea|540|none
+Pyongyang|North Korea|540|none
+Ulaanbaatar|Mongolia|480|none
+Almaty|Kazakhstan|300|none
+Astana|Kazakhstan|300|none
+Tashkent|Uzbekistan|300|none
+Bishkek|Kyrgyzstan|360|none
+Dushanbe|Tajikistan|300|none
+Ashgabat|Turkmenistan|300|none
+Baku|Azerbaijan|240|none
+Tbilisi|Georgia|240|none
+Yerevan|Armenia|240|none
+# Oceania
+Sydney|Australia|600|au
+Melbourne|Australia|600|au
+Brisbane|Australia|600|none
+Perth|Australia|480|none
+Adelaide|Australia|570|au
+Canberra|Australia|600|au
+Hobart|Australia|600|au
+Darwin|Australia|570|none
+Auckland|New Zealand|720|nz
+Wellington|New Zealand|720|nz
+Christchurch|New Zealand|720|nz
+Suva|Fiji|720|none
+Port Moresby|Papua New Guinea|600|none
+Noumea|New Caledonia|660|none
+Papeete|French Polynesia|-600|none
+Apia|Samoa|780|none
+Nuku'alofa|Tonga|780|none
+Honiara|Solomon Islands|660|none
+Port Vila|Vanuatu|660|none
+Tarawa|Kiribati|720|none
+Majuro|Marshall Islands|720|none
+Palikir|Micronesia|660|none
+Guam|Guam|600|none
+Kiritimati|Kiribati|840|none

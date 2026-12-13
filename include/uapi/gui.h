@@ -227,6 +227,15 @@ typedef struct Registry
     volatile uint32_t open_generation;
     char open_path[256];
 
+    // Time sync status, written through gui_time_sync_publish /
+    // gui_time_sync_request below. The daemon publishes time_last_sync_epoch
+    // (UTC seconds, 0 = never synced) and bumps time_sync_generation; Settings
+    // reads it for the "Last synced" row and bumps time_sync_request_generation
+    // to wake the daemon for an immediate config re-read.
+    volatile uint32_t time_sync_generation;
+    volatile uint64_t time_last_sync_epoch;
+    volatile uint32_t time_sync_request_generation;
+
     // Focused app's published menu model (see MenuModel).
     MenuModel menu_model;
 
@@ -243,6 +252,30 @@ typedef struct Registry
     // bootstrap so apps can center their initial window placement.
     volatile uint32_t work_x, work_y, work_w, work_h;
 } Registry;
+
+// Time-sync registry protocol (fields above). Inline here like the damage-ring
+// helpers so libgui apps and the libc-only timesync daemon share one fence
+// discipline: payload lands before the generation bump, and the bump is
+// fenced on both sides so a reader that sees the new generation also sees the
+// payload.
+static inline void gui_time_sync_request(Registry *registry)
+{
+    if (!registry)
+        return;
+    __sync_synchronize();
+    registry->time_sync_request_generation = registry->time_sync_request_generation + 1u;
+    __sync_synchronize();
+}
+
+static inline void gui_time_sync_publish(Registry *registry, uint64_t utc_epoch)
+{
+    if (!registry)
+        return;
+    registry->time_last_sync_epoch = utc_epoch;
+    __sync_synchronize();
+    registry->time_sync_generation = registry->time_sync_generation + 1u;
+    __sync_synchronize();
+}
 
 typedef enum
 {

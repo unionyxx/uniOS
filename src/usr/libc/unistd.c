@@ -149,6 +149,21 @@ int get_time(struct SysTime *time)
     return (int)syscall1(SYS_GETTIME, (uint64_t)time);
 }
 
+int set_time(uint64_t utc_epoch)
+{
+    return (int)syscall1(SYS_SET_TIME, utc_epoch);
+}
+
+int set_timezone(int32_t offset_minutes)
+{
+    return (int)syscall1(SYS_SET_TIMEZONE, (uint64_t)(int64_t)offset_minutes);
+}
+
+uint64_t get_utc_epoch(void)
+{
+    return syscall1(SYS_GET_UTC_EPOCH, 0);
+}
+
 uint64_t get_uptime(void)
 {
     return syscall1(SYS_GETUPTIME, 0);

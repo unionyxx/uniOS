@@ -136,7 +136,10 @@ Socket handles are not file descriptors: handle = `kind << 12 | index`. See [Net
 | --- | --- | --- |
 | 169 | `SYS_REBOOT` | Reboot |
 | 231 | `SYS_POWEROFF` | ACPI poweroff |
-| 201 | `SYS_GETTIME` | RTC wall clock |
+| 201 | `SYS_GETTIME` | Local wall clock: RTC + NTP offset + display zone (see [Time](time.md)) |
+| 299 | `SYS_SET_TIME` | Discipline UTC from an NTP epoch (seconds since 1970; accepted range 2000..2100, else `-22` EINVAL) |
+| 300 | `SYS_SET_TIMEZONE` | Display zone offset in minutes (-840..840, else `-22` EINVAL) |
+| 301 | `SYS_GET_UTC_EPOCH` | Current UTC epoch seconds (RTC + NTP offset, no display zone) |
 | 202 | `SYS_GETUPTIME` | Seconds since boot |
 | 203 | `SYS_GETMEMINFO` | Total/free/used memory |
 | 204 | `SYS_GETSYSINFO` | Kernel commit, bootloader, timer Hz, CPU count, debug flag |

@@ -5,6 +5,7 @@
 #include "../libc/config_utils.h"
 #include "../libc/log.h"
 #include "../libc/syscall.h"
+#include "../libc/time.h"
 #include "../libc/unistd.h"
 
 static constexpr const char *SYSTEM_CONFIG_PATH = "/data/SYSTEM.CFG";
@@ -14,14 +15,6 @@ static bool load_system_config(char *out, size_t out_size)
 {
     const char *candidates[] = {SYSTEM_CONFIG_PATH, SYSTEM_BOOTSTRAP_CONFIG_PATH};
     return cfg_read_text_from_candidates(candidates, sizeof(candidates) / sizeof(candidates[0]), out, out_size);
-}
-
-static bool config_flag_enabled(const char *config, const char *key, bool default_value)
-{
-    char value[8];
-    if (!cfg_line_value(config, key, value, sizeof(value)))
-        return default_value;
-    return cfg_value_enabled(value, default_value);
 }
 
 static int spawn_process(const char *label, const char *path)
@@ -117,15 +110,23 @@ extern "C" int main(int argc, char **argv)
     LOG_INFO("init", "desktop shell ready at %llu ms", (unsigned long long)get_ticks());
 #endif
 
-    char config_buf[512];
+    char config_buf[768];
     bool launch_terminal = false;
     if (load_system_config(config_buf, sizeof(config_buf))) {
-        launch_terminal = config_flag_enabled(config_buf, "launch_terminal_on_boot", false);
+        launch_terminal = cfg_flag_enabled(config_buf, "launch_terminal_on_boot", false);
+        // Apply the configured display zone before the first desktop frames
+        // so the menubar clock starts in local time; the timesync daemon
+        // keeps it correct afterwards (DST flips, NTP discipline).
+        time_apply_config_timezone(config_buf);
     }
 
     if (launch_terminal) {
         spawn_process("Terminal", "/bin/terminal.elf");
     }
+
+    // Always spawned: the daemon idles when NTP is disabled and still tracks
+    // the configured zone, so the Settings toggle needs no process management.
+    spawn_process("Time Sync", "/bin/timesync.elf");
 
     int status = 0;
     while (true) {

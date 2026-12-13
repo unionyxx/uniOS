@@ -42,6 +42,7 @@ No libc in the kernel, no exceptions, no RTTI. Memory management, PCI, ACPI, USB
 - [Audio](audio.md) — AC97 and HDA playback.
 - [Networking](networking.md) — stack layout, DHCP, DNS, socket API.
 - [TCP](tcp.md) — connection state machine, congestion control, limits.
+- [Time](time.md) — wall clock, NTP sync, timezones and the closest-city picker.
 
 **Userspace**
 

@@ -52,6 +52,7 @@ NAV = [
         ("Audio", "audio.md", False),
         ("Networking", "networking.md", False),
         ("TCP", "tcp.md", False),
+        ("Time", "time.md", False),
     ]),
     ("Userspace", [
         ("Userspace Runtime", "userspace.md", False),

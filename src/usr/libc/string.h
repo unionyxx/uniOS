@@ -18,6 +18,12 @@ char *strstr(const char *haystack, const char *needle);
 char *strrchr(const char *s, int c);
 char *strtok(char *str, const char *delim);
 
+/* Bounded copy: NUL-terminates when dst_size > 0, returns strlen(src);
+ * NULL src copies "". Case-insensitive comparisons fold ASCII A-Z only. */
+size_t strlcpy(char *dst, const char *src, size_t dst_size);
+int strncasecmp(const char *s1, const char *s2, size_t n);
+char *strcasestr(const char *haystack, const char *needle);
+
 void *memset(void *s, int c, size_t n);
 void *memcpy(void *dest, const void *src, size_t n);
 void *memmove(void *dest, const void *src, size_t n);

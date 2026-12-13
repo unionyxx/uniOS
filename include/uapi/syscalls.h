@@ -140,6 +140,15 @@
 #define SYS_THREAD_EXIT 297
 #define SYS_THREAD_DETACH 298
 
+/* Wall clock (extended: return negative errno). SYS_GETTIME (201) returns
+ * local time: RTC + NTP offset + display zone. SET_TIME disciplines the UTC
+ * offset from an NTP epoch (seconds since 1970, accepted range 2000..2100);
+ * SET_TIMEZONE sets the display zone offset in minutes (-840..840);
+ * GET_UTC_EPOCH returns the current UTC epoch with no display zone. */
+#define SYS_SET_TIME 299
+#define SYS_SET_TIMEZONE 300
+#define SYS_GET_UTC_EPOCH 301
+
 /* Futex Opcodes (FUTEX_WAKE's count is literal: 0 wakes no waiter). */
 #define FUTEX_WAIT 0
 #define FUTEX_WAKE 1

@@ -66,6 +66,10 @@ Consequences of sockets not being fds:
 - `recv` returning 0 means "ring empty", not EOF: `SYS_SOCKET_STATE` distinguishes a live connection from a closed one (`NET_TCP_CLOSE_WAIT` family with an empty ring is the remote-close signal).
 - No listen/accept syscalls: TCP is client-only from userspace (see [TCP](tcp.md)).
 
+## NTP
+
+Wall-clock sync is a userspace SNTP client in libc (`src/usr/libc/ntp.c`) over the UDP socket API: a 48-byte mode-3 request to port 123, reply validated by server mode, stratum and an originate-timestamp nonce, UTC taken from the server's transmit timestamp plus half the measured RTT. The timesync daemon (spawned by init) syncs at boot and hourly when `ntp_enabled` is set; Settings and the shell `ntp` command use the same client. The result feeds `SYS_SET_TIME`, which disciplines the kernel wall clock without writing the RTC. See [Time](time.md).
+
 ## Configuration
 
 DHCP is the only configuration source; there is no static IP path. `SYS_NET_STATUS` (extended, `uapi/syscalls_ext.h`) snapshots the live state — ip/netmask/gateway/dns in host order, link state, DHCP-configured flag, and the active NIC kind — for `ifconfig` and the Settings Network tab. `ethernet_enabled` / `ethernet_use_dhcp` in `SYSTEM.CFG` are control-center toggles only — nothing in the kernel or stack reads them, and `net_init()` always runs and always attempts DHCP.

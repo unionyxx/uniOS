@@ -4,6 +4,7 @@ One line per item, with the file that proves the current state. Order within a s
 
 ## Now — recently landed
 
+- NTP time sync and timezones: kernel wall clock (RTC + NTP offset + display zone, syscalls 299-301), libc SNTP client, `/bin/timesync.elf` daemon, Settings Date & Time section with macOS-style closest-city search (`rootfs/usr/share/zoneinfo/cities.txt`), shell `ntp`/`date -u`, smoke-net NTP leg (`src/kernel/time/wallclock.cpp`, `src/usr/libc/ntp.c`, `src/usr/timesync/`, `docs/reference/time.md`).
 - Network status, ICMP ping, HTTP fetch and DHCP renew are exposed to userland: syscalls 293-296, shell `ifconfig`/`ping`/`fetch`/`dhcp`, live Settings Network tab (`include/uapi/syscalls.h`, `src/usr/shell/shell_cmds.cpp`).
 - E2E network CI: `smoke-net` boots with slirp user networking against a host HTTP server and asserts DHCP, ARP, ICMP and a TCP download (`tools/smoke_net.py`, `meson.build`).
 - Default interactive QEMU runs are networked (`meson.build` run targets).

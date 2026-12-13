@@ -133,6 +133,15 @@ static inline bool cfg_value_enabled(const char *value, bool fallback)
     return fallback;
 }
 
+// Boolean config key with a default when the key is absent or unrecognized.
+static inline bool cfg_flag_enabled(const char *config, const char *key, bool default_value)
+{
+    char value[8];
+    if (!cfg_line_value(config, key, value, sizeof(value)))
+        return default_value;
+    return cfg_value_enabled(value, default_value);
+}
+
 static inline bool cfg_read_text_from_candidates(const char *const *candidates, size_t count, char *out,
                                                  size_t out_size)
 {

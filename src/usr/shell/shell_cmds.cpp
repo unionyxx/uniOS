@@ -1,5 +1,7 @@
+#include <ntp.h>
 #include <socket.h>
 #include <stdlib.h>
+#include <time.h>
 #include <uapi/sysinfo.h>
 
 #include "../libmedia/media_audio.h"
@@ -772,14 +774,38 @@ void cmd_ps()
     }
 }
 
-void cmd_date()
+void cmd_date(const char *args)
 {
+    const bool utc = args && strcmp(skip_spaces(args), "-u") == 0;
     struct SysTime t;
-    if (get_time(&t) == 0) {
-        printf("%04d-%02d-%02d %02d:%02d:%02d\n", t.year, t.month, t.day, t.hour, t.minute, t.second);
-    } else {
+    if (utc) {
+        time_sys_from_epoch((int64_t)get_utc_epoch(), &t);
+    } else if (get_time(&t) != 0) {
         printf("date: failed to get time\n");
+        set_status(1);
+        return;
     }
+    printf("%04d-%02d-%02d %02d:%02d:%02d%s\n", t.year, t.month, t.day, t.hour, t.minute, t.second, utc ? " UTC" : "");
+}
+
+void cmd_ntp(const char *args)
+{
+    char server[64];
+    parse_token(skip_spaces(args), server, sizeof(server));
+    if (!server[0])
+        snprintf(server, sizeof(server), "%s", NTP_DEFAULT_SERVER);
+
+    printf("ntp: syncing with %s...\n", server);
+    uint64_t epoch = 0;
+    if (ntp_sync(server, &epoch) != 0) {
+        printf("ntp: sync failed (no network or no NTP reply)\n");
+        set_status(1);
+        return;
+    }
+    struct SysTime t;
+    time_sys_from_epoch((int64_t)epoch, &t);
+    printf("ntp: clock synced (%04d-%02d-%02d %02d:%02d:%02d UTC)\n", t.year, t.month, t.day, t.hour, t.minute,
+           t.second);
 }
 
 void cmd_uptime()

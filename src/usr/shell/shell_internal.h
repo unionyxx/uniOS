@@ -178,7 +178,8 @@ void cmd_resolve(const char *hostname);
 
 void cmd_sound(const char *filename);
 void cmd_play(const char *filename);
-void cmd_date();
+void cmd_date(const char *args);
+void cmd_ntp(const char *args);
 void cmd_uptime();
 void cmd_history();
 void cmd_ps();
