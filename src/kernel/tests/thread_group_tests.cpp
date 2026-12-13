@@ -1191,6 +1191,11 @@ KTEST(fd_transfer_rejects_zombie_without_fd_table)
     scheduler_remove_from_ready_queue(thread);
     fd_table_release(thread->fdtab);
     thread->fdtab = nullptr;
+    // IRQs off across the zombify, the transfer probe and the reap: the
+    // tick-driven kernel-zombie reaper must not steal (and free) this pid-0
+    // child mid-span, or the sever writes land in freed memory and waitpid
+    // loses the race. ktests run UP, so this is a complete guard.
+    const uint64_t reap_flags = interrupts_save_disable();
     thread->state = ProcessState_Zombie;
     // The thread never exits through SYS_THREAD_EXIT: drain its TLS
     // mapping before severing, or the node-PTE pair outlives the test.
@@ -1206,10 +1211,13 @@ KTEST(fd_transfer_rejects_zombie_without_fd_table)
 
     // Transferring into a zombie with no fd table must fail cleanly
     // (-ESRCH), not dereference the null table.
-    KTEST_EXPECT_EQ(sys_fd_transfer(static_cast<uint64_t>(tid), 0), -3);
+    const int64_t transfer_rc = sys_fd_transfer(static_cast<uint64_t>(tid), 0);
 
     int32_t status = 0;
-    KTEST_EXPECT_EQ(process_waitpid(tid, &status, 0), tid);
+    const int64_t reaped = process_waitpid(tid, &status, 0);
+    interrupts_restore(reap_flags);
+    KTEST_EXPECT_EQ(transfer_rc, -3);
+    KTEST_EXPECT_EQ(reaped, tid);
 
     free(stack);
     leader->page_table = orig_page_table;
@@ -1655,6 +1663,9 @@ KTEST(exec_gates_thread_create_during_teardown)
             Process *child = process_find_by_pid(static_cast<uint64_t>(parked_tid));
             GATE_CHECK(child != nullptr);
             scheduler_remove_from_ready_queue(child);
+            // IRQs off across the zombify + reap so the tick-driven
+            // kernel-zombie reaper cannot steal this pid-0 child first.
+            const uint64_t reap_flags = interrupts_save_disable();
             child->state = ProcessState_Zombie;
             if (child->tls_lo != 0) {
                 (void)munmap_process_range(child, child->tls_lo, child->tls_len);
@@ -1664,7 +1675,9 @@ KTEST(exec_gates_thread_create_during_teardown)
             child->vmalist = nullptr;
             child->page_table = nullptr;
             int32_t status = 0;
-            GATE_CHECK_EQ(process_waitpid(parked_tid, &status, 0), parked_tid);
+            const int64_t reaped = process_waitpid(parked_tid, &status, 0);
+            interrupts_restore(reap_flags);
+            GATE_CHECK_EQ(reaped, parked_tid);
             parked_tid = -1;
         }
 
