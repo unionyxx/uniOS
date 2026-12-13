@@ -144,48 +144,6 @@ void draw_checkerboard(Surface *s, int x, int y, int w, int h)
     }
 }
 
-void blend_image_onto(Surface *s, int x0, int y0, const media_image *img)
-{
-    if (!img->pixels)
-        return;
-    uint32_t stride = s->pitch / 4;
-    for (int y = 0; y < img->height; y++) {
-        int dy = y0 + y;
-        if (dy < 0 || dy >= static_cast<int>(s->height))
-            continue;
-        const uint32_t *src = img->pixels + static_cast<uint64_t>(y) * img->width;
-        uint32_t *dst = s->buffer + static_cast<uint64_t>(dy) * stride;
-        for (int x = 0; x < img->width; x++) {
-            int dx = x0 + x;
-            if (dx < 0 || dx >= static_cast<int>(s->width))
-                continue;
-            uint32_t p = src[x];
-            uint32_t a = p >> 24;
-            if (a == 255) {
-                dst[dx] = p;
-                continue;
-            }
-            if (a == 0)
-                continue;
-            uint32_t d = dst[dx];
-            uint32_t ia = 255 - a;
-            uint32_t r = (((p >> 16) & 0xFF) * a + ((d >> 16) & 0xFF) * ia + 127) / 255;
-            uint32_t g = (((p >> 8) & 0xFF) * a + ((d >> 8) & 0xFF) * ia + 127) / 255;
-            uint32_t b = ((p & 0xFF) * a + (d & 0xFF) * ia + 127) / 255;
-            dst[dx] = 0xFF000000u | (r << 16) | (g << 8) | b;
-        }
-    }
-}
-
-void draw_centered_text(Surface *s, const GuiFont *font, int y, const char *text, uint32_t fg)
-{
-    int text_w = gui_measure_text(font, text);
-    int x = (static_cast<int>(s->width) - text_w) / 2;
-    if (x < 0)
-        x = 0;
-    gui_draw_text_clipped(s, font, x, y, static_cast<int>(s->width), text, fg, g_gui_style.app_bg);
-}
-
 void draw_viewer(Surface *s, ViewerState *st)
 {
     gui_fill_surface(s, g_gui_style.app_bg);
@@ -199,9 +157,9 @@ void draw_viewer(Surface *s, ViewerState *st)
         int y = header_h + (view_h - gui_font_line_height(gui_font_title()) - gui_line_height() * 2) / 2;
         if (y < header_h)
             y = header_h;
-        draw_centered_text(s, gui_font_title(), y, "No image open", g_gui_style.text);
-        draw_centered_text(s, gui_font_default(), y + gui_font_line_height(gui_font_title()) + gui_space_1(),
-                           "Open an image from Files.", g_gui_style.text_muted);
+        gui_draw_text_centered(s, gui_font_title(), y, "No image open", g_gui_style.text);
+        gui_draw_text_centered(s, gui_font_default(), y + gui_font_line_height(gui_font_title()) + gui_space_1(),
+                               "Open an image from Files.", g_gui_style.text_muted);
         return;
     }
 
@@ -209,9 +167,9 @@ void draw_viewer(Surface *s, ViewerState *st)
         int y = header_h + (view_h - gui_font_line_height(gui_font_title()) - gui_line_height() * 2) / 2;
         if (y < header_h)
             y = header_h;
-        draw_centered_text(s, gui_font_title(), y, "Could not load image", g_gui_style.text);
-        draw_centered_text(s, gui_font_default(), y + gui_font_line_height(gui_font_title()) + gui_space_1(),
-                           base_name(st->path), g_gui_style.text_muted);
+        gui_draw_text_centered(s, gui_font_title(), y, "Could not load image", g_gui_style.text);
+        gui_draw_text_centered(s, gui_font_default(), y + gui_font_line_height(gui_font_title()) + gui_space_1(),
+                               base_name(st->path), g_gui_style.text_muted);
         return;
     }
 
@@ -226,7 +184,7 @@ void draw_viewer(Surface *s, ViewerState *st)
     int y0 = header_h + (view_h - show->height) / 2;
 
     draw_checkerboard(s, x0, y0, show->width, show->height);
-    blend_image_onto(s, x0, y0, show);
+    gui_blit_argb(s, show->pixels, show->width, show->height, x0, y0);
 }
 
 void imageviewer_draw(App *app, Surface *canvas)

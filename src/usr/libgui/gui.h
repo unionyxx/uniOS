@@ -317,8 +317,19 @@ void gui_draw_text_rect_clipped(Surface *s, const GuiFont *font, int32_t x, int3
                                 int32_t clip_x, int32_t clip_y, int32_t clip_w, int32_t clip_h, const char *str,
                                 uint32_t fg, uint32_t bg);
 
+// Horizontally center a single line across the surface width at row y, on the
+// app background. Shared by the empty/status states of imageviewer, musicplayer,
+// etc. so they do not each re-implement centering.
+void gui_draw_text_centered(Surface *s, const GuiFont *font, int32_t y, const char *text, uint32_t fg);
+
 void gui_blit(Surface *dest, Surface *src, int32_t dest_x, int32_t dest_y);
 void gui_blit_alpha(Surface *dest, Surface *src, int32_t dest_x, int32_t dest_y);
+// Blit a tightly-packed straight-alpha ARGB8888 image (A<<24|R<<16|G<<8|B, the
+// layout libmedia decodes to) onto the surface with per-pixel src-over blending,
+// clipped to the destination. Unlike gui_blit_alpha (premultiplied Surface blit),
+// the source here is straight alpha, so opaque pixels overwrite and partial
+// pixels blend against the destination. Shared by imageviewer and files thumbnails.
+void gui_blit_argb(Surface *dest, const uint32_t *pixels, int32_t src_w, int32_t src_h, int32_t dest_x, int32_t dest_y);
 void gui_blit_rect(Surface *dest, Surface *src, int32_t dx, int32_t dy, int32_t sx, int32_t sy, int32_t w, int32_t h);
 void gui_blit_rect_fill(Surface *dest, Surface *src, int32_t dx, int32_t dy, int32_t sx, int32_t sy, int32_t w,
                         int32_t h, uint32_t fill);

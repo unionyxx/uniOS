@@ -1235,6 +1235,17 @@ void gui_draw_text_clipped(Surface *s, const GuiFont *font, int32_t x, int32_t y
         gui_draw_string(s, x, y, clipped, fg, bg);
 }
 
+void gui_draw_text_centered(Surface *s, const GuiFont *font, int32_t y, const char *text, uint32_t fg)
+{
+    if (!s || !s->buffer || !text)
+        return;
+    int text_w = gui_measure_text(font, text);
+    int x = (static_cast<int>(s->width) - text_w) / 2;
+    if (x < 0)
+        x = 0;
+    gui_draw_text_clipped(s, font, x, y, static_cast<int>(s->width), text, fg, g_gui_style.app_bg);
+}
+
 void gui_blit(Surface *dest, Surface *src, int32_t dest_x, int32_t dest_y)
 {
     if (!dest || !dest->buffer || !src || !src->buffer)
@@ -1327,6 +1338,39 @@ void gui_blit_alpha(Surface *dest, Surface *src, int32_t dx, int32_t dy)
                 else
                     drow[x] = gui_blend_premultiplied(drow[x], pixel);
             }
+        }
+    }
+}
+
+void gui_blit_argb(Surface *dest, const uint32_t *pixels, int32_t src_w, int32_t src_h, int32_t dest_x, int32_t dest_y)
+{
+    if (!dest || !dest->buffer || dest->pitch == 0 || !pixels || src_w <= 0 || src_h <= 0)
+        return;
+    uint32_t stride = dest->pitch / 4;
+    for (int32_t y = 0; y < src_h; y++) {
+        int32_t dy = dest_y + y;
+        if (dy < 0 || dy >= static_cast<int32_t>(dest->height))
+            continue;
+        const uint32_t *src = pixels + static_cast<uint64_t>(y) * src_w;
+        uint32_t *dst = dest->buffer + static_cast<uint64_t>(dy) * stride;
+        for (int32_t x = 0; x < src_w; x++) {
+            int32_t dx = dest_x + x;
+            if (dx < 0 || dx >= static_cast<int32_t>(dest->width))
+                continue;
+            uint32_t p = src[x];
+            uint32_t a = p >> 24;
+            if (a == 255) {
+                dst[dx] = p;
+                continue;
+            }
+            if (a == 0)
+                continue;
+            uint32_t d = dst[dx];
+            uint32_t ia = 255 - a;
+            uint32_t r = (((p >> 16) & 0xFF) * a + ((d >> 16) & 0xFF) * ia + 127) / 255;
+            uint32_t g = (((p >> 8) & 0xFF) * a + ((d >> 8) & 0xFF) * ia + 127) / 255;
+            uint32_t b = ((p & 0xFF) * a + (d & 0xFF) * ia + 127) / 255;
+            dst[dx] = 0xFF000000u | (r << 16) | (g << 8) | b;
         }
     }
 }

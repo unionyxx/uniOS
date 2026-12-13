@@ -1450,39 +1450,6 @@ static void draw_type_icon(Surface *win, const Surface *icon, int x, int y, int 
 
 static constexpr uint64_t THUMB_MAX_FILE_BYTES = 8ull * 1024 * 1024;
 
-static void blend_thumb_onto(Surface *win, int x0, int y0, const media_image *img)
-{
-    if (!img->pixels)
-        return;
-    uint32_t stride = win->pitch / 4;
-    for (int y = 0; y < img->height; y++) {
-        int dy = y0 + y;
-        if (dy < 0 || dy >= static_cast<int>(win->height))
-            continue;
-        const uint32_t *src = img->pixels + static_cast<uint64_t>(y) * img->width;
-        uint32_t *dst = win->buffer + static_cast<uint64_t>(dy) * stride;
-        for (int x = 0; x < img->width; x++) {
-            int dx = x0 + x;
-            if (dx < 0 || dx >= static_cast<int>(win->width))
-                continue;
-            uint32_t p = src[x];
-            uint32_t a = p >> 24;
-            if (a == 255) {
-                dst[dx] = p;
-                continue;
-            }
-            if (a == 0)
-                continue;
-            uint32_t d = dst[dx];
-            uint32_t ia = 255 - a;
-            uint32_t r = (((p >> 16) & 0xFF) * a + ((d >> 16) & 0xFF) * ia + 127) / 255;
-            uint32_t g = (((p >> 8) & 0xFF) * a + ((d >> 8) & 0xFF) * ia + 127) / 255;
-            uint32_t b = ((p & 0xFF) * a + (d & 0xFF) * ia + 127) / 255;
-            dst[dx] = 0xFF000000u | (r << 16) | (g << 8) | b;
-        }
-    }
-}
-
 // Decode a directory entry into a cached icon-sized thumbnail. Called lazily
 // from the draw path so only visible cells pay the decode cost, and only once
 // per entry per directory load.
@@ -1556,7 +1523,7 @@ static void draw_file_icon_cell(Surface *win, AppState *state, const Rect &cell,
                                   gui_radius_xs(), g_gui_style.border);
             int tx = icon_x + (icon_size - thumb->img.width) / 2;
             int ty = icon_y + (icon_size - thumb->img.height) / 2;
-            blend_thumb_onto(win, tx, ty, &thumb->img);
+            gui_blit_argb(win, thumb->img.pixels, thumb->img.width, thumb->img.height, tx, ty);
             drew_thumb = true;
         }
     }

@@ -443,15 +443,6 @@ bool transport_available(const PlayerState *st)
 
 // Drawing ---------------------------------------------------------------------
 
-void draw_centered_text(Surface *s, const GuiFont *font, int y, const char *text, uint32_t fg)
-{
-    int text_w = gui_measure_text(font, text);
-    int x = (static_cast<int>(s->width) - text_w) / 2;
-    if (x < 0)
-        x = 0;
-    gui_draw_text_clipped(s, font, x, y, static_cast<int>(s->width), text, fg, g_gui_style.app_bg);
-}
-
 struct PlayerSnapshot
 {
     PlayerPhase phase;
@@ -509,10 +500,10 @@ void musicplayer_draw(App *app, Surface *canvas)
         int y = header_h + (view_h - rows) / 2;
         if (y < header_h)
             y = header_h;
-        draw_centered_text(canvas, gui_font_title(), y, "No track open", g_gui_style.text);
+        gui_draw_text_centered(canvas, gui_font_title(), y, "No track open", g_gui_style.text);
         y += title_h + gui_space_1();
-        draw_centered_text(canvas, gui_font_default(), y, "Open audio from Files, or play the demo.",
-                           g_gui_style.text_muted);
+        gui_draw_text_centered(canvas, gui_font_default(), y, "Open audio from Files, or play the demo.",
+                               g_gui_style.text_muted);
         y += line_h * 2 + (st->card_present ? gui_space_2() : 0);
         if (st->card_present) {
             // The demo track is a system asset; playing it must not depend
@@ -599,7 +590,7 @@ void musicplayer_draw(App *app, Surface *canvas)
         meta_line[0] = '\0';
     }
     if (meta_line[0]) {
-        draw_centered_text(canvas, gui_font_default(), y, meta_line, g_gui_style.text_muted);
+        gui_draw_text_centered(canvas, gui_font_default(), y, meta_line, g_gui_style.text_muted);
     }
     y += line_h + gap;
 
@@ -670,7 +661,7 @@ void musicplayer_draw(App *app, Surface *canvas)
         }
     }
     if (status_line[0])
-        draw_centered_text(canvas, gui_font_default(), y, status_line, status_fg);
+        gui_draw_text_centered(canvas, gui_font_default(), y, status_line, status_fg);
 }
 
 void musicplayer_idle(App *app)
