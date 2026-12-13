@@ -84,7 +84,7 @@ bool wm_cursor_backend_allowed()
            (g_display_caps.flags & DISPLAY_FLAG_HAS_PAGE_FLIP) != 0 && g_presentbuffer_handle != 0;
 }
 
-bool prepare_cursor_overlay_damage(bool interactive, DirtyRect *cursor_rect_out, bool track_damage)
+bool prepare_cursor_overlay_damage(DirtyRect *cursor_rect_out, bool track_damage)
 {
     if (!cursor_rect_out)
         return false;
@@ -97,16 +97,11 @@ bool prepare_cursor_overlay_damage(bool interactive, DirtyRect *cursor_rect_out,
 
     // Only the software cursor bakes pixels into the frame; the hardware
     // plane draws it out of band, so cursor damage there would just inflate
-    // the dirty set (and trip the resize dirty-collapse heuristic).
-    if (track_damage && !dirty_set_contains_rect(cursor_rect)) {
+    // the dirty set (and trip the resize dirty-collapse heuristic). The frame
+    // builder normalizes the dirty set once after all damage is queued, so
+    // enqueue here only merges with an overlapping rect.
+    if (track_damage && !dirty_set_contains_rect(cursor_rect))
         enqueue_damage_rect(cursor_rect.x, cursor_rect.y, cursor_rect.w, cursor_rect.h);
-        normalize_dirty_rects(interactive);
-        // Re-get bounds after potential normalization
-        gui_get_cursor_bounds(g_input.cursor_kind, g_input.mouse_x, g_input.mouse_y, &cursor_rect.x, &cursor_rect.y,
-                              &cursor_rect.w, &cursor_rect.h);
-        if (!clip_dirty_rect_to_screen(cursor_rect))
-            return false;
-    }
 
     *cursor_rect_out = cursor_rect;
     return true;
@@ -119,18 +114,18 @@ void wm_cursor_begin_frame()
     g_frame_cursor_y = 0;
 }
 
-void wm_cursor_erase_previous_software(bool hw_cursor_allowed, bool interactive)
+void wm_cursor_erase_previous_software(bool hw_cursor_allowed)
 {
     // Switching from a software cursor to the hardware plane: the
-    // last baked cursor pixels must be erased once.
+    // last baked cursor pixels must be erased once. Normalization happens in
+    // the frame builder after every damage source has been queued.
     if (hw_cursor_allowed && g_prev_frame_sw_cursor) {
         enqueue_damage_rect(g_prev_sw_cursor_rect.x, g_prev_sw_cursor_rect.y, g_prev_sw_cursor_rect.w,
                             g_prev_sw_cursor_rect.h);
-        normalize_dirty_rects(interactive);
     }
 }
 
-bool wm_cursor_select_plane(bool hw_cursor_allowed, const DirtyRect &cursor_rect, bool interactive)
+bool wm_cursor_select_plane(bool hw_cursor_allowed, const DirtyRect &cursor_rect)
 {
     bool draw_software_cursor = true;
     if (hw_cursor_allowed) {
@@ -148,7 +143,6 @@ bool wm_cursor_select_plane(bool hw_cursor_allowed, const DirtyRect &cursor_rect
             // Falling back to the software cursor this frame: the
             // cursor rect was not damaged, so add it now.
             enqueue_damage_rect(cursor_rect.x, cursor_rect.y, cursor_rect.w, cursor_rect.h);
-            normalize_dirty_rects(interactive);
             draw_software_cursor = true;
         }
     } else {

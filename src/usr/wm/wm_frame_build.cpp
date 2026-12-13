@@ -141,13 +141,13 @@ bool wm_build_frame(Registry *registry, bool manip, bool inter, bool resizing, u
         g_dirty_count = optimized_count;
 
         bool hw_cursor_allowed = wm_cursor_backend_allowed();
-        wm_cursor_erase_previous_software(hw_cursor_allowed, inter);
+        wm_cursor_erase_previous_software(hw_cursor_allowed);
 
         DirtyRect cursor_rect = {};
-        bool draw_cursor = prepare_cursor_overlay_damage(inter, &cursor_rect, !hw_cursor_allowed);
+        bool draw_cursor = prepare_cursor_overlay_damage(&cursor_rect, !hw_cursor_allowed);
         bool draw_software_cursor = false;
         if (draw_cursor)
-            draw_software_cursor = wm_cursor_select_plane(hw_cursor_allowed, cursor_rect, inter);
+            draw_software_cursor = wm_cursor_select_plane(hw_cursor_allowed, cursor_rect);
 
         // Identity alias: the software cursor is baked into the scene.
         // Erase last frame's baked cursor (recompose from layers) before
@@ -157,6 +157,12 @@ bool wm_build_frame(Registry *registry, bool manip, bool inter, bool resizing, u
             if (!dirty_set_contains_rect(g_scene_cursor_rect))
                 prepend_damage_rect(g_scene_cursor_rect);
         }
+
+        // Cursor and identity-cursor-erase damage is queued after the dirty
+        // set was normalized at the top of the frame. Merge the final set once
+        // more so a cursor rect straddling two dirty rects cannot leave
+        // overlaps that double-blend translucent overlays during composition.
+        normalize_dirty_rects(inter);
 
         int dirty_count = clamp_dirty_rect_count(g_dirty_count);
 
