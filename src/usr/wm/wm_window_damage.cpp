@@ -113,7 +113,9 @@ void mark_window_transition_damage(const Window &old_w, const Window &new_w)
         enqueue_damage_rect(o.x, overlap.y + overlap.h, o.w, o.y + o.h - (overlap.y + overlap.h));
     if (o.x < overlap.x)
         enqueue_damage_rect(o.x, overlap.y, overlap.x - o.x, overlap.h);
+    // The right strip is only the part of the old bounds inside the vertical
+    // overlap; the full-height version damaged rows the new window still
+    // covers, which made plain moves recompose needlessly tall columns.
     if (overlap.x + overlap.w < o.x + o.w)
-        enqueue_damage_rect(overlap.x + overlap.w, overlap.y, o.x + o.w - (overlap.x + overlap.w),
-                            overlap.y + o.h - overlap.y);
+        enqueue_damage_rect(overlap.x + overlap.w, overlap.y, o.x + o.w - (overlap.x + overlap.w), overlap.h);
 }
