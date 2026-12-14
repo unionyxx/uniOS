@@ -90,6 +90,13 @@ extern int selection_start;
 extern int last_displayed_len;
 extern int last_displayed_prompt_len;
 
+// Ctrl+C job control (see shell.cpp): the SIGINT handler either forwards the
+// signal to the foreground child or sets shell_sigint_pending so the input
+// readers cancel the current line.
+extern volatile int shell_sigint_pending;
+extern volatile int shell_foreground_pid;
+bool shell_sigint_take();
+
 extern ShellState *g_current_shell;
 
 void shell_write(const char *str);

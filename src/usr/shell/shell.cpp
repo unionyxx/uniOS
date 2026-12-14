@@ -15,6 +15,45 @@ int selection_start = -1;
 int last_displayed_len = 0;
 int last_displayed_prompt_len = 0;
 
+// Ctrl+C job control. The terminal sends SIGINT here instead of the kernel
+// signaling an arbitrary running process. While a foreground child is being
+// waited on, the handler forwards SIGINT to it; otherwise it flags the input
+// readers to cancel the current line.
+volatile int shell_sigint_pending = 0;
+volatile int shell_foreground_pid = 0;
+
+static void shell_sigint_handler(int)
+{
+    if (shell_foreground_pid > 0) {
+        kill(shell_foreground_pid, SIGINT);
+        shell_foreground_pid = 0;
+    } else {
+        shell_sigint_pending = 1;
+    }
+}
+
+// Consumes a pending line-cancel request; the caller prints ^C and restarts.
+bool shell_sigint_take()
+{
+    if (!shell_sigint_pending)
+        return false;
+    shell_sigint_pending = 0;
+    return true;
+}
+
+// Waits for a foreground child, retrying after EINTR so the SIGINT handler
+// can kill the child and the wait still reaps it.
+static int shell_wait_foreground(int pid, int *status)
+{
+    shell_foreground_pid = pid;
+    int rc;
+    do {
+        rc = waitpid(pid, status);
+    } while (rc == -4); // -EINTR: handler ran, retry the wait
+    shell_foreground_pid = 0;
+    return rc;
+}
+
 void shell_write(const char *str)
 {
     printf("%s", str);
@@ -220,7 +259,7 @@ static bool try_exec_external(const char *trimmed_cmd)
     }
 
     int status = 0;
-    waitpid(pid, &status);
+    shell_wait_foreground(pid, &status);
     shell_set_status(status);
     return true;
 }
@@ -739,6 +778,11 @@ void shell_get_line(char *buf, int max_len)
     int history_cursor = g_current_shell ? g_current_shell->history_count : 0;
 
     while (cmd_len < max_len - 1) {
+        if (shell_sigint_take()) {
+            printf("^C\n");
+            buf[0] = '\0';
+            return;
+        }
         char raw;
         if (read(0, &raw, 1) <= 0)
             continue;
@@ -910,7 +954,7 @@ bool execute_pipeline(char *line)
         close(pipefds[i]);
     for (int i = 0; i < num_cmds; i++) {
         int status;
-        waitpid(pids[i], &status);
+        shell_wait_foreground(pids[i], &status);
     }
 
     return true;
@@ -922,6 +966,10 @@ extern "C" int main(int argc, char **argv)
     (void)argv;
     shell_init_state(&g_shell_state);
 
+    struct sigaction sa = {};
+    sa.sa_handler = shell_sigint_handler;
+    sigaction(SIGINT, &sa, nullptr);
+
     bool is_dir = false;
     if (shell_path_exists("/etc/shell.rc", &is_dir) && !is_dir) {
         cmd_source("/etc/shell.rc");
@@ -930,6 +978,8 @@ extern "C" int main(int argc, char **argv)
     }
 
     while (true) {
+        if (shell_sigint_take())
+            printf("^C\n");
         print_prompt();
 
         char line[256];

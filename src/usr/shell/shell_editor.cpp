@@ -22,6 +22,10 @@ void read_input_hidden(char *buf, int max_len)
         return;
     int len = 0;
     for (;;) {
+        if (shell_sigint_take()) {
+            len = 0;
+            break;
+        }
         char raw;
         int n = read(0, &raw, 1);
         if (n == 0)
@@ -51,6 +55,10 @@ void read_input_visible(char *buf, int max_len)
         return;
     int len = 0;
     for (;;) {
+        if (shell_sigint_take()) {
+            len = 0;
+            break;
+        }
         char raw;
         int n = read(0, &raw, 1);
         if (n == 0)

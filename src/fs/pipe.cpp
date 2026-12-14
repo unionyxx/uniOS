@@ -151,9 +151,9 @@ int64_t pipe_read(int pipe_id, char *buf, uint64_t count)
             return 0; // EOF / read end closed by another fd holder
         }
 
-        if (scheduler_fatal_signal_pending(process_get_current())) {
+        if (scheduler_signal_pending(process_get_current())) {
             spinlock_release_irqrestore(&p->lock, flags);
-            return -4; // -EINTR: do not sleep through a fatal signal
+            return -4; // -EINTR: deliver pending signals (fatal or handled)
         }
 
         scheduler_wait(&p->data_wait, &p->lock);
@@ -187,9 +187,9 @@ int64_t pipe_write(int pipe_id, const char *buf, uint64_t count)
             return -1; // Broken pipe / write end closed by another fd holder
         }
 
-        if (scheduler_fatal_signal_pending(process_get_current())) {
+        if (scheduler_signal_pending(process_get_current())) {
             spinlock_release_irqrestore(&p->lock, flags);
-            return -4; // -EINTR: do not sleep through a fatal signal
+            return -4; // -EINTR: deliver pending signals (fatal or handled)
         }
 
         uint64_t space = PIPE_BUFFER_SIZE - p->count;

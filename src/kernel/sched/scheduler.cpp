@@ -1391,6 +1391,20 @@ bool scheduler_fatal_signal_pending(const Process *p)
     return false;
 }
 
+bool scheduler_signal_pending(const Process *p)
+{
+    if (!p)
+        return false;
+    const uint64_t pending = __atomic_load_n(&p->signals.pending, __ATOMIC_ACQUIRE);
+    if (pending == 0)
+        return false;
+    for (int i = 1; i < 32; i++) {
+        if ((pending & (1ULL << i)) && p->signals.handlers[i] != SIG_IGN)
+            return true;
+    }
+    return false;
+}
+
 uint64_t scheduler_big_lock_irqsave()
 {
     const uint64_t flags = interrupts_save_disable();
@@ -2655,6 +2669,16 @@ void sys_thread_exit(int64_t status)
             spinlock_release(&g_sched_lock);
             interrupts_restore(flags);
             return -1;
+        }
+
+        // A handled signal must also break the block so its handler can run
+        // (the shell's SIGINT handler kills the foreground child this wait
+        // is parked on). -EINTR reaches user mode after signal_check runs
+        // the handler; the caller retries the wait.
+        if (scheduler_signal_pending(current_proc())) {
+            spinlock_release(&g_sched_lock);
+            interrupts_restore(flags);
+            return -4;
         }
 
         if (pid == -1) {

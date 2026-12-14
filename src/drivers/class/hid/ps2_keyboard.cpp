@@ -8,8 +8,6 @@
 #include <stdint.h>
 #include <uapi/event.h>
 
-extern "C" void signal_send_current(int sig);
-
 // Keyboard buffer
 #define KB_BUFFER_SIZE 256
 static InputKey kb_buffer[KB_BUFFER_SIZE];
@@ -238,10 +236,8 @@ void ps2_keyboard_handler()
         }
         char ctrl_c = input_ctrl_char(c);
         if (ctrl_c != 0) {
-            if (ctrl_c == 3 && input_ctrl_c_to_signal()) {
-                signal_send_current(2); // SIGINT
-                return;
-            }
+            // Ctrl+C is delivered as the control character; the terminal
+            // turns it into SIGINT for its shell's foreground job.
             push_char(ctrl_c);
             return;
         }

@@ -49,6 +49,10 @@ void scheduler_big_unlock_irqrestore(uint64_t flags);
 // True when a pending signal would take its default-fatal action; blocking
 // loops use this to bail out with -EINTR instead of sleeping through kill.
 bool scheduler_fatal_signal_pending(const Process *p);
+// True when any deliverable (non-ignored) signal is pending. Blocking I/O
+// loops use this to return -EINTR so the return-to-user path can run a
+// installed handler (e.g. the shell's SIGINT) instead of sleeping through it.
+bool scheduler_signal_pending(const Process *p);
 
 // Exec support: sever the dead thread group's references to the address
 // space the exec'ing member just swapped away from, so their later frees

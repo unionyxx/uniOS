@@ -379,6 +379,11 @@ int64_t lseek(int fd, int64_t offset, int whence)
     return (int64_t)syscall3(SYS_LSEEK, (uint64_t)fd, (uint64_t)offset, (uint64_t)whence);
 }
 
+int kill(int pid, int sig)
+{
+    return (int)syscall2(SYS_KILL, (uint64_t)pid, (uint64_t)sig);
+}
+
 extern void __sigret(void);
 
 int sigaction(int signum, const struct sigaction *act, struct sigaction *oldact)

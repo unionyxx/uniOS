@@ -346,6 +346,14 @@ void cmd_run(const char *filename)
     const int MAX_ITERATIONS = 10000;
 
     while (script_current_line < script_line_count) {
+        if (shell_sigint_take()) {
+            printf("^C\n");
+            block_depth = 0;
+            if (g_current_shell)
+                g_current_shell->last_exit_status = 1;
+            free(script_data);
+            return;
+        }
         if (++total_iterations > MAX_ITERATIONS) {
             printf("unios: script exceeded maximum iterations\n");
             block_depth = 0;

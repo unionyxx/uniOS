@@ -1024,9 +1024,9 @@ extern "C" [[noreturn]] void asm_iret_to_user(const InterruptFrame *frame);
         while (read_count == 0) {
             input_poll();
             while (!input_keyboard_has_char() && !serial_has_char()) {
-                // A pending fatal signal must not be slept through: break out
-                // with EINTR so the return-to-user path can deliver it.
-                if (scheduler_fatal_signal_pending(p))
+                // A pending signal must not be slept through: break out with
+                // EINTR so the return-to-user path can deliver it.
+                if (scheduler_signal_pending(p))
                     return static_cast<uint64_t>(-4);
                 scheduler_sleep_ms(1);
                 input_poll();

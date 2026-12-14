@@ -41,11 +41,6 @@ char input_nav_char(InputNavKey key, uint8_t mods);
 // Control code for Ctrl+<char> (a-z/A-Z -> 1..26, '['/'{' -> ESC), or 0 when
 // the character has no Ctrl mapping.
 char input_ctrl_char(char c);
-
-// True when Ctrl+C should synthesize SIGINT (terminal/desktop context);
-// false when a GUI app is focused and the control char should be delivered
-// instead (apps bind it, e.g. Edit > Copy).
-bool input_ctrl_c_to_signal(void);
 struct InputMouseState
 {
     int32_t x;

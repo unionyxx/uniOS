@@ -1576,6 +1576,13 @@ static void term_event(App *app, const Event *ev)
                 }
                 break;
             }
+            if ((uint8_t)c == 3) { // Ctrl+C: SIGINT to the shell (its handler
+                                   // interrupts the foreground job or cancels
+                                   // the input line). Never forwarded as a byte.
+                if (run->shell_alive && run->shell_pid > 0)
+                    kill(run->shell_pid, SIGINT);
+                break;
+            }
             if ((uint8_t)c == KEY_PAGEUP) {
                 term.scroll_history((int)term.height() / 2);
                 run->needs_render = true;

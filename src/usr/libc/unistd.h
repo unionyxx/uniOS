@@ -12,6 +12,8 @@ int open(const char *pathname, int flags, ...);
 void close(int fd);
 int fork(void);
 int exec(const char *path);
+/* Blocking waits return -4 (EINTR) when a signal is delivered; retry the wait
+ * after the handler runs. read() on a pipe or stdin reports EINTR the same way. */
 int waitpid(int pid, int *status);
 int waitpid_nohang(int pid, int *status);
 int mkdir(const char *pathname);
@@ -23,6 +25,7 @@ int dup2(int oldfd, int newfd);
 int pipe(int pipefd[2]);
 #include <uapi/signal.h>
 int sigaction(int signum, const struct sigaction *act, struct sigaction *oldact);
+int kill(int pid, int sig);
 
 #include <uapi/display.h>
 #include <uapi/fs.h>
