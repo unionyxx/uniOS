@@ -621,17 +621,28 @@ static void request_system_power_action(Registry *reg, int syscall_number)
     syscall0(syscall_number);
 }
 
-// A dropdown's damage must cover the shadow rim (left/right/bottom) or the
-// partial-redraw clear/copy paths leave the rim stale on the shared canvas.
+// A dropdown's damage must cover the whole shadow rim or the partial-redraw
+// clear/copy paths leave the rim stale on the shared canvas.
 static Rect menubar_menu_shadow_rect(const Rect &menu_rect)
 {
     int pad = gui_panel_shadow_pad();
-    return Rect{menu_rect.x - pad, menu_rect.y, menu_rect.w + pad * 2, menu_rect.h + pad};
+    return Rect{menu_rect.x - pad, menu_rect.y - pad, menu_rect.w + pad * 2, menu_rect.h + pad * 2};
 }
 
-// A menubar dropdown hangs directly off the bar: the shadow starts at the
-// menu's top edge (clip_y = menu top), not above it, so it never darkens the
-// bar itself — the macOS attached-menu look.
+// A menubar dropdown hangs directly off the bar, so the top of its shadow
+// falls in the bar's own rows. The bar is a transparent overlay, and this
+// band is drawn before the labels so they stay crisp on top of it. The menu
+// itself is drawn later with a clip that starts at its top edge, so nothing
+// is drawn twice.
+static void draw_menu_shadow_top(Surface *canvas, int x, int y, int w, int h)
+{
+    int pad = gui_panel_shadow_pad();
+    gui_draw_panel_shadow_clipped(canvas, x, y, w, h, gui_corner_radius(w, h, gui_radius_xl()), x - pad, y - pad,
+                                  w + pad * 2, pad);
+}
+
+// The dropdown itself is clipped to start at its top edge; the shadow above
+// it comes from draw_menu_shadow_top().
 static void menubar_menu_clip(int menu_y0, int32_t *cx, int32_t *cy, int32_t *cw, int32_t *ch, const Surface *canvas)
 {
     *cx = 0;
@@ -693,6 +704,16 @@ void draw_menubar(Surface *canvas, Registry *reg)
                                    my < logo_y() + logo_h());
         date_hot = reg->cp_open || (mx >= g_date_btn_x && mx < g_date_btn_x + g_date_btn_w && my >= logo_y() &&
                                     my < logo_y() + logo_h());
+    }
+    if (g_menu_open) {
+        SystemMenuModel model = build_system_menu_model(reg);
+        draw_menu_shadow_top(canvas, menu_x(), menu_y(), model.width, model.height);
+    } else if (g_open_app_menu >= 0) {
+        ComposedAppMenus &cm = compose_app_menus(reg);
+        if (cm.valid && g_open_app_menu < cm.count) {
+            const AppMenuDropdown &d = cm.menus[g_open_app_menu];
+            draw_menu_shadow_top(canvas, g_app_menu_btn_x[g_open_app_menu], menu_y(), d.width, d.height);
+        }
     }
     if (logo_hot) {
         gui_fill_rounded_rect(canvas, g_logo_btn_x, logo_y(), g_logo_btn_w, logo_h(), gui_radius_sm(), hover_fill);
