@@ -71,7 +71,6 @@ int sigaction(int signum, const struct sigaction *act, struct sigaction *oldact)
 #include <uapi/display.h>
 #include <uapi/fs.h>
 #include <uapi/input.h>
-int stat(const char *path, struct VNodeStat *buf);
 int fstat(int fd, struct stat *buf);
 int get_volumes(struct VolumeInfo *out, size_t max_count);
 int get_storage_mode(void);
@@ -163,7 +162,6 @@ int futex_wait_timeout(volatile uint32_t *uaddr, uint32_t expected, uint64_t tim
 /* Raw thread creation with a caller-managed stack; answers -errno. */
 int thread_create(void (*fn)(void), void *arg, void *stack_addr);
 int fd_transfer(pid_t target_pid, int fd);
-int64_t fsize(int fd);
 void sync(void);
 
 #ifdef __cplusplus

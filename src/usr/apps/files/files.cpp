@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <uapi/event.h>
 #include <uapi/fs.h>
 #include <unistd.h>
@@ -415,8 +416,8 @@ static bool resolve_destination_path(const AppState *state, const FileRow *row, 
         path_join(state->current_path, input, dst, dst_size);
     dst[dst_size - 1] = '\0';
 
-    VNodeStat st = {};
-    if (stat(dst, &st) == 0 && st.is_dir) {
+    struct stat st = {};
+    if (stat(dst, &st) == 0 && S_ISDIR(st.st_mode)) {
         char nested[512];
         path_join(dst, path_basename(row->path), nested, sizeof(nested));
         strncpy(dst, nested, dst_size - 1);
@@ -491,8 +492,8 @@ static bool copy_file_stream(const char *src, const char *dst, char *error, size
         placed = rename(tmp_path, dst);
     if (placed != 0) {
         unlink(tmp_path);
-        VNodeStat st = {};
-        if (stat(dst, &st) == 0 && st.is_dir)
+        struct stat st = {};
+        if (stat(dst, &st) == 0 && S_ISDIR(st.st_mode))
             snprintf(error, error_size, "destination is a directory");
         else
             snprintf(error, error_size, "rename failed for %s", dst);
@@ -536,13 +537,13 @@ static bool copy_directory_tree(const char *src, const char *dst, int depth, cha
         snprintf(error, error_size, "open failed for %s", src);
         return false;
     }
-    VNodeStat st = {};
-    if (stat(src, &st) != 0 || !st.is_dir) {
+    struct stat st = {};
+    if (stat(src, &st) != 0 || !S_ISDIR(st.st_mode)) {
         dir_close(&dir);
         snprintf(error, error_size, "source is not a directory");
         return false;
     }
-    VNodeStat dst_st = {};
+    struct stat dst_st = {};
     if (stat(dst, &dst_st) == 0) {
         dir_close(&dir);
         snprintf(error, error_size, "destination already exists");
@@ -562,13 +563,13 @@ static bool copy_directory_tree(const char *src, const char *dst, int depth, cha
         path_join(src, name, child_src, sizeof(child_src));
         path_join(dst, name, child_dst, sizeof(child_dst));
 
-        VNodeStat child_st = {};
+        struct stat child_st = {};
         if (stat(child_src, &child_st) != 0) {
             snprintf(error, error_size, "stat failed for %s", child_src);
             ok = false;
             break;
         }
-        if (child_st.is_dir) {
+        if (S_ISDIR(child_st.st_mode)) {
             if (!copy_directory_tree(child_src, child_dst, depth + 1, error, error_size)) {
                 ok = false;
                 break;
@@ -604,8 +605,8 @@ static bool delete_directory_tree(const char *path, int depth, char *error, size
     while (dir_next(&dir)) {
         char child[512];
         path_join(path, dir.name, child, sizeof(child));
-        VNodeStat child_st = {};
-        if (stat(child, &child_st) == 0 && child_st.is_dir) {
+        struct stat child_st = {};
+        if (stat(child, &child_st) == 0 && S_ISDIR(child_st.st_mode)) {
             if (!delete_directory_tree(child, depth + 1, error, error_size)) {
                 ok = false;
                 break;
@@ -827,8 +828,8 @@ static void load_directory(AppState *state)
     if (state->volume_home || state->current_path[0] == '\0')
         return;
 
-    VNodeStat dir_stat = {};
-    if (stat(state->current_path, &dir_stat) != 0 || !dir_stat.is_dir) {
+    struct stat dir_stat = {};
+    if (stat(state->current_path, &dir_stat) != 0 || !S_ISDIR(dir_stat.st_mode)) {
         state->load_failed = true;
         return;
     }
@@ -844,10 +845,10 @@ static void load_directory(AppState *state)
         FileRow row = {};
         strncpy(row.name, name, sizeof(row.name) - 1);
         path_join(state->current_path, name, row.path, sizeof(row.path));
-        VNodeStat st = {};
+        struct stat st = {};
         if (stat(row.path, &st) == 0) {
-            row.is_dir = st.is_dir;
-            row.size = st.size;
+            row.is_dir = S_ISDIR(st.st_mode);
+            row.size = st.st_size;
         }
         if (selected_path[0] && strcmp(row.path, selected_path) == 0)
             state->selected_row = row_count_of(state);
@@ -882,14 +883,14 @@ static bool ensure_place_directory(AppState *state, const char *path)
 {
     if (!state || !path)
         return false;
-    VNodeStat st = {};
-    if (stat(path, &st) == 0 && st.is_dir)
+    struct stat st = {};
+    if (stat(path, &st) == 0 && S_ISDIR(st.st_mode))
         return true;
     if (state->storage_mode != STORAGE_MODE_WRITABLE) {
         set_status(state, "Folder is unavailable until storage is writable");
         return false;
     }
-    if (mkdir(path, 0755) == 0 && stat(path, &st) == 0 && st.is_dir)
+    if (mkdir(path, 0755) == 0 && stat(path, &st) == 0 && S_ISDIR(st.st_mode))
         return true;
     set_status(state, "Failed to prepare user folder");
     return false;
@@ -917,8 +918,8 @@ static void activate_place(AppState *state, int place_index)
         return;
     }
     if (place_index > 0) {
-        VNodeStat st = {};
-        if (stat(k_places[place_index].path, &st) != 0 || !st.is_dir) {
+        struct stat st = {};
+        if (stat(k_places[place_index].path, &st) != 0 || !S_ISDIR(st.st_mode)) {
             if (!storage_is_writable(state)) {
                 open_data_home(state);
                 set_status(state, "Folder is unavailable in read-only mode");
@@ -2112,14 +2113,14 @@ static void files_paste(AppState *state)
         set_status(state, "Cannot paste a folder into itself");
         return;
     }
-    struct VNodeStat st = {};
+    struct stat st = {};
     if (stat(src, &st) != 0) {
         set_status(state, "Clipboard item no longer exists");
         return;
     }
     FileRow row = {};
     strncpy(row.path, src, sizeof(row.path) - 1);
-    row.is_dir = st.is_dir;
+    row.is_dir = S_ISDIR(st.st_mode);
     char dst[512];
     path_join(state->current_path, base, dst, sizeof(dst));
     char err[160] = {};

@@ -228,7 +228,7 @@ void ac97_play_pcm_file(const char *filename)
 
     DEBUG_INFO("trying to play %s", filename);
 
-    VNodeStat st;
+    struct stat st;
     if (vfs_stat(filename, &st) < 0) {
         DEBUG_ERROR("ac97: failed to stat %s", filename);
         return;
@@ -240,14 +240,14 @@ void ac97_play_pcm_file(const char *filename)
         return;
     }
 
-    uint8_t *data_ptr = (uint8_t *)malloc(st.size);
+    uint8_t *data_ptr = (uint8_t *)malloc(st.st_size);
     if (!data_ptr) {
         vfs_close(fd);
         DEBUG_ERROR("ac97: out of memory");
         return;
     }
 
-    if (vfs_read(fd, data_ptr, st.size) < (int64_t)st.size) {
+    if (vfs_read(fd, data_ptr, st.st_size) < (int64_t)st.st_size) {
         free(data_ptr);
         vfs_close(fd);
         DEBUG_ERROR("ac97: failed to read %s", filename);
@@ -255,7 +255,7 @@ void ac97_play_pcm_file(const char *filename)
     }
     vfs_close(fd);
 
-    uint32_t data_size = (uint32_t)st.size;
+    uint32_t data_size = (uint32_t)st.st_size;
 
     // PCM files don't have headers, so we assume a default rate if not already configured.
     // The user can change this via SYS_SOUND_CONFIG before calling play.

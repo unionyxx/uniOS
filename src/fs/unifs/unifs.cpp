@@ -5,6 +5,7 @@
 #include <kernel/syscall.h>
 #include <libk/kstd.h>
 #include <libk/kstring.h>
+#include <uapi/dirent.h>
 #include <uapi/errno.h>
 
 using kstd::KBuffer;

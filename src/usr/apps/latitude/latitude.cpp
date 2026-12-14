@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <uapi/event.h>
 #include <uapi/fs.h>
 #include <unistd.h>
@@ -332,8 +333,8 @@ static bool parent_directory_is_available(const char *path, char *parent, size_t
     if (!path || !path[0] || !parent || parent_size == 0)
         return false;
     path_parent(path, parent, parent_size);
-    VNodeStat st = {};
-    return stat(parent, &st) == 0 && st.is_dir;
+    struct stat st = {};
+    return stat(parent, &st) == 0 && S_ISDIR(st.st_mode);
 }
 
 static int open_file_for_save(const char *path)
@@ -584,14 +585,14 @@ static bool set_buffer_path_from_input(AppState *state, bool mark_dirty)
         return false;
     }
 
-    VNodeStat st = {};
-    if (stat(resolved, &st) == 0 && st.is_dir) {
+    struct stat st = {};
+    if (stat(resolved, &st) == 0 && S_ISDIR(st.st_mode)) {
         set_status(state, "That path is a folder");
         if (state)
             app_invalidate_all(state->app);
         return false;
     } else if (stat(resolved, &st) == 0) {
-        FileKind kind = classify_file(resolved, false, st.size);
+        FileKind kind = classify_file(resolved, false, st.st_size);
         if (!file_kind_opens_as_text(kind)) {
             set_status(state, "Refusing to overwrite a non-text file");
             if (state)
@@ -1637,8 +1638,8 @@ static bool save_file(AppState *state)
         return false;
     }
 
-    VNodeStat existing = {};
-    if (stat(state->buffer->path, &existing) == 0 && existing.is_dir) {
+    struct stat existing = {};
+    if (stat(state->buffer->path, &existing) == 0 && S_ISDIR(existing.st_mode)) {
         set_status(state, "Save failed: path is a folder");
         app_invalidate_all(state->app);
         return false;
@@ -1770,16 +1771,15 @@ static bool load_file(AppState *state, const char *path)
 
     // open() succeeds for directories too, so the directory check runs after
     // the open (never before it) and dispatches to load_project.
-    VNodeStat st = {};
-    if (stat(path, &st) == 0 && st.is_dir) {
+    struct stat st = {};
+    if (stat(path, &st) == 0 && S_ISDIR(st.st_mode)) {
         close(fd);
         load_project(state, path);
         return true;
     }
 
-    int64_t file_size = fsize(fd);
-    if (file_size < 0)
-        file_size = 0;
+    struct stat fd_st = {};
+    int64_t file_size = fstat(fd, &fd_st) == 0 ? fd_st.st_size : 0;
     FileKind kind = classify_file(path, false, (uint64_t)file_size);
     if (!file_kind_opens_as_text(kind)) {
         close(fd);
@@ -1889,9 +1889,9 @@ static void load_project(AppState *state, const char *path)
 {
     if (!state)
         return;
-    VNodeStat st = {};
+    struct stat st = {};
     const char *target = path && path[0] ? path : "/data";
-    if (stat(target, &st) != 0 || !st.is_dir)
+    if (stat(target, &st) != 0 || !S_ISDIR(st.st_mode))
         target = "/";
 
     strlcpy(state->project_path, target, sizeof(state->project_path));
@@ -1922,10 +1922,10 @@ static void load_project(AppState *state, const char *path)
         ProjectRow row = {};
         strlcpy(row.name, name, sizeof(row.name));
         path_join(state->project_path, name, row.path, sizeof(row.path));
-        VNodeStat row_stat = {};
+        struct stat row_stat = {};
         bool has_stat = stat(row.path, &row_stat) == 0;
-        row.is_dir = has_stat && row_stat.is_dir;
-        row.kind = classify_file(row.path, row.is_dir, has_stat ? row_stat.size : 0);
+        row.is_dir = has_stat && S_ISDIR(row_stat.st_mode);
+        row.kind = classify_file(row.path, row.is_dir, has_stat ? row_stat.st_size : 0);
         row.parent = false;
         if (!state->project_rows.push(row))
             break;
@@ -3109,9 +3109,9 @@ static void commit_path_input_for_open(AppState *state)
         return;
     }
 
-    VNodeStat st = {};
+    struct stat st = {};
     if (stat(resolved, &st) == 0) {
-        if (st.is_dir) {
+        if (S_ISDIR(st.st_mode)) {
             load_project(state, resolved);
             clear_field_focus(state);
             state->focus = FOCUS_PROJECT;

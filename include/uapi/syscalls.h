@@ -5,6 +5,7 @@
 #define SYS_OPEN 2
 #define SYS_CLOSE 3
 #define SYS_STAT 4
+#define SYS_LSTAT 6
 #define SYS_FSTAT 5
 #define SYS_POLL 7
 #define SYS_MMAP 9
@@ -127,7 +128,6 @@
 #define SYS_MEMFD_CREATE 276
 #define SYS_FTRUNCATE 277
 #define SYS_FD_TRANSFER 278
-#define SYS_FSIZE 279
 #define SYS_SYNC 280
 #define SYS_LSEEK 281
 #define SYS_SOUND_STREAM_OPEN 282

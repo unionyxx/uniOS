@@ -1633,31 +1633,7 @@ int vfs_open(const char *path, int flags, mode_t mode)
     return fd;
 }
 
-int vfs_stat(const char *path, VNodeStat *out)
-{
-    if (!out)
-        return -EFAULT;
-    char resolved[512];
-    vfs_resolve(path, resolved);
-    if (vfs_path_is_storage_guarded(resolved) && !storage_reads_allowed())
-        return -EACCES;
-
-    int err = 0;
-    VNode *node = vfs_lookup_vnode_ex(resolved, &err);
-    if (!node)
-        return -err;
-
-    out->inode = node->inode_id;
-    out->size = node->size;
-    out->uid = node->uid;
-    out->mode = static_cast<uint16_t>(node->mode & 07777u);
-    out->is_dir = node->is_dir;
-
-    vfs_close_vnode(node);
-    return 0;
-}
-
-int vfs_stat_full(const char *path, struct stat *out)
+int vfs_stat(const char *path, struct stat *out)
 {
     if (!out)
         return -EFAULT;

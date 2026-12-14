@@ -121,14 +121,14 @@ static bool ensure_directory(const char *path)
     if (!path || !*path)
         return false;
 
-    VNodeStat st = {};
+    struct stat st = {};
     if (vfs_stat(path, &st) == 0)
-        return st.is_dir;
+        return S_ISDIR(st.st_mode);
 
     if (vfs_mkdir(path, 0755) != 0)
         return false;
 
-    return vfs_stat(path, &st) == 0 && st.is_dir;
+    return vfs_stat(path, &st) == 0 && S_ISDIR(st.st_mode);
 }
 
 static bool fat32_label_matches(const char *actual, const char *expected)
@@ -190,7 +190,7 @@ static void make_unique_mount_path(const char *base_name, char *out, size_t out_
             kstring::strncat(out, "-", out_size - 1 - kstring::strlen(out));
             kstring::strncat(out, suffix_buf, out_size - 1 - kstring::strlen(out));
         }
-        VNodeStat st = {};
+        struct stat st = {};
         if (vfs_stat(out, &st) != 0)
             return;
     }

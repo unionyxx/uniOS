@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 #include "log.h"
 #include "pthread.h"
@@ -83,7 +84,8 @@ static void *feeder_thread(void *arg)
     }
 
     int64_t nread = read(fd, hdr, 1024);
-    int64_t file_size = fsize(fd);
+    struct stat st = {0};
+    int64_t file_size = fstat(fd, &st) == 0 ? st.st_size : -1;
     struct media_audio_info local = {0};
     if (nread <= 0 || file_size <= 0 || !media_audio_probe(hdr, (size_t)nread, (uint64_t)file_size, &local)) {
         free(hdr);

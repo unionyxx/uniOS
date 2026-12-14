@@ -1,6 +1,7 @@
 #include <dir.h>
 #include <errno.h>
 #include <path.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 
 #include "shell_internal.h"
@@ -96,8 +97,8 @@ void print_prompt()
 void shell_init_state(ShellState *s)
 {
     memset(s, 0, sizeof(ShellState));
-    struct VNodeStat st = {};
-    const char *initial_cwd = (stat("/data", &st) == 0 && st.is_dir) ? "/data" : "/";
+    struct stat st = {};
+    const char *initial_cwd = (stat("/data", &st) == 0 && S_ISDIR(st.st_mode)) ? "/data" : "/";
     strncpy(s->cwd, initial_cwd, 255);
     s->cwd[255] = '\0';
 }
@@ -211,11 +212,11 @@ const CommandEntry *shell_find_command(const char *name)
 
 bool shell_path_exists(const char *path, bool *is_dir)
 {
-    struct VNodeStat st;
+    struct stat st;
     if (!path || stat(path, &st) < 0)
         return false;
     if (is_dir)
-        *is_dir = st.is_dir;
+        *is_dir = S_ISDIR(st.st_mode);
     return true;
 }
 

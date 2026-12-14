@@ -4,6 +4,7 @@
 #include <kernel/mm/heap.h>
 #include <kernel/syscall.h>
 #include <libk/kstring.h>
+#include <uapi/dirent.h>
 #include <uapi/errno.h>
 
 namespace {

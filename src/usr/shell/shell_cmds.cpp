@@ -5,6 +5,7 @@
 #include <socket.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <uapi/sysinfo.h>
@@ -143,7 +144,7 @@ void cmd_ls(const char *path)
         return;
     }
 
-    struct VNodeStat target_stat;
+    struct stat target_stat;
     if (stat(resolved, &target_stat) < 0) {
         dir_close(&dir);
         printf("ls: cannot access '%s': No such file or directory\n", target[0] ? target : resolved);
@@ -151,13 +152,13 @@ void cmd_ls(const char *path)
         return;
     }
 
-    if (!target_stat.is_dir) {
+    if (!S_ISDIR(target_stat.st_mode)) {
         if (long_format) {
             printf("- ");
             if (human)
-                print_size(target_stat.size);
+                print_size(target_stat.st_size);
             else
-                printf("%llu", (unsigned long long)target_stat.size);
+                printf("%llu", (unsigned long long)target_stat.st_size);
             printf(" %s\n", target[0] ? target : resolved);
         } else {
             printf("%s\n", target[0] ? target : resolved);
@@ -174,16 +175,16 @@ void cmd_ls(const char *path)
         char full_path[512];
         path_join(resolved, name, full_path, sizeof(full_path));
 
-        struct VNodeStat st;
+        struct stat st;
         if (stat(full_path, &st) == 0) {
             if (long_format) {
-                printf("%c ", st.is_dir ? 'd' : '-');
+                printf("%c ", S_ISDIR(st.st_mode) ? 'd' : '-');
                 if (human)
-                    print_size(st.size);
+                    print_size(st.st_size);
                 else
-                    printf("%llu", (unsigned long long)st.size);
-                printf(" %s%s\n", name, st.is_dir ? "/" : "");
-            } else if (st.is_dir) {
+                    printf("%llu", (unsigned long long)st.st_size);
+                printf(" %s%s\n", name, S_ISDIR(st.st_mode) ? "/" : "");
+            } else if (S_ISDIR(st.st_mode)) {
                 printf("\x1b[34m%s/\x1b[0m  ", name);
             } else {
                 printf("%s  ", name);
@@ -206,8 +207,8 @@ void cmd_cd(const char *path)
     char resolved[256];
     shell_resolve_path(path, resolved);
 
-    struct VNodeStat st;
-    if (stat(resolved, &st) < 0 || !st.is_dir) {
+    struct stat st;
+    if (stat(resolved, &st) < 0 || !S_ISDIR(st.st_mode)) {
         printf("cd: no such directory: %s\n", path);
         return;
     }
@@ -272,16 +273,16 @@ void cmd_stat(const char *filename)
     }
     char resolved[256];
     shell_resolve_path(filename, resolved);
-    struct VNodeStat st;
+    struct stat st;
     if (stat(resolved, &st) < 0) {
         printf("stat: cannot stat '%s': No such file or directory\n", filename);
         set_status(1);
         return;
     }
     printf("  File: %s\n", filename);
-    printf("  Size: %llu bytes\n", (unsigned long long)st.size);
-    printf("  Type: %s\n", st.is_dir ? "Directory" : "Regular File");
-    printf(" Inode: %llu\n", (unsigned long long)st.inode);
+    printf("  Size: %llu bytes\n", (unsigned long long)st.st_size);
+    printf("  Type: %s\n", S_ISDIR(st.st_mode) ? "Directory" : "Regular File");
+    printf(" Inode: %llu\n", (unsigned long long)st.st_ino);
 }
 
 void cmd_touch(const char *filename)
@@ -371,8 +372,8 @@ void cmd_cp(const char *args)
         return;
     }
 
-    struct VNodeStat st;
-    if (stat(resolved_src, &st) < 0 || st.is_dir) {
+    struct stat st;
+    if (stat(resolved_src, &st) < 0 || S_ISDIR(st.st_mode)) {
         close(in);
         printf("cp: cannot stat '%s'\n", src);
         set_status(1);
@@ -494,17 +495,17 @@ static uint64_t du_path(const char *path, int depth, bool print_each)
     if (!dir_open(&dir, path))
         return 0;
 
-    struct VNodeStat st;
+    struct stat st;
     if (stat(path, &st) < 0) {
         dir_close(&dir);
         return 0;
     }
-    if (!st.is_dir) {
+    if (!S_ISDIR(st.st_mode)) {
         dir_close(&dir);
         if (print_each) {
-            printf("%llu\t%s\n", (unsigned long long)st.size, path);
+            printf("%llu\t%s\n", (unsigned long long)st.st_size, path);
         }
-        return st.size;
+        return st.st_size;
     }
 
     uint64_t total = 0;
@@ -530,8 +531,8 @@ static void tree_path(const char *path, int depth)
     while (dir_next(&dir)) {
         char child[512];
         path_join(path, dir.name, child, sizeof(child));
-        struct VNodeStat st;
-        bool is_dir = stat(child, &st) == 0 && st.is_dir;
+        struct stat st;
+        bool is_dir = stat(child, &st) == 0 && S_ISDIR(st.st_mode);
         for (int i = 0; i < depth; i++)
             printf("  ");
         printf("%s%s\n", dir.name, is_dir ? "/" : "");
@@ -563,8 +564,8 @@ static void find_path(const char *path, const char *pattern, int depth)
         path_join(path, dir.name, child, sizeof(child));
         if (!pattern || pattern[0] == '\0' || strstr(dir.name, pattern))
             printf("%s\n", child);
-        struct VNodeStat st;
-        if (stat(child, &st) == 0 && st.is_dir)
+        struct stat st;
+        if (stat(child, &st) == 0 && S_ISDIR(st.st_mode))
             find_path(child, pattern, depth + 1);
     }
     dir_close(&dir);
@@ -805,7 +806,8 @@ char *get_file_data(const char *filename, const char *piped_input, uint64_t *out
         int fd = open(resolved, O_RDONLY);
         if (fd < 0)
             return nullptr;
-        int64_t file_size = fsize(fd);
+        struct stat st = {};
+        int64_t file_size = fstat(fd, &st) == 0 ? st.st_size : -1;
         if (file_size < 0) {
             close(fd);
             return nullptr;
@@ -1846,8 +1848,8 @@ void cmd_fetch(const char *args)
             strncpy(name, base, sizeof(name) - 1);
             name[sizeof(name) - 1] = '\0';
         }
-        struct VNodeStat data_st;
-        if (stat("/data", &data_st) == 0 && data_st.is_dir) {
+        struct stat data_st;
+        if (stat("/data", &data_st) == 0 && S_ISDIR(data_st.st_mode)) {
             mkdir("/data/Downloads", 0755);
             path_join("/data/Downloads", name, out_path, sizeof(out_path));
         } else {
@@ -2027,7 +2029,8 @@ void cmd_play(const char *filename)
         return;
     }
 
-    int64_t file_size = fsize(fd);
+    struct stat st = {};
+    int64_t file_size = fstat(fd, &st) == 0 ? st.st_size : -1;
     if (file_size < 0) {
         close(fd);
         LOG_ERROR("play", "%s: failed to stat wav file", resolved);

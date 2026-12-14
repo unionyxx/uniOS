@@ -201,7 +201,7 @@ void sound_play_pcm_file(const char *filename)
         return;
     }
 
-    VNodeStat st;
+    struct stat st;
     if (vfs_stat(filename, &st) < 0) {
         DEBUG_ERROR("Failed to stat PCM file: %s", filename);
         return;
@@ -213,28 +213,28 @@ void sound_play_pcm_file(const char *filename)
         return;
     }
 
-    uint8_t *data_ptr = (uint8_t *)malloc(st.size);
+    uint8_t *data_ptr = (uint8_t *)malloc(st.st_size);
     if (!data_ptr) {
         vfs_close(fd);
         DEBUG_ERROR("Out of memory for PCM file");
         return;
     }
 
-    int64_t bytes_read = vfs_read(fd, data_ptr, st.size);
+    int64_t bytes_read = vfs_read(fd, data_ptr, st.st_size);
     vfs_close(fd);
 
-    if (bytes_read < (int64_t)st.size) {
+    if (bytes_read < (int64_t)st.st_size) {
         free(data_ptr);
         DEBUG_ERROR("Failed to read PCM file");
         return;
     }
 
-    DEBUG_INFO("Playing raw PCM: %s (%lu bytes)", filename, st.size);
+    DEBUG_INFO("Playing raw PCM: %s (%lu bytes)", filename, st.st_size);
 
     sound_set_bits_per_sample(16);
     sound_set_channels(2);
     sound_set_sample_rate(22050);
-    sound_play(data_ptr, (uint32_t)st.size);
+    sound_play(data_ptr, (uint32_t)st.st_size);
 }
 
 void sound_play(uint8_t *data, uint32_t size)

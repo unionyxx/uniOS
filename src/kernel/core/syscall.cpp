@@ -2077,18 +2077,6 @@ extern "C" int64_t sys_lseek(int fd, int64_t offset, int whence)
     return vfs_seek(fd, offset, whence);
 }
 
-// Size of an open file (lets userspace validate a memfd-backed buffer
-// before mapping it; mapping past EOF faults on first access).
-static uint64_t sys_fsize(int fd)
-{
-    File *file = fd_get(fd);
-    if (!file)
-        return static_cast<uint64_t>(-1);
-    const uint64_t size = file->vnode->size;
-    file_release(file);
-    return size;
-}
-
 extern "C" int64_t sys_fd_transfer(uint64_t target_pid, int fd)
 {
     if (fd < 0 || fd >= MAX_OPEN_FILES)
@@ -3308,21 +3296,22 @@ extern "C" uint64_t syscall_handler(uint64_t syscall_num, uint64_t arg1, uint64_
                 sound_set_bits_per_sample(static_cast<uint8_t>(arg3));
             return 0;
         }
-        case SYS_STAT: {
+        case SYS_STAT:
+        case SYS_LSTAT: // no symbolic links yet, so lstat is stat
+        {
             char k_path[512];
-            if (!copy_string_from_user(reinterpret_cast<const char *>(arg1), k_path, 511))
-                return static_cast<uint64_t>(-1);
-            if (!validate_user_ptr(reinterpret_cast<void *>(arg2), sizeof(VNodeStat), true))
-                return static_cast<uint64_t>(-1);
-            Process *p = process_get_current();
-            char resolved[512];
-            vfs_resolve_relative_path(p->cwd, k_path, resolved);
-            VNodeStat st = {};
-            int res = vfs_stat(resolved, &st);
+            if (!copy_string_from_user(reinterpret_cast<const char *>(arg1), k_path, sizeof(k_path) - 1))
+                return static_cast<uint64_t>(-EFAULT);
+            if (!validate_user_ptr(reinterpret_cast<void *>(arg2), sizeof(struct stat), true))
+                return static_cast<uint64_t>(-EFAULT);
+            struct stat st = {};
+            const int res = vfs_stat(k_path, &st);
             if (res == 0) {
                 STAC();
-                *reinterpret_cast<VNodeStat *>(arg2) = st;
+                const bool copied = safe_copy_to_user(reinterpret_cast<void *>(arg2), &st, sizeof(st));
                 CLAC();
+                if (!copied)
+                    return static_cast<uint64_t>(-EFAULT);
             }
             return static_cast<uint64_t>(res);
         }
@@ -3720,8 +3709,6 @@ extern "C" uint64_t syscall_handler(uint64_t syscall_num, uint64_t arg1, uint64_
             return static_cast<uint64_t>(sys_ftruncate(static_cast<int>(arg1), arg2));
         case SYS_FD_TRANSFER:
             return static_cast<uint64_t>(sys_fd_transfer(arg1, static_cast<int>(arg2)));
-        case SYS_FSIZE:
-            return sys_fsize(static_cast<int>(arg1));
         case SYS_SYNC:
             // Push every dirty cache page to disk; without this, dirty data
             // survives only until close/eviction and is lost on power cut.

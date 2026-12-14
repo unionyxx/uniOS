@@ -1,3 +1,5 @@
+#include <sys/stat.h>
+
 #include "shell_internal.h"
 
 void shell_resolve_path(const char *path, char *out)
@@ -64,23 +66,23 @@ void shell_resolve_path(const char *path, char *out)
 
 char *read_file_to_buf(const char *path, uint64_t *out_size)
 {
-    struct VNodeStat st;
+    struct stat st;
     if (stat(path, &st) < 0)
         return nullptr;
-    if (st.is_dir)
+    if (S_ISDIR(st.st_mode))
         return nullptr;
 
     int fd = open(path, O_RDONLY);
     if (fd < 0)
         return nullptr;
 
-    char *buf = (char *)malloc((size_t)st.size + 1);
+    char *buf = (char *)malloc((size_t)st.st_size + 1);
     if (!buf) {
         close(fd);
         return nullptr;
     }
 
-    int64_t bytes_read = read(fd, buf, (size_t)st.size);
+    int64_t bytes_read = read(fd, buf, (size_t)st.st_size);
     close(fd);
 
     if (bytes_read < 0) {

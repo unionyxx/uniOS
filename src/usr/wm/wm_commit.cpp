@@ -1,3 +1,5 @@
+#include <sys/stat.h>
+
 #include "wm_damage.h"
 #include "wm_input.h"
 #include "wm_metrics.h"
@@ -190,7 +192,8 @@ void wm_commit_windows(Registry *registry)
 
                     if (is_memfd) {
                         int fd = entry_snapshot.shm_id & ~0x40000000;
-                        uint64_t file_size = syscall1(SYS_FSIZE, (uint64_t)fd);
+                        struct stat st = {};
+                        uint64_t file_size = fstat(fd, &st) == 0 ? static_cast<uint64_t>(st.st_size) : (uint64_t)-1;
                         if (file_size != (uint64_t)-1 && req_size <= file_size) {
                             void *mapped_ptr = mmap(NULL, (size_t)req_size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
                             if (mapped_ptr != MAP_FAILED) {
@@ -267,7 +270,8 @@ void wm_commit_windows(Registry *registry)
                         int fd = w.shm_id & ~0x40000000;
 
                         // Safely establish an expanded virtual memory map for the existing file handle
-                        uint64_t file_size = syscall1(SYS_FSIZE, (uint64_t)fd);
+                        struct stat st = {};
+                        uint64_t file_size = fstat(fd, &st) == 0 ? static_cast<uint64_t>(st.st_size) : (uint64_t)-1;
                         void *mapped_ptr = nullptr;
                         if (file_size != (uint64_t)-1 && req_size <= file_size) {
                             mapped_ptr = mmap(NULL, (size_t)req_size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);

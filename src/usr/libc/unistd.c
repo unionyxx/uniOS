@@ -307,9 +307,14 @@ pid_t wait(int *status)
     return waitpid(-1, status, 0);
 }
 
-int stat(const char *path, struct VNodeStat *buf)
+int stat(const char *path, struct stat *buf)
 {
     return ret_int((int64_t)syscall2(SYS_STAT, (uint64_t)path, (uint64_t)buf));
+}
+
+int lstat(const char *path, struct stat *buf)
+{
+    return ret_int((int64_t)syscall2(SYS_LSTAT, (uint64_t)path, (uint64_t)buf));
 }
 
 int fstat(int fd, struct stat *buf)
@@ -673,16 +678,6 @@ int thread_create(void (*fn)(void), void *arg, void *stack_addr)
 int fd_transfer(pid_t target_pid, int fd)
 {
     return ret_int((int64_t)syscall2(SYS_FD_TRANSFER, (uint64_t)(int64_t)target_pid, (uint64_t)fd));
-}
-
-int64_t fsize(int fd)
-{
-    uint64_t res = syscall1(SYS_FSIZE, (uint64_t)fd);
-    if (res == (uint64_t)-1) {
-        errno = EBADF;
-        return -1;
-    }
-    return (int64_t)res;
 }
 
 void sync(void)

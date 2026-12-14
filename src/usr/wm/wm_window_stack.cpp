@@ -1,3 +1,5 @@
+#include <sys/stat.h>
+
 #include "wm_damage.h"
 #include "wm_input.h"
 #include "wm_metrics.h"
@@ -423,7 +425,8 @@ bool add_win_internal(int shm_id, int x, int y, int w, int h, const char *title,
         int fd = shm_id & ~0x40000000;
         // Reject buffers larger than the backing file: mapping past EOF
         // succeeds but faults (taking the compositor down) on first read.
-        uint64_t file_size = syscall1(SYS_FSIZE, (uint64_t)fd);
+        struct stat st = {};
+        uint64_t file_size = fstat(fd, &st) == 0 ? static_cast<uint64_t>(st.st_size) : (uint64_t)-1;
         if (file_size == (uint64_t)-1 || req_size > file_size) {
             if (g_add_fail_logs < 8) {
                 LOG_WARN("wm", "add rejected: memfd=%d claims %ux%u but file is %llu bytes", fd, bw, bh,

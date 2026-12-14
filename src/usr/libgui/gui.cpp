@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <uapi/fs.h>
 #include <uapi/syscalls.h>
 #include <unistd.h>
@@ -4078,35 +4079,36 @@ bool gui_load_file(const char *path, uint8_t **out_data, uint32_t *out_size)
     if (!path || !out_data || !out_size)
         return false;
 
-    VNodeStat st = {};
-    if (stat(path, &st) != 0 || st.is_dir || st.size == 0 || st.size > 0xFFFFFFFFu)
+    struct stat st = {};
+    if (stat(path, &st) != 0 || S_ISDIR(st.st_mode) || st.st_size == 0 || st.st_size > 0xFFFFFFFFu)
         return false;
 
     int fd = open(path, O_RDONLY);
     if (fd < 0)
         return false;
 
-    uint8_t *data = static_cast<uint8_t *>(malloc((size_t)st.size));
+    const uint64_t size = static_cast<uint64_t>(st.st_size);
+    uint8_t *data = static_cast<uint8_t *>(malloc(static_cast<size_t>(size)));
     if (!data) {
         close(fd);
         return false;
     }
 
     uint64_t total = 0;
-    while (total < st.size) {
-        int n = read(fd, data + total, (size_t)(st.size - total));
+    while (total < size) {
+        int n = read(fd, data + total, static_cast<size_t>(size - total));
         if (n <= 0)
             break;
         total += (uint64_t)n;
     }
     close(fd);
-    if (total != st.size) {
+    if (total != size) {
         free(data);
         return false;
     }
 
     *out_data = data;
-    *out_size = (uint32_t)st.size;
+    *out_size = static_cast<uint32_t>(size);
     return true;
 }
 

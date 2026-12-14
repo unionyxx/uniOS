@@ -18,6 +18,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/auxv.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <uapi/fs.h>
 #include <uapi/tcb.h>
@@ -81,15 +82,16 @@ static bool scenario_create(void)
         LOG_ERROR(LOG_SCOPE, "scenario create: thread open failed: %d", g_thread_fd);
         return false;
     }
-    struct VNodeStat probe = {0};
+    struct stat probe = {0};
     int stat_rc = stat("/etc/system.conf", &probe);
     if (stat_rc != 0) {
         LOG_ERROR(LOG_SCOPE, "scenario create: stat of the probe file failed: %d", stat_rc);
         return false;
     }
-    if (fsize(g_thread_fd) != (int64_t)probe.size) {
-        LOG_ERROR(LOG_SCOPE, "scenario create: leader saw fsize %lld on the thread-opened fd, expected %llu",
-                  (long long)fsize(g_thread_fd), (unsigned long long)probe.size);
+    struct stat fd_st = {0};
+    if (fstat(g_thread_fd, &fd_st) != 0 || fd_st.st_size != probe.st_size) {
+        LOG_ERROR(LOG_SCOPE, "scenario create: the thread-opened fd sizes the file at %lld, expected %lld",
+                  (long long)fd_st.st_size, (long long)probe.st_size);
         return false;
     }
 

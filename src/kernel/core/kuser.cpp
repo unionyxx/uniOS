@@ -62,11 +62,11 @@ void kfree_spwd(spwd *sp)
 
 static char *read_file_to_buf(const char *path, uint64_t *out_size)
 {
-    VNodeStat st;
+    struct stat st;
     if (vfs_stat(path, &st) < 0)
         return nullptr;
 
-    char *buf = static_cast<char *>(malloc(st.size + 1));
+    char *buf = static_cast<char *>(malloc(st.st_size + 1));
     if (!buf)
         return nullptr;
 
@@ -76,7 +76,7 @@ static char *read_file_to_buf(const char *path, uint64_t *out_size)
         return nullptr;
     }
 
-    int64_t r = vfs_read(fd, buf, st.size);
+    int64_t r = vfs_read(fd, buf, st.st_size);
     vfs_close(fd);
 
     if (r < 0) {
@@ -540,10 +540,10 @@ bool kuser_authenticate(const char *username, const char *password)
 
 static char *kread_file_to_buf(const char *path, uint64_t *out_size)
 {
-    VNodeStat st;
+    struct stat st;
     if (vfs_stat(path, &st) < 0)
         return nullptr;
-    char *buf = static_cast<char *>(malloc(st.size + 1));
+    char *buf = static_cast<char *>(malloc(st.st_size + 1));
     if (!buf)
         return nullptr;
     int fd = vfs_open(path, O_RDONLY);
@@ -551,7 +551,7 @@ static char *kread_file_to_buf(const char *path, uint64_t *out_size)
         free(buf);
         return nullptr;
     }
-    int64_t r = vfs_read(fd, buf, st.size);
+    int64_t r = vfs_read(fd, buf, st.st_size);
     vfs_close(fd);
     if (r < 0) {
         free(buf);
@@ -588,7 +588,7 @@ static void ksync_file(const char *src, const char *dst, bool *success)
 
 bool kuser_sync_to_disk()
 {
-    VNodeStat st;
+    struct stat st;
     bool success = true;
     if (vfs_stat("/data", &st) < 0)
         return false;
@@ -601,7 +601,7 @@ bool kuser_sync_to_disk()
 
 void kuser_restore_from_disk()
 {
-    VNodeStat st;
+    struct stat st;
     if (vfs_stat("/data/etc/passwd", &st) == 0 && vfs_stat("/data/etc/shadow", &st) == 0) {
         ksync_file("/data/etc/passwd", "/etc/passwd", nullptr);
         ksync_file("/data/etc/shadow", "/etc/shadow", nullptr);

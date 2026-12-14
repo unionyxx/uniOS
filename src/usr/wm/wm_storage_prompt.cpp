@@ -1,3 +1,5 @@
+#include <sys/stat.h>
+
 #include "wm_damage.h"
 #include "wm_metrics.h"
 #include "wm_overlays.h"
@@ -118,15 +120,15 @@ void ensure_default_user_storage_layout()
 {
     if (get_storage_mode() != STORAGE_MODE_WRITABLE)
         return;
-    VNodeStat st = {};
-    if (stat("/data", &st) != 0 || !st.is_dir)
+    struct stat st = {};
+    if (stat("/data", &st) != 0 || !S_ISDIR(st.st_mode))
         return;
     struct StandardDir
     {
         const char *c;
     } dirs[] = {{"/data/Desktop"}, {"/data/Documents"}, {"/data/Downloads"}, {"/data/Music"}, {"/data/Pictures"}};
     for (auto d : dirs) {
-        if (stat(d.c, &st) == 0 && st.is_dir)
+        if (stat(d.c, &st) == 0 && S_ISDIR(st.st_mode))
             continue;
         mkdir(d.c, 0755);
     }

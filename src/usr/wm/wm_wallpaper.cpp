@@ -1,3 +1,5 @@
+#include <sys/stat.h>
+
 #include "wm_metrics.h"
 #include "wm_present.h"
 #include "wm_render.h"
@@ -342,8 +344,8 @@ void reload_wallpaper(Registry *registry, bool prefer_requested)
         strncpy(requested, registry->wallpaper_requested, sizeof(requested) - 1);
         requested[sizeof(requested) - 1] = '\0';
     } else {
-        VNodeStat st = {};
-        const char *config_path = (stat(WALLPAPER_CONFIG_PATH, &st) == 0 && !st.is_dir)
+        struct stat st = {};
+        const char *config_path = (stat(WALLPAPER_CONFIG_PATH, &st) == 0 && !S_ISDIR(st.st_mode))
                                       ? WALLPAPER_CONFIG_PATH
                                       : WALLPAPER_BOOTSTRAP_CONFIG_PATH;
         if (cfg_read_first_line(config_path, requested, sizeof(requested)) && registry) {

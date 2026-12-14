@@ -7,13 +7,13 @@
 bool wav_open(const char *filename, uint8_t **data, uint32_t *data_size, uint32_t *sample_rate, uint32_t *channels,
               uint8_t **buffer_out)
 {
-    VNodeStat st;
+    struct stat st;
     if (vfs_stat(filename, &st) < 0) {
         DEBUG_ERROR("%s: failed to stat wav file", filename);
         return false;
     }
 
-    if (st.size <= 0xFF) {
+    if (st.st_size <= 0xFF) {
         DEBUG_ERROR("%s: invalid or corrupted wav file", filename);
         return false;
     }
@@ -24,17 +24,17 @@ bool wav_open(const char *filename, uint8_t **data, uint32_t *data_size, uint32_
         return false;
     }
 
-    uint8_t *file_data = (uint8_t *)malloc(st.size);
+    uint8_t *file_data = (uint8_t *)malloc(st.st_size);
     if (!file_data) {
         vfs_close(fd);
         DEBUG_ERROR("%s: out of memory", filename);
         return false;
     }
 
-    int64_t bytes_read = vfs_read(fd, file_data, st.size);
+    int64_t bytes_read = vfs_read(fd, file_data, st.st_size);
     vfs_close(fd);
 
-    if (bytes_read < (int64_t)st.size) {
+    if (bytes_read < (int64_t)st.st_size) {
         free(file_data);
         DEBUG_ERROR("%s: failed to read wav file", filename);
         return false;
@@ -42,7 +42,7 @@ bool wav_open(const char *filename, uint8_t **data, uint32_t *data_size, uint32_
 
     // Ensure the RIFF descriptor and a minimal fmt chunk are present before
     // dereferencing them; a truncated header must not be read past the buffer.
-    if (st.size < sizeof(WavRiffDescriptor) + sizeof(WavFmtChunk)) {
+    if (st.st_size < static_cast<off_t>(sizeof(WavRiffDescriptor) + sizeof(WavFmtChunk))) {
         free(file_data);
         DEBUG_ERROR("%s: wav file too small for header", filename);
         return false;
@@ -63,12 +63,12 @@ bool wav_open(const char *filename, uint8_t **data, uint32_t *data_size, uint32_
     uint64_t data_offset = 0;
     uint32_t payload_size = 0;
     uint64_t off = sizeof(WavRiffDescriptor);
-    while (off + 8 <= (uint64_t)st.size) {
+    while (off + 8 <= (uint64_t)st.st_size) {
         const uint8_t *ch = file_data + off;
         const uint32_t csz =
             (uint32_t)ch[4] | ((uint32_t)ch[5] << 8u) | ((uint32_t)ch[6] << 16u) | ((uint32_t)ch[7] << 24u);
         if (ch[0] == 'f' && ch[1] == 'm' && ch[2] == 't' && ch[3] == ' ') {
-            if (csz < 16 || off + 8 + 16 > (uint64_t)st.size) {
+            if (csz < 16 || off + 8 + 16 > (uint64_t)st.st_size) {
                 free(file_data);
                 DEBUG_ERROR("%s: fmt chunk too small", filename);
                 return false;
@@ -116,12 +116,12 @@ bool wav_open(const char *filename, uint8_t **data, uint32_t *data_size, uint32_
     // Clamp the data size to what actually exists in the file: the data_size
     // field is attacker/file-controlled, and a truncated file claiming a large
     // size would otherwise make the audio driver read past the buffer.
-    if (data_offset >= (uint64_t)st.size) {
+    if (data_offset >= (uint64_t)st.st_size) {
         free(file_data);
         DEBUG_ERROR("%s: data chunk offset beyond end of file", filename);
         return false;
     }
-    uint64_t available = (uint64_t)st.size - data_offset;
+    uint64_t available = (uint64_t)st.st_size - data_offset;
     uint32_t clamped_size = payload_size;
     if ((uint64_t)clamped_size > available)
         clamped_size = (uint32_t)available;

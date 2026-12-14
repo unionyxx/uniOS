@@ -140,8 +140,7 @@ int vfs_file_getdents(File *file, void *buf, size_t size); // bytes or -errno
 int vfs_file_poll(File *file, uint32_t events, uint32_t *revents);
 
 // ---- Path operations ------------------------------------------------------
-int vfs_stat(const char *path, VNodeStat *out);
-int vfs_stat_full(const char *path, struct stat *out);
+int vfs_stat(const char *path, struct stat *out);
 int vfs_mkdir(const char *path, mode_t mode);
 int vfs_unlink(const char *path);
 int vfs_rmdir(const char *path);

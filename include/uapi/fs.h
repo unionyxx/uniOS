@@ -10,16 +10,6 @@ extern "C" {
 
 // Seek Constants and O_* open flags live in <uapi/fcntl.h>.
 
-// File Statistics Structure (legacy compact form, still used by older apps)
-struct VNodeStat
-{
-    uint64_t size;
-    uint64_t inode;
-    uint32_t uid;
-    uint16_t mode;
-    bool is_dir;
-};
-
 enum
 {
     VOLUME_FLAG_MOUNTED = 1u << 0,
