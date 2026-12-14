@@ -268,6 +268,8 @@ libc = static_library(
     'src/usr/libc/stdlib.c',
     'src/usr/libc/string.c',
     'src/usr/libc/stdio.c',
+    'src/usr/libc/dir.c',
+    'src/usr/libc/path.c',
     'src/usr/libc/textedit.c',
     'src/usr/libc/socket.c',
     'src/usr/libc/log.c',

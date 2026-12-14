@@ -1,4 +1,6 @@
+#include <dir.h>
 #include <ntp.h>
+#include <path.h>
 #include <socket.h>
 #include <stdlib.h>
 #include <time.h>
@@ -71,18 +73,6 @@ static bool read_arg2(const char *args, char *a, int a_size, char *b, int b_size
     return true;
 }
 
-static void join_path(const char *dir, const char *name, char *out, int out_size)
-{
-    if (!dir || dir[0] == '\0')
-        dir = "/";
-    strncpy(out, dir, (size_t)out_size - 1);
-    out[out_size - 1] = '\0';
-    size_t len = strlen(out);
-    if (len == 0 || out[len - 1] != '/')
-        strncat(out, "/", (size_t)out_size - strlen(out) - 1);
-    strncat(out, name, (size_t)out_size - strlen(out) - 1);
-}
-
 static void print_size(uint64_t bytes)
 {
     if (bytes >= 1024ull * 1024ull)
@@ -123,8 +113,8 @@ void cmd_ls(const char *path)
     }
     resolved[255] = '\0';
 
-    int fd = open(resolved, O_RDONLY);
-    if (fd < 0) {
+    Dir dir;
+    if (!dir_open(&dir, resolved)) {
         printf("ls: cannot access '%s': No such file or directory\n", target[0] ? target : resolved);
         set_status(1);
         return;
@@ -132,7 +122,7 @@ void cmd_ls(const char *path)
 
     struct VNodeStat target_stat;
     if (stat(resolved, &target_stat) < 0) {
-        close(fd);
+        dir_close(&dir);
         printf("ls: cannot access '%s': No such file or directory\n", target[0] ? target : resolved);
         set_status(1);
         return;
@@ -149,17 +139,17 @@ void cmd_ls(const char *path)
         } else {
             printf("%s\n", target[0] ? target : resolved);
         }
-        close(fd);
+        dir_close(&dir);
         return;
     }
 
-    char name[256];
-    while (syscall3(SYS_GETDENTS, (uint64_t)fd, (uint64_t)name, 0) == 0) {
+    while (dir_next(&dir)) {
+        const char *name = dir.name;
         if (!show_all && name[0] == '.')
             continue;
 
         char full_path[512];
-        join_path(resolved, name, full_path, sizeof(full_path));
+        path_join(resolved, name, full_path, sizeof(full_path));
 
         struct VNodeStat st;
         if (stat(full_path, &st) == 0) {
@@ -182,7 +172,7 @@ void cmd_ls(const char *path)
 
     if (!long_format)
         printf("\n");
-    close(fd);
+    dir_close(&dir);
 }
 
 void cmd_cd(const char *path)
@@ -500,17 +490,17 @@ void cmd_exec(const char *args)
 
 static uint64_t du_path(const char *path, int depth, bool print_each)
 {
-    int fd = open(path, O_RDONLY);
-    if (fd < 0)
+    Dir dir;
+    if (!dir_open(&dir, path))
         return 0;
 
     struct VNodeStat st;
     if (stat(path, &st) < 0) {
-        close(fd);
+        dir_close(&dir);
         return 0;
     }
     if (!st.is_dir) {
-        close(fd);
+        dir_close(&dir);
         if (print_each) {
             printf("%llu\t%s\n", (unsigned long long)st.size, path);
         }
@@ -518,15 +508,12 @@ static uint64_t du_path(const char *path, int depth, bool print_each)
     }
 
     uint64_t total = 0;
-    char name[256];
-    while (depth < 16 && syscall3(SYS_GETDENTS, (uint64_t)fd, (uint64_t)name, 0) == 0) {
-        if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0)
-            continue;
+    while (depth < 16 && dir_next(&dir)) {
         char child[512];
-        join_path(path, name, child, sizeof(child));
+        path_join(path, dir.name, child, sizeof(child));
         total += du_path(child, depth + 1, print_each);
     }
-    close(fd);
+    dir_close(&dir);
     if (print_each)
         printf("%llu\t%s\n", (unsigned long long)total, path);
     return total;
@@ -536,26 +523,22 @@ static void tree_path(const char *path, int depth)
 {
     if (depth > 8)
         return;
-    int fd = open(path, O_RDONLY);
-    if (fd < 0)
+    Dir dir;
+    if (!dir_open(&dir, path))
         return;
 
-    char name[256];
-    while (syscall3(SYS_GETDENTS, (uint64_t)fd, (uint64_t)name, 0) == 0) {
-        if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0)
-            continue;
-
+    while (dir_next(&dir)) {
         char child[512];
-        join_path(path, name, child, sizeof(child));
+        path_join(path, dir.name, child, sizeof(child));
         struct VNodeStat st;
         bool is_dir = stat(child, &st) == 0 && st.is_dir;
         for (int i = 0; i < depth; i++)
             printf("  ");
-        printf("%s%s\n", name, is_dir ? "/" : "");
+        printf("%s%s\n", dir.name, is_dir ? "/" : "");
         if (is_dir)
             tree_path(child, depth + 1);
     }
-    close(fd);
+    dir_close(&dir);
 }
 
 void cmd_tree(const char *path)
@@ -571,23 +554,20 @@ static void find_path(const char *path, const char *pattern, int depth)
 {
     if (depth > 12)
         return;
-    int fd = open(path, O_RDONLY);
-    if (fd < 0)
+    Dir dir;
+    if (!dir_open(&dir, path))
         return;
 
-    char name[256];
-    while (syscall3(SYS_GETDENTS, (uint64_t)fd, (uint64_t)name, 0) == 0) {
-        if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0)
-            continue;
+    while (dir_next(&dir)) {
         char child[512];
-        join_path(path, name, child, sizeof(child));
-        if (!pattern || pattern[0] == '\0' || strstr(name, pattern))
+        path_join(path, dir.name, child, sizeof(child));
+        if (!pattern || pattern[0] == '\0' || strstr(dir.name, pattern))
             printf("%s\n", child);
         struct VNodeStat st;
         if (stat(child, &st) == 0 && st.is_dir)
             find_path(child, pattern, depth + 1);
     }
-    close(fd);
+    dir_close(&dir);
 }
 
 void cmd_find(const char *args)
@@ -1849,10 +1829,10 @@ void cmd_fetch(const char *args)
         struct VNodeStat data_st;
         if (stat("/data", &data_st) == 0 && data_st.is_dir) {
             mkdir("/data/Downloads");
-            join_path("/data/Downloads", name, out_path, sizeof(out_path));
+            path_join("/data/Downloads", name, out_path, sizeof(out_path));
         } else {
             printf("fetch: /data unavailable, writing to current directory\n");
-            join_path(g_current_shell ? g_current_shell->cwd : "/", name, out_path, sizeof(out_path));
+            path_join(g_current_shell ? g_current_shell->cwd : "/", name, out_path, sizeof(out_path));
         }
     }
     if (!to_stdout) {

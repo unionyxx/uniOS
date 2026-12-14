@@ -1,3 +1,6 @@
+#include <dir.h>
+#include <path.h>
+
 #include "shell_internal.h"
 
 char pipe_buffer_a[PIPE_BUFFER_SIZE];
@@ -653,24 +656,18 @@ static int collect_file_matches(const char *token, CompletionMatch *matches, int
         shell_resolve_path(dir_token, resolved_dir);
     resolved_dir[sizeof(resolved_dir) - 1] = '\0';
 
-    int fd = open(resolved_dir, O_RDONLY);
-    if (fd < 0)
+    Dir dir;
+    if (!dir_open(&dir, resolved_dir))
         return 0;
 
     int count = 0;
-    char name[256] = {};
-    while (count < max_matches && syscall3(SYS_GETDENTS, (uint64_t)fd, (uint64_t)name, 0) == 0) {
-        if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0)
-            continue;
+    while (count < max_matches && dir_next(&dir)) {
+        const char *name = dir.name;
         if (!starts_with(name, base))
             continue;
 
         char full_path[512];
-        strncpy(full_path, resolved_dir, sizeof(full_path) - 1);
-        full_path[sizeof(full_path) - 1] = '\0';
-        if (full_path[strlen(full_path) - 1] != '/')
-            strncat(full_path, "/", sizeof(full_path) - strlen(full_path) - 1);
-        strncat(full_path, name, sizeof(full_path) - strlen(full_path) - 1);
+        path_join(resolved_dir, name, full_path, sizeof(full_path));
 
         bool is_dir = false;
         shell_path_exists(full_path, &is_dir);
@@ -679,7 +676,7 @@ static int collect_file_matches(const char *token, CompletionMatch *matches, int
         matches[count].is_dir = is_dir;
         count++;
     }
-    close(fd);
+    dir_close(&dir);
     return count;
 }
 

@@ -54,6 +54,11 @@ int exec(const char *path)
     return (int)syscall1(SYS_EXEC, (uint64_t)path);
 }
 
+int getpid(void)
+{
+    return (int)syscall0(SYS_GETPID);
+}
+
 int waitpid(int pid, int *status)
 {
     return (int)syscall3(SYS_WAIT4, (uint64_t)pid, (uint64_t)status, 0);

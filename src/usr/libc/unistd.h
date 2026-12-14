@@ -1,11 +1,13 @@
 #pragma once
 #include <stddef.h>
+#include <stdint.h>
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
 void exit(int status);
+int getpid(void);
 int read(int fd, void *buf, size_t count);
 int write(int fd, const void *buf, size_t count);
 int open(const char *pathname, int flags, ...);
@@ -52,6 +54,14 @@ uint64_t get_utc_epoch(void);
 uint64_t get_uptime(void);
 uint64_t get_ticks(void);
 uint64_t get_tsc_freq(void);
+/* Raw timestamp counter: a smooth sub-tick timebase for animation (the clock
+ * dial). get_tsc_freq returns its frequency in MHz, 0 when unavailable. */
+static inline uint64_t get_tsc(void)
+{
+    uint32_t lo, hi;
+    __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
+    return (uint64_t)lo | ((uint64_t)hi << 32);
+}
 int getrandom(void *buf, size_t len);
 void sleep_ms(uint32_t ms);
 void sleep_until_ticks(uint64_t deadline_ticks);
