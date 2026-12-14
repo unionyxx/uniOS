@@ -102,14 +102,12 @@ static void fb_putchar(char c)
         g_debug_x = MARGIN;
         g_debug_y += LINE_HEIGHT;
     } else {
+        // Draw into the current target only. With double buffering on that is
+        // the RAM backbuffer, and klog flushes the dirty region to the screen
+        // with a single swap. Blitting every glyph straight into write-combined
+        // VRAM as well (and scrolling VRAM in place, which reads it back
+        // uncached) roughly doubled the work and stalled on WC reads.
         gfx_draw_char(g_debug_x, g_debug_y, c, g_current_color);
-
-        extern bool g_gfx_double_buffered;
-        extern uint32_t *g_front_buffer;
-        if (g_gfx_double_buffered && g_front_buffer) {
-            gfx_draw_char_to_buffer(g_front_buffer, g_debug_x, g_debug_y, c, g_current_color);
-        }
-
         g_debug_x += 9;
         if (g_debug_x >= gfx_get_width() - MARGIN) {
             g_debug_x = MARGIN;
@@ -118,12 +116,6 @@ static void fb_putchar(char c)
     }
     if (g_debug_y >= gfx_get_height() - LINE_HEIGHT) {
         gfx_scroll_up(LINE_HEIGHT, g_theme->term_bg);
-
-        extern bool g_gfx_double_buffered;
-        extern uint32_t *g_front_buffer;
-        if (g_gfx_double_buffered && g_front_buffer) {
-            gfx_scroll_up_buffer(g_front_buffer, LINE_HEIGHT, g_theme->term_bg);
-        }
         g_debug_y -= LINE_HEIGHT;
     }
 }
@@ -336,6 +328,7 @@ void kprintf(const char *fmt, ...)
     g_current_color = g_theme->text_primary;
     emit_formatted(debug_sink_char, nullptr, fmt, args);
     va_end(args);
+    gfx_swap_buffers();
     spinlock_release_irqrestore(&g_debug_lock, flags);
 }
 
@@ -349,6 +342,7 @@ void kprintf_color(uint32_t color, const char *fmt, ...)
     emit_formatted(debug_sink_char, nullptr, fmt, args);
     g_current_color = old;
     va_end(args);
+    gfx_swap_buffers();
     spinlock_release_irqrestore(&g_debug_lock, flags);
 }
 
@@ -466,6 +460,9 @@ void klog(LogModule mod, LogLevel level, const char *, const char *fmt, ...)
         g_current_color = old_color;
     }
 
+    // Present the message: copy the backbuffer dirty region to the screen in
+    // one write-combined-friendly pass instead of per-glyph VRAM blits.
+    gfx_swap_buffers();
     spinlock_release_irqrestore(&g_debug_lock, flags);
 }
 

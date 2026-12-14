@@ -75,7 +75,17 @@ endif
 if not kernel_source_paths.contains('src/kernel/fs/memfd.cpp')
   kernel_source_paths += ['src/kernel/fs/memfd.cpp']
 endif
-kernel_sources = files(kernel_source_paths)
+# The framebuffer glyph/blit/scroll path is the boot-log hot loop. It is split
+# into its own archive below so it can be compiled at -O2 even in debug builds,
+# where the rest of the kernel stays -O0 for debuggability.
+kernel_video_source = 'src/drivers/video/framebuffer.cpp'
+kernel_source_paths_nonvideo = []
+foreach p : kernel_source_paths
+  if p != kernel_video_source
+    kernel_source_paths_nonvideo += p
+  endif
+endforeach
+kernel_sources = files(kernel_source_paths_nonvideo)
 
 kernel_inc = include_directories('include', 'src')
 user_inc = include_directories('include', 'src/usr/libc')
@@ -177,9 +187,23 @@ kernel_archive = static_library(
   nasm_args : ['-f', 'elf64'],
 )
 
+# Framebuffer hot path at -O2 in every buildtype (debug keeps -g and -DDEBUG).
+kernel_video_args = ['-O2']
+if build_is_debug
+  kernel_video_args += ['-g', '-DDEBUG']
+else
+  kernel_video_args += ['-DNDEBUG']
+endif
+kernel_video_objs = static_library(
+  'kernel_video_objs',
+  [kernel_video_source],
+  include_directories : kernel_inc,
+  cpp_args : kernel_common_args + kernel_video_args,
+)
+
 kernel = custom_target(
   'kernel',
-  input : [kernel_archive, linker_script],
+  input : [kernel_archive, kernel_video_objs, linker_script],
   output : 'kernel.elf',
   command : [
     ld_lld,
@@ -200,6 +224,7 @@ kernel = custom_target(
     '--gc-sections',
     '--whole-archive',
     kernel_archive,
+    kernel_video_objs,
     '--no-whole-archive',
   ],
 )

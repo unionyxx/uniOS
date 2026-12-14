@@ -244,24 +244,72 @@ static inline void gfx_copy_line_wc_aware(uint32_t *dst, const uint32_t *src, ui
     }
 }
 
-static uint32_t g_font_mask[256][8];
-static bool g_font_mask_initialized = false;
-
-static void init_font_mask()
+// Precomputed per-glyph-row blit tables, built once from font8x16. Two forms:
+//
+//  - Spans: the runs of set pixels in a row. The transparent (fg-only) blit
+//    fills just those runs, so it never reads the destination and never touches
+//    background pixels. That keeps it safe to aim straight at write-combined
+//    VRAM, where a read-modify-write would stall on an uncached read.
+//  - Lanes: each row expanded to four 64-bit words, each holding two 32-bit
+//    pixel lanes (8 pixels x 32bpp = 256 bits). The opaque (fg+bg) blit is then
+//    four branchless stores per row, (mask & fg) | (~mask & bg), instead of
+//    eight per-pixel mask tests.
+//
+// A row of 8 pixels has at most 4 set runs (10101010), so 4 spans always fit.
+struct GlyphRowSpans
 {
-    if (g_font_mask_initialized)
+    uint8_t count;
+    uint8_t start[4];
+    uint8_t len[4];
+};
+static GlyphRowSpans g_glyph_spans[256][16];
+static uint64_t g_glyph_lanes[256][16][4];
+static bool g_glyph_tables_initialized = false;
+
+static void init_glyph_tables()
+{
+    if (g_glyph_tables_initialized)
         return;
-    for (int i = 0; i < 256; i++) {
-        g_font_mask[i][0] = (i & 0x80) ? 0xFFFFFFFF : 0;
-        g_font_mask[i][1] = (i & 0x40) ? 0xFFFFFFFF : 0;
-        g_font_mask[i][2] = (i & 0x20) ? 0xFFFFFFFF : 0;
-        g_font_mask[i][3] = (i & 0x10) ? 0xFFFFFFFF : 0;
-        g_font_mask[i][4] = (i & 0x08) ? 0xFFFFFFFF : 0;
-        g_font_mask[i][5] = (i & 0x04) ? 0xFFFFFFFF : 0;
-        g_font_mask[i][6] = (i & 0x02) ? 0xFFFFFFFF : 0;
-        g_font_mask[i][7] = (i & 0x01) ? 0xFFFFFFFF : 0;
+    for (int c = 0; c < 256; c++) {
+        for (int row = 0; row < 16; row++) {
+            uint8_t bits = font8x16[c][row];
+
+            GlyphRowSpans &spans = g_glyph_spans[c][row];
+            spans.count = 0;
+            int col = 0;
+            while (col < 8) {
+                if (!(bits & (0x80u >> col))) {
+                    col++;
+                    continue;
+                }
+                int start = col;
+                while (col < 8 && (bits & (0x80u >> col)))
+                    col++;
+                spans.start[spans.count] = static_cast<uint8_t>(start);
+                spans.len[spans.count] = static_cast<uint8_t>(col - start);
+                spans.count++;
+            }
+
+            uint64_t lanes[4] = {0, 0, 0, 0};
+            for (int p = 0; p < 8; p++) {
+                uint64_t lane = (bits & (0x80u >> p)) ? 0xFFFFFFFFull : 0ull;
+                lanes[p / 2] |= lane << ((p % 2) * 32);
+            }
+            g_glyph_lanes[c][row][0] = lanes[0];
+            g_glyph_lanes[c][row][1] = lanes[1];
+            g_glyph_lanes[c][row][2] = lanes[2];
+            g_glyph_lanes[c][row][3] = lanes[3];
+        }
     }
-    g_font_mask_initialized = true;
+    g_glyph_tables_initialized = true;
+}
+
+// Unaligned 64-bit store of two identical pixels. x86 permits unaligned GPR
+// stores; -fno-strict-aliasing makes the uint32_t*->uint64_t* pun legal.
+static inline void store_pixel_pair(uint32_t *dst, uint64_t pair)
+{
+    // cppcheck-suppress dangerousTypeCast
+    *reinterpret_cast<uint64_t *>(dst) = pair;
 }
 
 void gfx_init(const BootFramebuffer *fb)
@@ -284,7 +332,7 @@ void gfx_init(const BootFramebuffer *fb)
         return;
     }
 
-    init_font_mask();
+    init_glyph_tables();
 
     framebuffer = fb;
     g_front_buffer = (uint32_t *)fb->address;
@@ -817,47 +865,43 @@ void gfx_draw_char_to_buffer(uint32_t *buf, int32_t x, int32_t y, char c, uint32
         y >= (int32_t)target_height || (int64_t)x + 8 <= 0 || (int64_t)y + 16 <= 0)
         return;
 
-    init_font_mask();
+    init_glyph_tables();
 
-    const uint8_t *glyph = font8x16[(uint8_t)c];
+    const GlyphRowSpans *glyph = g_glyph_spans[static_cast<uint8_t>(c)];
     uint32_t pitch_u32 = target_pitch_u32;
+    uint64_t color64 = (static_cast<uint64_t>(color) << 32) | color;
 
     for (int row = 0; row < 16; row++) {
         int32_t py = y + row;
         if (py < 0 || py >= (int32_t)target_height)
             continue;
 
-        uint32_t *row_ptr = buf + (static_cast<uint32_t>(py) * pitch_u32);
-        uint8_t bits = glyph[row];
-        if (!bits)
+        const GlyphRowSpans &spans = glyph[row];
+        if (!spans.count)
             continue;
 
+        uint32_t *row_ptr = buf + (static_cast<uint32_t>(py) * pitch_u32);
+
         if (x >= 0 && x + 8 <= (int32_t)target_width) {
-            const uint32_t *mask = g_font_mask[bits];
             uint32_t *dst = row_ptr + static_cast<uint32_t>(x);
-            if (mask[0])
-                dst[0] = color;
-            if (mask[1])
-                dst[1] = color;
-            if (mask[2])
-                dst[2] = color;
-            if (mask[3])
-                dst[3] = color;
-            if (mask[4])
-                dst[4] = color;
-            if (mask[5])
-                dst[5] = color;
-            if (mask[6])
-                dst[6] = color;
-            if (mask[7])
-                dst[7] = color;
+            for (int i = 0; i < spans.count; i++) {
+                uint32_t *p = dst + spans.start[i];
+                uint32_t n = spans.len[i];
+                uint32_t j = 0;
+                for (; j + 2 <= n; j += 2)
+                    store_pixel_pair(p + j, color64);
+                if (j < n)
+                    p[j] = color;
+            }
             continue;
         }
 
-        for (int col = 0; col < 8; col++) {
-            int32_t px = x + col;
-            if (px >= 0 && px < (int32_t)target_width && ((bits >> (7 - col)) & 1u))
-                row_ptr[static_cast<uint32_t>(px)] = color;
+        for (int i = 0; i < spans.count; i++) {
+            for (uint32_t k = 0; k < spans.len[i]; k++) {
+                int32_t px = x + spans.start[i] + static_cast<int32_t>(k);
+                if (px >= 0 && px < (int32_t)target_width)
+                    row_ptr[static_cast<uint32_t>(px)] = color;
+            }
         }
     }
 }
@@ -877,10 +921,12 @@ void gfx_draw_char_fixed(int32_t x, int32_t y, char c, uint32_t fg, uint32_t bg)
         x >= (int32_t)target_width || y >= (int32_t)target_height || (int64_t)x + 8 <= 0 || (int64_t)y + 16 <= 0)
         return;
 
-    init_font_mask();
+    init_glyph_tables();
 
-    const uint8_t *glyph = font8x16[(uint8_t)c];
+    const uint8_t *glyph = font8x16[static_cast<uint8_t>(c)];
     uint32_t pitch_u32 = target_pitch_u32;
+    uint64_t fg64 = (static_cast<uint64_t>(fg) << 32) | fg;
+    uint64_t bg64 = (static_cast<uint64_t>(bg) << 32) | bg;
 
     for (int row = 0; row < 16; row++) {
         int32_t py = y + row;
@@ -888,21 +934,17 @@ void gfx_draw_char_fixed(int32_t x, int32_t y, char c, uint32_t fg, uint32_t bg)
             continue;
 
         uint32_t *row_ptr = target_buffer + (static_cast<uint32_t>(py) * pitch_u32);
-        uint8_t bits = glyph[row];
         if (x >= 0 && x + 8 <= (int32_t)target_width) {
-            const uint32_t *mask = g_font_mask[bits];
+            const uint64_t *lanes = g_glyph_lanes[static_cast<uint8_t>(c)][row];
             uint32_t *dst = row_ptr + static_cast<uint32_t>(x);
-            dst[0] = (mask[0] & fg) | (~mask[0] & bg);
-            dst[1] = (mask[1] & fg) | (~mask[1] & bg);
-            dst[2] = (mask[2] & fg) | (~mask[2] & bg);
-            dst[3] = (mask[3] & fg) | (~mask[3] & bg);
-            dst[4] = (mask[4] & fg) | (~mask[4] & bg);
-            dst[5] = (mask[5] & fg) | (~mask[5] & bg);
-            dst[6] = (mask[6] & fg) | (~mask[6] & bg);
-            dst[7] = (mask[7] & fg) | (~mask[7] & bg);
+            store_pixel_pair(dst, (lanes[0] & fg64) | (~lanes[0] & bg64));
+            store_pixel_pair(dst + 2, (lanes[1] & fg64) | (~lanes[1] & bg64));
+            store_pixel_pair(dst + 4, (lanes[2] & fg64) | (~lanes[2] & bg64));
+            store_pixel_pair(dst + 6, (lanes[3] & fg64) | (~lanes[3] & bg64));
             continue;
         }
 
+        uint8_t bits = glyph[row];
         for (int col = 0; col < 8; col++) {
             int32_t px = x + col;
             if (px >= 0 && px < (int32_t)target_width)
