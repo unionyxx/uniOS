@@ -268,6 +268,7 @@ libc = static_library(
     'src/usr/libc/stdlib.c',
     'src/usr/libc/string.c',
     'src/usr/libc/stdio.c',
+    'src/usr/libc/textedit.c',
     'src/usr/libc/socket.c',
     'src/usr/libc/log.c',
     'src/usr/libc/math.c',
@@ -837,6 +838,11 @@ if qemu.found() and ovmf_code != '' and fs.exists(ovmf_code)
     qemu_smoke_success_args += [
       '--success', 'font self-test: PASS',
     ]
+    # The shared text-editing core's invariant self-test (cursor/selection,
+    # word movement, clipboard transfer, capacity clamping).
+    qemu_smoke_success_args += [
+      '--success', 'textedit self-test: PASS',
+    ]
   endif
   qemu_smoke_fail_args = [
     '--fail',
@@ -854,6 +860,7 @@ if qemu.found() and ovmf_code != '' and fs.exists(ovmf_code)
       '--fail', 'tls=FAIL',
       '--fail', 'task teardown audit: FAIL',
       '--fail', 'font self-test: FAIL',
+      '--fail', 'textedit self-test: FAIL',
       # Idle-loop poll-stage irq leak: the debug probe in kmain warns once
       # per offending stage and recovers; a leak must fail, not hang.
       '--fail', 'idle: interrupts disabled',

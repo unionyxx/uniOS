@@ -1,3 +1,5 @@
+#include <textedit.h>
+
 #include "../libgui/gui_pixops.h"
 #include "wm_damage.h"
 #include "wm_input.h"
@@ -76,6 +78,10 @@ Registry *wm_bootstrap()
         LOG_INFO("wm", "font self-test: %s", font_ok ? "PASS" : "FAIL");
         if (!font_ok)
             LOG_ERROR("wm", "font rasterizer self-test failed; text rendering may be corrupt");
+        bool textedit_ok = textedit_self_test();
+        LOG_INFO("wm", "textedit self-test: %s", textedit_ok ? "PASS" : "FAIL");
+        if (!textedit_ok)
+            LOG_ERROR("wm", "text editing core self-test failed; input fields may misbehave");
     }
     g_control_center.network_enabled = runtime_settings.ethernet_enabled;
     g_control_center.animations_enabled = runtime_settings.animations_enabled;
