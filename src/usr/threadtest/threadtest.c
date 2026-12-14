@@ -5,6 +5,7 @@
 // cycles anchor each producer delay to the consumer's announced park instead
 // of relying on scheduling latency.
 
+#include <errno.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -157,7 +158,7 @@ static void *cond_consumer(void *arg)
         g_wait_cycle = i;
         while (g_cond_items == 0) {
             int err = pthread_cond_timedwait(&g_cond, &g_cond_mutex, g_cond_deadline_ms[i]);
-            if (err == -110)
+            if (err == ETIMEDOUT)
                 g_cond_timeouts[i]++;
             else if (err == 0)
                 g_cond_wakes[i]++;
@@ -366,8 +367,8 @@ static bool scenario_join(void)
     }
 
     int status = 0;
-    int wait_rc = waitpid((int)tids[0], &status);
-    if (wait_rc != -1) {
+    int wait_rc = waitpid((int)tids[0], &status, 0);
+    if (wait_rc != -1 || errno != ECHILD) {
         LOG_ERROR(LOG_SCOPE, "scenario join: a joined tid is still waitable: %d", wait_rc);
         return false;
     }
@@ -426,8 +427,8 @@ static bool scenario_detach(void)
     pthread_mutex_unlock(&g_detach_mutex);
 
     int status = 0;
-    int wait_rc = waitpid((int)tid, &status);
-    if (wait_rc != -1) {
+    int wait_rc = waitpid((int)tid, &status, 0);
+    if (wait_rc != -1 || errno != ECHILD) {
         LOG_ERROR(LOG_SCOPE, "scenario detach: the detached tid is still waitable: %d", wait_rc);
         return false;
     }
@@ -524,7 +525,7 @@ static bool scenario_tls(void)
     pthread_mutex_lock(&g_tls_mutex);
     while (g_tls_completed < TLS_THREADS) {
         int err = pthread_cond_timedwait(&g_tls_cond, &g_tls_mutex, HANDSHAKE_TIMEOUT_MS);
-        if (err == -110)
+        if (err == ETIMEDOUT)
             break; /* a full handshake deadline passed with no completion */
     }
     const bool completed = (g_tls_completed == TLS_THREADS);

@@ -548,7 +548,7 @@ static bool copy_directory_tree(const char *src, const char *dst, int depth, cha
         snprintf(error, error_size, "destination already exists");
         return false;
     }
-    if (mkdir(dst) != 0) {
+    if (mkdir(dst, 0755) != 0) {
         dir_close(&dir);
         snprintf(error, error_size, "mkdir failed for %s", dst);
         return false;
@@ -889,7 +889,7 @@ static bool ensure_place_directory(AppState *state, const char *path)
         set_status(state, "Folder is unavailable until storage is writable");
         return false;
     }
-    if (mkdir(path) == 0 && stat(path, &st) == 0 && st.is_dir)
+    if (mkdir(path, 0755) == 0 && stat(path, &st) == 0 && st.is_dir)
         return true;
     set_status(state, "Failed to prepare user folder");
     return false;
@@ -1019,7 +1019,7 @@ static bool confirm_dialog(AppState *state)
         } else {
             char path[512];
             path_join(state->current_path, input, path, sizeof(path));
-            if (mkdir(path) == 0) {
+            if (mkdir(path, 0755) == 0) {
                 set_status(state, "Folder created");
                 load_directory(state);
             } else {

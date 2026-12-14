@@ -267,7 +267,9 @@ libc = static_library(
   'uni_libc',
   [
     'src/usr/libc/cxx.cpp',
+    'src/usr/libc/errno.c',
     'src/usr/libc/unistd.c',
+    'src/usr/libc/dirent.c',
     'src/usr/libc/stdlib.c',
     'src/usr/libc/string.c',
     'src/usr/libc/stdio.c',

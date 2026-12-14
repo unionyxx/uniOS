@@ -1,5 +1,6 @@
 #include "pthread.h"
 
+#include <errno.h>
 #include <stdint.h>
 #include <sys/mman.h>
 #include <uapi/syscalls.h>
@@ -30,15 +31,16 @@ int pthread_create(pthread_t *thread, const void *attr, void *(*fn)(void *), voi
     (void)attr;
 
     if (!thread || !fn)
-        return -22; // EINVAL
+        return EINVAL;
 
     uint8_t *base = mmap(NULL, (size_t)PTHREAD_MAP_SIZE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (base == MAP_FAILED)
-        return -12; // ENOMEM
+        return errno;
 
     if (mprotect(base, (size_t)PTHREAD_GUARD_SIZE, PROT_NONE) != 0) {
+        const int err = errno;
         munmap(base, (size_t)PTHREAD_MAP_SIZE);
-        return -12; // ENOMEM
+        return err;
     }
 
     uint64_t top = (uint64_t)(uintptr_t)base + PTHREAD_MAP_SIZE;
@@ -53,7 +55,7 @@ int pthread_create(pthread_t *thread, const void *attr, void *(*fn)(void *), voi
                                     (uint64_t)(uintptr_t)base, PTHREAD_MAP_SIZE);
     if (tid < 0) {
         munmap(base, (size_t)PTHREAD_MAP_SIZE);
-        return (int)tid;
+        return (int)-tid; // the raw call answers -errno
     }
 
     *thread = (pthread_t)tid;
@@ -62,11 +64,18 @@ int pthread_create(pthread_t *thread, const void *attr, void *(*fn)(void *), voi
 
 int pthread_join(pthread_t thread, void **retval)
 {
-    int status = 0;
-    if (waitpid((int)thread, &status) < 0)
-        return -10; // ECHILD: not a joinable child of this process
+    // The kernel waits for the thread and hands back the full 64-bit value
+    // it passed to pthread_exit; EINTR is retried so a signal cannot make
+    // the join fail with the thread still running.
+    uint64_t value = 0;
+    int64_t r;
+    do {
+        r = (int64_t)syscall2(SYS_THREAD_JOIN, thread, (uint64_t)&value);
+    } while (r == -EINTR);
+    if (r < 0)
+        return (int)-r;
     if (retval)
-        *retval = (void *)(intptr_t)status;
+        *retval = (void *)(uintptr_t)value;
     return 0;
 }
 
@@ -80,7 +89,8 @@ void pthread_exit(void *retval)
 
 int pthread_detach(pthread_t thread)
 {
-    return (int)syscall1(SYS_THREAD_DETACH, thread);
+    const int64_t r = (int64_t)syscall1(SYS_THREAD_DETACH, thread);
+    return r < 0 ? (int)-r : 0;
 }
 
 pthread_t pthread_self(void)
@@ -112,7 +122,7 @@ int pthread_mutex_init(pthread_mutex_t *mutex, const void *attr)
 {
     (void)attr;
     if (!mutex)
-        return -22; // EINVAL
+        return EINVAL;
     mutex->state = 0;
     return 0;
 }
@@ -152,7 +162,7 @@ int pthread_mutex_unlock(pthread_mutex_t *mutex)
      * no state change) reports the error instead of waking. */
     uint32_t prev = __sync_lock_test_and_set(&mutex->state, 0u);
     if (prev == 0u)
-        return -1; // EPERM: the mutex was not held
+        return EPERM; // the mutex was not held
     if (prev == 2u)
         futex(&mutex->state, FUTEX_WAKE, 1u);
     return 0;
@@ -162,14 +172,14 @@ int pthread_mutex_trylock(pthread_mutex_t *mutex)
 {
     if (__sync_val_compare_and_swap(&mutex->state, 0u, 1u) == 0u)
         return 0;
-    return -16; // EBUSY
+    return EBUSY;
 }
 
 int pthread_cond_init(pthread_cond_t *cond, const void *attr)
 {
     (void)attr;
     if (!cond)
-        return -22; // EINVAL
+        return EINVAL;
     cond->seq = 0;
     return 0;
 }
@@ -190,16 +200,19 @@ int pthread_cond_timedwait(pthread_cond_t *cond, pthread_mutex_t *mutex, uint64_
     uint32_t seq = cond->seq;
     pthread_mutex_unlock(mutex);
     int err = futex_wait_timeout(&cond->seq, seq, timeout_ms);
-    int lock_err = pthread_mutex_lock(mutex);
+    const int lock_err = pthread_mutex_lock(mutex);
     if (lock_err != 0)
         return lock_err;
-    /* Only the kernel deadline walker reports -110. EAGAIN and EINTR both
-     * end as a successful (possibly spurious) wait - the caller re-checks
-     * its predicate. -28 means the timed-wait table was full and the wait
-     * never started: propagate it, or a saturated table silently turns
-     * the caller's deadline loop into a busy spin. */
-    if (err == -110 || err == -28)
-        return err;
+    /* Only the kernel deadline walker reports ETIMEDOUT. EAGAIN and EINTR
+     * both end as a successful (possibly spurious) wait - the caller
+     * re-checks its predicate. ENOSPC means the timed-wait registry refused
+     * the registration and the wait never started: propagate it, or a
+     * refused wait silently turns the caller's deadline loop into a busy
+     * spin. */
+    if (err == -ETIMEDOUT)
+        return ETIMEDOUT;
+    if (err == -ENOSPC)
+        return ENOSPC;
     return 0;
 }
 
@@ -227,7 +240,7 @@ int pthread_cond_broadcast(pthread_cond_t *cond)
 int pthread_once(pthread_once_t *once, void (*fn)(void))
 {
     if (!once || !fn)
-        return -22; // EINVAL
+        return EINVAL;
     if (*once == 2u) {
         /* Acquire pair for the initializer's release, so fn's writes are
          * visible before anything this thread does after the call. */
@@ -267,7 +280,7 @@ int pthread_rwlock_init(pthread_rwlock_t *rwlock, const void *attr)
 {
     (void)attr;
     if (!rwlock)
-        return -22; // EINVAL
+        return EINVAL;
     rwlock->state = 0;
     return 0;
 }
@@ -309,7 +322,7 @@ int pthread_rwlock_tryrdlock(pthread_rwlock_t *rwlock)
     for (;;) {
         uint32_t state = rwlock->state;
         if (state & (RWLOCK_WRITER | RWLOCK_WWAIT))
-            return -16; // EBUSY
+            return EBUSY;
         if (__sync_val_compare_and_swap(&rwlock->state, state, state + 1u) == state)
             return 0;
     }
@@ -320,7 +333,7 @@ int pthread_rwlock_trywrlock(pthread_rwlock_t *rwlock)
     for (;;) {
         uint32_t state = rwlock->state;
         if (state & (RWLOCK_RD_MASK | RWLOCK_WRITER))
-            return -16; // EBUSY
+            return EBUSY;
         if (__sync_val_compare_and_swap(&rwlock->state, state, RWLOCK_WRITER) == state)
             return 0;
     }
@@ -345,7 +358,7 @@ int pthread_rwlock_unlock(pthread_rwlock_t *rwlock)
         return 0;
     }
     if ((state & RWLOCK_RD_MASK) == 0u)
-        return -1; // EPERM: not read-held (no owner tracking to say more)
+        return EPERM; // not read-held (no owner tracking to say more)
     /* The subtraction cannot borrow into the writer bits: read-held means
      * the low field is nonzero, and the high bits only change under their
      * own CAS rules. */

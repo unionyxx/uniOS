@@ -1,3 +1,4 @@
+#include <errno.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1769,15 +1770,17 @@ static void preferences_event(App *app, const Event *ev)
                         app_invalidate_all(app);
                         app_commit(app);
 
+                        errno = 0;
                         const int r = net_renew();
+                        const int renew_err = r < 0 ? errno : 0;
                         refresh_network_status(state);
                         if (r == 0)
                             snprintf(state->status, sizeof(state->status), "DHCP lease renewed");
-                        else if (r == -16)
+                        else if (renew_err == EBUSY)
                             snprintf(state->status, sizeof(state->status), "A renew is already in progress");
-                        else if (r == -19)
+                        else if (renew_err == ENODEV)
                             snprintf(state->status, sizeof(state->status), "No network device");
-                        else if (r == -11)
+                        else if (renew_err == EAGAIN)
                             snprintf(state->status, sizeof(state->status), "Network not initialized yet");
                         else
                             snprintf(state->status, sizeof(state->status), "DHCP renew failed (no ACK)");

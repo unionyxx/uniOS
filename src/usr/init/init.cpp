@@ -1,4 +1,5 @@
-#include <uapi/fs.h>
+#include <errno.h>
+#include <sys/wait.h>
 #include <uapi/gui.h>
 #include <uapi/syscalls.h>
 
@@ -130,26 +131,28 @@ extern "C" int main(int argc, char **argv)
 
     int status = 0;
     while (true) {
-        int pid = waitpid(-1, &status);
+        int pid = waitpid(-1, &status, 0);
         if (pid < 0) {
+            if (errno == EINTR)
+                continue;
             sleep_ms(250);
             continue;
         }
 
         if (pid == wm_pid) {
-            LOG_WARN("init", "Window Manager exited with status %d; restarting desktop", status);
+            LOG_WARN("init", "Window Manager exited with status %d; restarting desktop", WEXITSTATUS(status));
             wm_pid = -1;
             terminate_child(menubar_pid, "Menu Bar");
             terminate_child(dock_pid, "Dock");
             start_desktop_until_ready(wm_pid, menubar_pid, dock_pid);
         } else if (pid == menubar_pid) {
-            LOG_WARN("init", "Menu Bar exited with status %d; restarting", status);
+            LOG_WARN("init", "Menu Bar exited with status %d; restarting", WEXITSTATUS(status));
             menubar_pid = spawn_process("Menu Bar", "/bin/menubar.elf");
         } else if (pid == dock_pid) {
-            LOG_WARN("init", "Dock exited with status %d; restarting", status);
+            LOG_WARN("init", "Dock exited with status %d; restarting", WEXITSTATUS(status));
             dock_pid = spawn_process("Dock", "/bin/dock.elf");
         } else {
-            LOG_INFO("init", "Child pid %d exited with status %d", pid, status);
+            LOG_INFO("init", "Child pid %d exited with status %d", pid, WEXITSTATUS(status));
         }
 
         sleep_ms(50);

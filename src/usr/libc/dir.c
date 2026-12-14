@@ -1,34 +1,32 @@
 #include "dir.h"
 
-#include <stdint.h>
+#include <dirent.h>
 #include <string.h>
-#include <uapi/syscalls.h>
-
-#include "syscall.h"
-#include "unistd.h"
 
 bool dir_open(Dir *d, const char *path)
 {
-    d->fd = open(path, O_RDONLY);
+    d->dir = opendir(path);
     d->name[0] = '\0';
-    return d->fd >= 0;
+    d->is_dir = false;
+    return d->dir != NULL;
 }
 
 bool dir_next(Dir *d)
 {
-    if (d->fd < 0)
+    if (!d->dir)
         return false;
-    while (syscall3(SYS_GETDENTS, (uint64_t)d->fd, (uint64_t)d->name, 0) == 0) {
-        if (strcmp(d->name, ".") != 0 && strcmp(d->name, "..") != 0)
-            return true;
-    }
-    return false;
+    struct dirent *entry = readdir(d->dir);
+    if (!entry)
+        return false;
+    strlcpy(d->name, entry->d_name, sizeof(d->name));
+    d->is_dir = entry->d_type == DT_DIR;
+    return true;
 }
 
 void dir_close(Dir *d)
 {
-    if (d->fd >= 0) {
-        close(d->fd);
-        d->fd = -1;
+    if (d->dir) {
+        closedir(d->dir);
+        d->dir = NULL;
     }
 }

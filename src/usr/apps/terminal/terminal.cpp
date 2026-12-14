@@ -1831,7 +1831,7 @@ extern "C" int main(int argc, char **argv)
                     run.shell_alive = false;
                     // Reap the child so it does not linger as a zombie for
                     // the terminal's remaining lifetime.
-                    waitpid(run.shell_pid, nullptr);
+                    waitpid(run.shell_pid, nullptr, 0);
                     term.write_string("\r\n[Process completed]\r\n");
                     run.needs_render = true;
                     saw_event = true;

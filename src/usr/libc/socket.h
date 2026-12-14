@@ -1,6 +1,7 @@
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
+#include <sys/types.h>
 #include <uapi/syscalls_ext.h>
 #include <unistd.h>
 
@@ -11,8 +12,6 @@ extern "C" {
 #define AF_INET 2
 #define SOCK_STREAM 1
 #define SOCK_DGRAM 2
-
-typedef uint32_t socklen_t;
 
 struct in_addr
 {

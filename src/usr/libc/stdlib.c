@@ -1,11 +1,11 @@
 #include "stdlib.h"
 
+#include <errno.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <uapi/syscalls.h>
-
-#include "syscall.h"
 
 #define PAGE_SIZE 4096
 #define ALLOC_ALIGNMENT 16
@@ -94,8 +94,8 @@ static AllocRegion *region_create(size_t min_payload, int dedicated)
     if (mapped_size == 0 || mapped_size < block_overhead())
         return NULL;
 
-    void *base = (void *)syscall6(SYS_MMAP, 0, mapped_size, 3, 34, (uint64_t)-1, 0);
-    if ((uint64_t)base == (uint64_t)-1)
+    void *base = mmap(NULL, mapped_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (base == MAP_FAILED)
         return NULL;
 
     AllocRegion *region = (AllocRegion *)base;
@@ -237,7 +237,7 @@ void free(void *ptr)
 
     size_t mapped_size = region->mapped_size;
     region_unlink(region);
-    syscall2(SYS_MUNMAP, (uint64_t)region, mapped_size);
+    munmap(region, mapped_size);
 }
 
 void *calloc(size_t nmemb, size_t size)

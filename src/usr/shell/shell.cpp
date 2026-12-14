@@ -1,5 +1,7 @@
 #include <dir.h>
+#include <errno.h>
 #include <path.h>
+#include <sys/wait.h>
 
 #include "shell_internal.h"
 
@@ -38,15 +40,25 @@ bool shell_sigint_take()
     return true;
 }
 
+// Exit status for a child's wait status: the exit code, or 128 plus the
+// signal for a death by signal (the usual shell convention).
+static int shell_exit_status(int status)
+{
+    return WIFSIGNALED(status) ? 128 + WTERMSIG(status) : WEXITSTATUS(status);
+}
+
 // Waits for a foreground child, retrying after EINTR so the SIGINT handler
-// can kill the child and the wait still reaps it.
+// can kill the child and the wait still reaps it. *status receives the
+// child's exit status.
 static int shell_wait_foreground(int pid, int *status)
 {
     shell_foreground_pid = pid;
     int rc;
     do {
-        rc = waitpid(pid, status);
-    } while (rc == -4); // -EINTR: handler ran, retry the wait
+        rc = waitpid(pid, status, 0);
+    } while (rc < 0 && errno == EINTR); // a handler ran: retry the wait
+    if (rc >= 0 && status)
+        *status = shell_exit_status(*status);
     shell_foreground_pid = 0;
     return rc;
 }
@@ -930,14 +942,23 @@ bool execute_pipeline(char *line)
             execute_single_command(cmds[i], nullptr);
             exit(0);
         }
+        if (pids[i] < 0) {
+            // The stages already started keep the pipeline's input end
+            // open, so they see EOF once every write end below is closed.
+            printf("shell: fork failed\n");
+            pids[i] = -1;
+        }
     }
 
     for (int i = 0; i < 2 * (num_cmds - 1); i++)
         close(pipefds[i]);
+    int status = 0;
     for (int i = 0; i < num_cmds; i++) {
-        int status;
-        shell_wait_foreground(pids[i], &status);
+        if (pids[i] > 0)
+            shell_wait_foreground(pids[i], &status);
     }
+    // The pipeline's status is its last stage's.
+    shell_set_status(status);
 
     return true;
 }

@@ -1,13 +1,19 @@
 #include "unistd.h"
 
+#include <errno.h>
 #include <stdarg.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <sys/epoll.h>
 #include <sys/mman.h>
+#include <sys/uio.h>
+#include <uapi/dirent.h>
+#include <uapi/fcntl.h>
 #include <uapi/fs.h>
+#include <uapi/stat.h>
 #include <uapi/syscalls.h>
 
+#include "err.h"
 #include "syscall.h"
 
 void exit(int status)
@@ -17,106 +23,217 @@ void exit(int status)
         ; // Should never reach here
 }
 
+void _exit(int status)
+{
+    exit(status);
+}
+
 int write(int fd, const void *buf, size_t count)
 {
-    return (int)syscall3(SYS_WRITE, (uint64_t)fd, (uint64_t)buf, count);
+    return ret_int((int64_t)syscall3(SYS_WRITE, (uint64_t)fd, (uint64_t)buf, count));
 }
 
 int read(int fd, void *buf, size_t count)
 {
-    return (int)syscall3(SYS_READ, (uint64_t)fd, (uint64_t)buf, count);
+    return ret_int((int64_t)syscall3(SYS_READ, (uint64_t)fd, (uint64_t)buf, count));
+}
+
+ssize_t readv(int fd, const struct iovec *iov, int iovcnt)
+{
+    return ret_i64((int64_t)syscall3(SYS_READV, (uint64_t)fd, (uint64_t)iov, (uint64_t)iovcnt));
+}
+
+ssize_t writev(int fd, const struct iovec *iov, int iovcnt)
+{
+    return ret_i64((int64_t)syscall3(SYS_WRITEV, (uint64_t)fd, (uint64_t)iov, (uint64_t)iovcnt));
+}
+
+ssize_t pread(int fd, void *buf, size_t count, off_t offset)
+{
+    return ret_i64((int64_t)syscall4(SYS_PREAD64, (uint64_t)fd, (uint64_t)buf, count, (uint64_t)offset));
+}
+
+ssize_t pwrite(int fd, const void *buf, size_t count, off_t offset)
+{
+    return ret_i64((int64_t)syscall4(SYS_PWRITE64, (uint64_t)fd, (uint64_t)buf, count, (uint64_t)offset));
 }
 
 int open(const char *pathname, int flags, ...)
 {
-    uint64_t mode = 0;
-    if (flags & O_CREAT) {
+    // The mode argument exists only with O_CREAT (and O_TMPFILE); reading it
+    // unconditionally would consume a nonexistent variadic argument.
+    mode_t mode = 0;
+    if (flags & (O_CREAT | O_TMPFILE)) {
         va_list ap;
         va_start(ap, flags);
-        mode = (uint64_t)(unsigned)va_arg(ap, int);
+        mode = va_arg(ap, int);
         va_end(ap);
     }
-    return (int)syscall3(SYS_OPEN, (uint64_t)pathname, (uint64_t)flags, mode);
+    return ret_int((int64_t)syscall3(SYS_OPEN, (uint64_t)pathname, (uint64_t)flags, (uint64_t)mode));
 }
 
-void close(int fd)
+int close(int fd)
 {
-    syscall1(SYS_CLOSE, (uint64_t)fd);
+    return ret_int((int64_t)syscall1(SYS_CLOSE, (uint64_t)fd));
 }
 
-int fork(void)
+int dup(int oldfd)
 {
-    return (int)syscall1(SYS_FORK, 0);
-}
-
-int exec(const char *path)
-{
-    return (int)syscall1(SYS_EXEC, (uint64_t)path);
-}
-
-int getpid(void)
-{
-    return (int)syscall0(SYS_GETPID);
-}
-
-int waitpid(int pid, int *status)
-{
-    return (int)syscall3(SYS_WAIT4, (uint64_t)pid, (uint64_t)status, 0);
-}
-
-int waitpid_nohang(int pid, int *status)
-{
-    return (int)syscall3(SYS_WAIT4, (uint64_t)pid, (uint64_t)status, WNOHANG);
-}
-
-int mkdir(const char *pathname)
-{
-    return (int)syscall1(SYS_MKDIR, (uint64_t)pathname);
-}
-
-int unlink(const char *pathname)
-{
-    return (int)syscall1(SYS_UNLINK, (uint64_t)pathname);
-}
-
-int rmdir(const char *pathname)
-{
-    return (int)syscall1(SYS_RMDIR, (uint64_t)pathname);
-}
-
-int rename(const char *oldpath, const char *newpath)
-{
-    return (int)syscall2(SYS_RENAME, (uint64_t)oldpath, (uint64_t)newpath);
-}
-
-void yield(void)
-{
-    syscall1(SYS_YIELD, 0);
+    return ret_int((int64_t)syscall1(SYS_DUP, (uint64_t)oldfd));
 }
 
 int dup2(int oldfd, int newfd)
 {
-    return (int)syscall2(SYS_DUP2, (uint64_t)oldfd, (uint64_t)newfd);
+    return ret_int((int64_t)syscall2(SYS_DUP2, (uint64_t)oldfd, (uint64_t)newfd));
+}
+
+int fcntl(int fd, int cmd, ...)
+{
+    uint64_t arg = 0;
+    // F_DUPFD, F_DUPFD_CLOEXEC, F_SETFD and F_SETFL take an int; F_GETFD,
+    // F_GETFL and unknown commands take none.
+    if (cmd != F_GETFD && cmd != F_GETFL) {
+        va_list ap;
+        va_start(ap, cmd);
+        arg = (uint64_t)va_arg(ap, int);
+        va_end(ap);
+    }
+    return ret_int((int64_t)syscall3(SYS_FCNTL, (uint64_t)fd, (uint64_t)cmd, arg));
 }
 
 int pipe(int pipefd[2])
 {
-    return (int)syscall1(SYS_PIPE, (uint64_t)pipefd);
+    return ret_int((int64_t)syscall1(SYS_PIPE, (uint64_t)pipefd));
 }
 
-int get_procs(struct ProcessInfo *out, size_t max_count)
+ssize_t lseek(int fd, off_t offset, int whence)
 {
-    return (int)syscall2(SYS_GETPROCS, (uint64_t)out, (uint64_t)max_count);
+    return ret_i64((int64_t)syscall3(SYS_LSEEK, (uint64_t)fd, (uint64_t)offset, (uint64_t)whence));
+}
+
+ssize_t getdents64(int fd, void *dirp, size_t count)
+{
+    return ret_i64((int64_t)syscall3(SYS_GETDENTS64, (uint64_t)fd, (uint64_t)dirp, count));
+}
+
+int ftruncate(int fd, off_t length)
+{
+    return ret_int((int64_t)syscall2(SYS_FTRUNCATE, (uint64_t)fd, (uint64_t)length));
+}
+
+int chdir(const char *path)
+{
+    return ret_int((int64_t)syscall1(SYS_CHDIR, (uint64_t)path));
+}
+
+// POSIX getcwd: with a null buffer the caller asks for the size (the kernel
+// answers the needed length); otherwise the path is copied and `buf` returned.
+char *getcwd(char *buf, size_t size)
+{
+    if (!buf) {
+        int64_t len = (int64_t)syscall2(SYS_GETCWD, 0, 0);
+        if (len < 0) {
+            errno = (int)-len;
+            return NULL;
+        }
+        return (char *)(uintptr_t)len;
+    }
+    int64_t res = (int64_t)syscall2(SYS_GETCWD, (uint64_t)buf, size);
+    if (res < 0) {
+        errno = (int)-res;
+        return NULL;
+    }
+    return buf;
+}
+
+int fork(void)
+{
+    return ret_int((int64_t)syscall1(SYS_FORK, 0));
+}
+
+int exec(const char *path)
+{
+    return ret_int((int64_t)syscall1(SYS_EXEC, (uint64_t)path));
+}
+
+pid_t getpid(void)
+{
+    return (pid_t)syscall0(SYS_GETPID);
+}
+
+pid_t gettid(void)
+{
+    return (pid_t)syscall0(SYS_GETTID);
+}
+
+pid_t getppid(void)
+{
+    return (pid_t)syscall0(SYS_GETPPID);
+}
+
+pid_t waitpid(pid_t pid, int *status, int options)
+{
+    return ret_int((int64_t)syscall3(SYS_WAIT4, (uint64_t)(int64_t)pid, (uint64_t)status, (uint64_t)options));
+}
+
+int waitpid_nohang(int pid, int *status)
+{
+    return waitpid(pid, status, WNOHANG);
+}
+
+int mkdir(const char *pathname, mode_t mode)
+{
+    return ret_int((int64_t)syscall2(SYS_MKDIR, (uint64_t)pathname, (uint64_t)mode));
+}
+
+int creat(const char *pathname, mode_t mode)
+{
+    return open(pathname, O_WRONLY | O_CREAT | O_TRUNC, mode);
+}
+
+int unlink(const char *pathname)
+{
+    return ret_int((int64_t)syscall1(SYS_UNLINK, (uint64_t)pathname));
+}
+
+int rmdir(const char *pathname)
+{
+    return ret_int((int64_t)syscall1(SYS_RMDIR, (uint64_t)pathname));
+}
+
+int rename(const char *oldpath, const char *newpath)
+{
+    return ret_int((int64_t)syscall2(SYS_RENAME, (uint64_t)oldpath, (uint64_t)newpath));
+}
+
+int sched_yield(void)
+{
+    return (int)syscall1(SYS_YIELD, 0);
+}
+
+void yield(void)
+{
+    sched_yield();
+}
+
+pid_t wait(int *status)
+{
+    return waitpid(-1, status, 0);
 }
 
 int stat(const char *path, struct VNodeStat *buf)
 {
-    return (int)syscall2(SYS_STAT, (uint64_t)path, (uint64_t)buf);
+    return ret_int((int64_t)syscall2(SYS_STAT, (uint64_t)path, (uint64_t)buf));
+}
+
+int fstat(int fd, struct stat *buf)
+{
+    return ret_int((int64_t)syscall2(SYS_FSTAT, (uint64_t)fd, (uint64_t)buf));
 }
 
 int get_volumes(struct VolumeInfo *out, size_t max_count)
 {
-    return (int)syscall2(SYS_GETVOLUMES, (uint64_t)out, (uint64_t)max_count);
+    return ret_int((int64_t)syscall2(SYS_GETVOLUMES, (uint64_t)out, (uint64_t)max_count));
 }
 
 int get_storage_mode(void)
@@ -126,42 +243,42 @@ int get_storage_mode(void)
 
 int set_storage_mode(int mode)
 {
-    return (int)syscall1(SYS_STORAGE_SET_MODE, (uint64_t)mode);
+    return ret_int((int64_t)syscall1(SYS_STORAGE_SET_MODE, (uint64_t)mode));
 }
 
 int input_enum_devices(InputDeviceInfo *out, size_t max_count)
 {
-    return (int)syscall2(SYS_INPUT_ENUM_DEVICES, (uint64_t)out, (uint64_t)max_count);
+    return ret_int((int64_t)syscall2(SYS_INPUT_ENUM_DEVICES, (uint64_t)out, (uint64_t)max_count));
 }
 
 int input_set_pointer_speed(uint32_t multiplier)
 {
-    return (int)syscall1(SYS_INPUT_SET_POINTER_SPEED, (uint64_t)multiplier);
+    return ret_int((int64_t)syscall1(SYS_INPUT_SET_POINTER_SPEED, (uint64_t)multiplier));
 }
 
 int input_set_repeat_rate(uint32_t delay_ms, uint32_t rate_ms)
 {
-    return (int)syscall2(SYS_INPUT_SET_REPEAT_RATE, (uint64_t)delay_ms, (uint64_t)rate_ms);
+    return ret_int((int64_t)syscall2(SYS_INPUT_SET_REPEAT_RATE, (uint64_t)delay_ms, (uint64_t)rate_ms));
 }
 
 int input_set_device_enabled(uint32_t id, int enabled)
 {
-    return (int)syscall2(SYS_INPUT_SET_DEVICE_ENABLED, (uint64_t)id, (uint64_t)enabled);
+    return ret_int((int64_t)syscall2(SYS_INPUT_SET_DEVICE_ENABLED, (uint64_t)id, (uint64_t)enabled));
 }
 
 int get_time(struct SysTime *time)
 {
-    return (int)syscall1(SYS_GETTIME, (uint64_t)time);
+    return ret_int((int64_t)syscall1(SYS_GETTIME, (uint64_t)time));
 }
 
 int set_time(uint64_t utc_epoch)
 {
-    return (int)syscall1(SYS_SET_TIME, utc_epoch);
+    return ret_int((int64_t)syscall1(SYS_SET_TIME, utc_epoch));
 }
 
 int set_timezone(int32_t offset_minutes)
 {
-    return (int)syscall1(SYS_SET_TIMEZONE, (uint64_t)(int64_t)offset_minutes);
+    return ret_int((int64_t)syscall1(SYS_SET_TIMEZONE, (uint64_t)(int64_t)offset_minutes));
 }
 
 uint64_t get_utc_epoch(void)
@@ -191,19 +308,24 @@ void sleep_until_ticks(uint64_t deadline_ticks)
         syscall1(SYS_SLEEP_MS, deadline_ticks - now);
 }
 
+int get_procs(struct ProcessInfo *out, size_t max_count)
+{
+    return ret_int((int64_t)syscall2(SYS_GETPROCS, (uint64_t)out, (uint64_t)max_count));
+}
+
 int get_meminfo(struct MemInfo *info)
 {
-    return (int)syscall1(SYS_GETMEMINFO, (uint64_t)info);
+    return ret_int((int64_t)syscall1(SYS_GETMEMINFO, (uint64_t)info));
 }
 
 int get_sysinfo(struct SystemProfile *info)
 {
-    return (int)syscall1(SYS_GETSYSINFO, (uint64_t)info);
+    return ret_int((int64_t)syscall1(SYS_GETSYSINFO, (uint64_t)info));
 }
 
 int fb_info(uint32_t *info)
 {
-    return (int)syscall1(SYS_FB_INFO, (uint64_t)info);
+    return ret_int((int64_t)syscall1(SYS_FB_INFO, (uint64_t)info));
 }
 
 void *fb_mmap(void)
@@ -228,47 +350,48 @@ void fb_blit_rect(const void *buffer, uint32_t x, uint32_t y, uint32_t w, uint32
 
 int display_get_caps(struct DisplayCaps *caps)
 {
-    return (int)syscall1(SYS_DISPLAY_GET_CAPS, (uint64_t)caps);
+    return ret_int((int64_t)syscall1(SYS_DISPLAY_GET_CAPS, (uint64_t)caps));
 }
 
 int display_get_status(struct DisplayStatus *status)
 {
-    return (int)syscall1(SYS_DISPLAY_GET_STATUS, (uint64_t)status);
+    return ret_int((int64_t)syscall1(SYS_DISPLAY_GET_STATUS, (uint64_t)status));
 }
 
 int display_query_connectors(struct DisplayConnectorInfo *out, size_t max_count)
 {
-    return (int)syscall2(SYS_DISPLAY_QUERY_CONNECTORS, (uint64_t)out, (uint64_t)max_count);
+    return ret_int((int64_t)syscall2(SYS_DISPLAY_QUERY_CONNECTORS, (uint64_t)out, (uint64_t)max_count));
 }
 
 int display_get_modes(uint32_t connector_id, struct DisplayMode *out, size_t max_count)
 {
-    return (int)syscall3(SYS_DISPLAY_GET_MODES, (uint64_t)connector_id, (uint64_t)out, (uint64_t)max_count);
+    return ret_int(
+        (int64_t)syscall3(SYS_DISPLAY_GET_MODES, (uint64_t)connector_id, (uint64_t)out, (uint64_t)max_count));
 }
 
 int display_set_mode(const struct DisplayMode *mode)
 {
-    return (int)syscall1(SYS_DISPLAY_SET_MODE, (uint64_t)mode);
+    return ret_int((int64_t)syscall1(SYS_DISPLAY_SET_MODE, (uint64_t)mode));
 }
 
 int display_atomic_commit(const struct DisplayAtomicRequest *request)
 {
-    return (int)syscall1(SYS_DISPLAY_ATOMIC_COMMIT, (uint64_t)request);
+    return ret_int((int64_t)syscall1(SYS_DISPLAY_ATOMIC_COMMIT, (uint64_t)request));
 }
 
 int display_buffer_create(struct DisplayBufferCreate *request)
 {
-    return (int)syscall1(SYS_DISPLAY_BUFFER_CREATE, (uint64_t)request);
+    return ret_int((int64_t)syscall1(SYS_DISPLAY_BUFFER_CREATE, (uint64_t)request));
 }
 
 int display_buffer_map(struct DisplayBufferMap *request)
 {
-    return (int)syscall1(SYS_DISPLAY_BUFFER_MAP, (uint64_t)request);
+    return ret_int((int64_t)syscall1(SYS_DISPLAY_BUFFER_MAP, (uint64_t)request));
 }
 
 int display_buffer_destroy(DisplayBufferHandle handle)
 {
-    return (int)syscall1(SYS_DISPLAY_BUFFER_DESTROY, (uint64_t)handle);
+    return ret_int((int64_t)syscall1(SYS_DISPLAY_BUFFER_DESTROY, (uint64_t)handle));
 }
 
 uint32_t display_present(const struct DisplayPresentRequest *req)
@@ -288,19 +411,19 @@ uint32_t display_wait(void)
 
 int display_wait_event(struct DisplayEvent *event)
 {
-    return (int)syscall2(SYS_DISPLAY_EVENT_WAIT, (uint64_t)event, (uint64_t)-1);
+    return ret_int((int64_t)syscall2(SYS_DISPLAY_EVENT_WAIT, (uint64_t)event, (uint64_t)-1));
 }
 
 int display_wait_event_timeout_ms(struct DisplayEvent *event, uint32_t timeout_ms)
 {
     if (timeout_ms == 0)
         timeout_ms = 1;
-    return (int)syscall2(SYS_DISPLAY_EVENT_WAIT, (uint64_t)event, (uint64_t)timeout_ms);
+    return ret_int((int64_t)syscall2(SYS_DISPLAY_EVENT_WAIT, (uint64_t)event, (uint64_t)timeout_ms));
 }
 
 int display_poll_event(struct DisplayEvent *event)
 {
-    return (int)syscall2(SYS_DISPLAY_EVENT_WAIT, (uint64_t)event, 0);
+    return ret_int((int64_t)syscall2(SYS_DISPLAY_EVENT_WAIT, (uint64_t)event, 0));
 }
 
 uint64_t get_tsc_freq(void)
@@ -310,7 +433,7 @@ uint64_t get_tsc_freq(void)
 
 int getrandom(void *buf, size_t len)
 {
-    return (int)syscall2(SYS_GETRANDOM, (uint64_t)buf, (uint64_t)len);
+    return ret_int((int64_t)syscall2(SYS_GETRANDOM, (uint64_t)buf, (uint64_t)len));
 }
 
 int get_event(struct Event *ev)
@@ -320,12 +443,12 @@ int get_event(struct Event *ev)
 
 int wait_event(struct Event *ev)
 {
-    return (int)syscall2(SYS_GET_EVENT, (uint64_t)ev, 1);
+    return ret_int((int64_t)syscall2(SYS_GET_EVENT, (uint64_t)ev, 1));
 }
 
 int poll_event(struct Event *ev)
 {
-    return (int)syscall2(SYS_GET_EVENT, (uint64_t)ev, 0);
+    return ret_int((int64_t)syscall2(SYS_GET_EVENT, (uint64_t)ev, 0));
 }
 
 void sound_play(const char *path)
@@ -335,7 +458,7 @@ void sound_play(const char *path)
 
 int64_t sound_write(const void *data, uint32_t size)
 {
-    return (int64_t)syscall2(SYS_SOUND_WRITE, (uint64_t)data, (uint64_t)size);
+    return ret_i64((int64_t)syscall2(SYS_SOUND_WRITE, (uint64_t)data, (uint64_t)size));
 }
 
 void sound_config(uint32_t sample_rate, uint8_t channels, uint8_t bits_per_sample)
@@ -343,10 +466,10 @@ void sound_config(uint32_t sample_rate, uint8_t channels, uint8_t bits_per_sampl
     syscall3(SYS_SOUND_CONFIG, (uint64_t)sample_rate, (uint64_t)channels, (uint64_t)bits_per_sample);
 }
 
-int64_t sound_stream_open(uint32_t sample_rate, uint32_t channels, uint32_t bits_per_sample)
+int sound_stream_open(uint32_t sample_rate, uint32_t channels, uint32_t bits_per_sample)
 {
-    return (int64_t)syscall3(SYS_SOUND_STREAM_OPEN, (uint64_t)sample_rate, (uint64_t)channels,
-                             (uint64_t)bits_per_sample);
+    return ret_int(
+        (int64_t)syscall3(SYS_SOUND_STREAM_OPEN, (uint64_t)sample_rate, (uint64_t)channels, (uint64_t)bits_per_sample));
 }
 
 void sound_stream_end(void)
@@ -369,24 +492,19 @@ void sound_resume(void)
     syscall0(SYS_SOUND_RESUME);
 }
 
-int64_t sound_status(struct sound_status *out)
+int sound_status(struct sound_status *out)
 {
-    return (int64_t)syscall1(SYS_SOUND_STATUS, (uint64_t)out);
+    return ret_int((int64_t)syscall1(SYS_SOUND_STATUS, (uint64_t)out));
 }
 
-int64_t sound_volume(uint32_t level)
+int sound_volume(uint32_t level)
 {
-    return (int64_t)syscall1(SYS_SOUND_VOLUME, (uint64_t)level);
+    return ret_int((int64_t)syscall1(SYS_SOUND_VOLUME, (uint64_t)level));
 }
 
-int64_t lseek(int fd, int64_t offset, int whence)
+int kill(pid_t pid, int sig)
 {
-    return (int64_t)syscall3(SYS_LSEEK, (uint64_t)fd, (uint64_t)offset, (uint64_t)whence);
-}
-
-int kill(int pid, int sig)
-{
-    return (int)syscall2(SYS_KILL, (uint64_t)pid, (uint64_t)sig);
+    return ret_int((int64_t)syscall2(SYS_KILL, (uint64_t)(int64_t)pid, (uint64_t)sig));
 }
 
 extern void __sigret(void);
@@ -396,48 +514,55 @@ int sigaction(int signum, const struct sigaction *act, struct sigaction *oldact)
     if (act) {
         struct sigaction k_act = *act;
         k_act.sa_restorer = __sigret;
-        return (int)syscall3(SYS_SIGACTION, (uint64_t)signum, (uint64_t)&k_act, (uint64_t)oldact);
+        return ret_int((int64_t)syscall3(SYS_SIGACTION, (uint64_t)signum, (uint64_t)&k_act, (uint64_t)oldact));
     }
-    return (int)syscall3(SYS_SIGACTION, (uint64_t)signum, 0, (uint64_t)oldact);
+    return ret_int((int64_t)syscall3(SYS_SIGACTION, (uint64_t)signum, 0, (uint64_t)oldact));
 }
 
 int epoll_create(int size)
 {
-    return (int)syscall1(SYS_EPOLL_CREATE, (uint64_t)size);
+    return ret_int((int64_t)syscall1(SYS_EPOLL_CREATE, (uint64_t)size));
 }
 
 int epoll_ctl(int epfd, int op, int fd, struct epoll_event *event)
 {
-    return (int)syscall6(SYS_EPOLL_CTL, (uint64_t)epfd, (uint64_t)op, (uint64_t)fd, (uint64_t)event, 0, 0);
+    return ret_int((int64_t)syscall4(SYS_EPOLL_CTL, (uint64_t)epfd, (uint64_t)op, (uint64_t)fd, (uint64_t)event));
 }
 
 int epoll_wait(int epfd, struct epoll_event *events, int maxevents, int timeout)
 {
-    return (int)syscall6(SYS_EPOLL_WAIT, (uint64_t)epfd, (uint64_t)events, (uint64_t)maxevents, (uint64_t)timeout, 0,
-                         0);
+    return ret_int(
+        (int64_t)syscall4(SYS_EPOLL_WAIT, (uint64_t)epfd, (uint64_t)events, (uint64_t)maxevents, (uint64_t)timeout));
 }
 
 int mprotect(void *addr, size_t len, int prot)
 {
-    return (int)syscall3(SYS_MPROTECT, (uint64_t)addr, (uint64_t)len, (uint64_t)prot);
+    return ret_int((int64_t)syscall3(SYS_MPROTECT, (uint64_t)addr, (uint64_t)len, (uint64_t)prot));
 }
 
-void *mmap(void *addr, size_t length, int prot, int flags, int fd, int64_t offset)
+void *mmap(void *addr, size_t length, int prot, int flags, int fd, off_t offset)
 {
-    return (void *)syscall6(SYS_MMAP, (uint64_t)addr, (uint64_t)length, (uint64_t)prot, (uint64_t)flags, (uint64_t)fd,
-                            (uint64_t)offset);
+    uint64_t res = syscall6(SYS_MMAP, (uint64_t)addr, (uint64_t)length, (uint64_t)prot, (uint64_t)flags,
+                            (uint64_t)(int64_t)fd, (uint64_t)offset);
+    if (is_err(res)) {
+        errno = -(int)(int64_t)res;
+        return MAP_FAILED;
+    }
+    return (void *)res;
 }
 
 int munmap(void *addr, size_t length)
 {
-    return (int)syscall2(SYS_MUNMAP, (uint64_t)addr, (uint64_t)length);
+    return ret_int((int64_t)syscall2(SYS_MUNMAP, (uint64_t)addr, (uint64_t)length));
 }
 
 int memfd_create(const char *name, unsigned int flags)
 {
-    return (int)syscall2(SYS_MEMFD_CREATE, (uint64_t)name, (uint64_t)flags);
+    return ret_int((int64_t)syscall2(SYS_MEMFD_CREATE, (uint64_t)name, (uint64_t)flags));
 }
 
+// Raw futex and thread-creation entry points: they answer -errno (the
+// pthread layer turns that into its own error codes).
 int futex(volatile uint32_t *uaddr, int op, uint32_t val)
 {
     /* arg4 must be explicit: syscall3 does not zero r10, and the kernel
@@ -459,19 +584,19 @@ int thread_create(void (*fn)(void), void *arg, void *stack_addr)
     return (int)syscall6(SYS_THREAD_CREATE, (uint64_t)fn, (uint64_t)arg, (uint64_t)stack_addr, 0, 0, 0);
 }
 
-int ftruncate(int fd, uint64_t size)
+int fd_transfer(pid_t target_pid, int fd)
 {
-    return (int)syscall2(SYS_FTRUNCATE, (uint64_t)fd, size);
-}
-
-int fd_transfer(uint64_t target_pid, int fd)
-{
-    return (int)syscall2(SYS_FD_TRANSFER, target_pid, (uint64_t)fd);
+    return ret_int((int64_t)syscall2(SYS_FD_TRANSFER, (uint64_t)(int64_t)target_pid, (uint64_t)fd));
 }
 
 int64_t fsize(int fd)
 {
-    return (int64_t)syscall1(SYS_FSIZE, (uint64_t)fd);
+    uint64_t res = syscall1(SYS_FSIZE, (uint64_t)fd);
+    if (res == (uint64_t)-1) {
+        errno = EBADF;
+        return -1;
+    }
+    return (int64_t)res;
 }
 
 void sync(void)

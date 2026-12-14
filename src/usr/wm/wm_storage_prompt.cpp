@@ -128,7 +128,7 @@ void ensure_default_user_storage_layout()
     for (auto d : dirs) {
         if (stat(d.c, &st) == 0 && st.is_dir)
             continue;
-        mkdir(d.c);
+        mkdir(d.c, 0755);
     }
     ensure_default_storage_file(SYSTEM_CONFIG_PATH, SYSTEM_BOOTSTRAP_CONFIG_PATH);
     ensure_default_storage_file(WALLPAPER_CONFIG_PATH, WALLPAPER_BOOTSTRAP_CONFIG_PATH);

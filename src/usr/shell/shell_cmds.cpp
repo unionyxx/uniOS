@@ -1,8 +1,10 @@
 #include <dir.h>
+#include <errno.h>
 #include <ntp.h>
 #include <path.h>
 #include <socket.h>
 #include <stdlib.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <uapi/sysinfo.h>
 
@@ -306,7 +308,7 @@ void cmd_mkdir(const char *dirname)
     }
     char resolved[256];
     shell_resolve_path(dirname, resolved);
-    if (mkdir(resolved) != 0) {
+    if (mkdir(resolved, 0755) != 0) {
         printf("mkdir: failed to create directory '%s'\n", dirname);
         set_status(1);
     }
@@ -482,7 +484,7 @@ void cmd_exec(const char *args)
         exit(-1);
     } else if (pid > 0) {
         int status;
-        waitpid(pid, &status);
+        waitpid(pid, &status, 0);
     } else {
         printf("fork failed\n");
     }
@@ -1510,7 +1512,9 @@ void cmd_ping(const char *target)
     uint32_t received = 0;
     for (int i = 0; i < count; i++) {
         uint32_t rtt = 0;
+        errno = 0;
         const int r = ping_host(ip, 2000, &rtt);
+        const int ping_err = r < 0 ? errno : 0;
         if (r == 0) {
             received++;
             sum_rtt += rtt;
@@ -1520,11 +1524,11 @@ void cmd_ping(const char *target)
                 max_rtt = rtt;
             printf("64 bytes from %u.%u.%u.%u: seq=%d rtt=%ums\n", ip & 0xFF, (ip >> 8) & 0xFF, (ip >> 16) & 0xFF,
                    (ip >> 24) & 0xFF, i, rtt);
-        } else if (r == -110) {
+        } else if (ping_err == ETIMEDOUT) {
             printf("64 bytes from %u.%u.%u.%u: seq=%d timeout\n", ip & 0xFF, (ip >> 8) & 0xFF, (ip >> 16) & 0xFF,
                    (ip >> 24) & 0xFF, i);
         } else {
-            printf("ping: probe failed (errno %d)\n", -r);
+            printf("ping: probe failed (errno %d)\n", ping_err);
         }
         if (i + 1 < count)
             sleep_ms(500);
@@ -1828,7 +1832,7 @@ void cmd_fetch(const char *args)
         }
         struct VNodeStat data_st;
         if (stat("/data", &data_st) == 0 && data_st.is_dir) {
-            mkdir("/data/Downloads");
+            mkdir("/data/Downloads", 0755);
             path_join("/data/Downloads", name, out_path, sizeof(out_path));
         } else {
             printf("fetch: /data unavailable, writing to current directory\n");
@@ -1950,7 +1954,9 @@ void cmd_ifconfig()
 
 void cmd_dhcp_request()
 {
+    errno = 0;
     const int r = net_renew();
+    const int renew_err = r < 0 ? errno : 0;
     if (r == 0) {
         NetStatus st;
         if (net_status(&st) == 0 && st.ip != 0)
@@ -1958,13 +1964,13 @@ void cmd_dhcp_request()
                    (st.ip >> 24) & 0xFF);
         else
             printf("dhcp: lease renewed\n");
-    } else if (r == -11) {
+    } else if (renew_err == EAGAIN) {
         printf("dhcp: network not initialized yet\n");
         set_status(1);
-    } else if (r == -16) {
+    } else if (renew_err == EBUSY) {
         printf("dhcp: a renew is already in progress\n");
         set_status(1);
-    } else if (r == -19) {
+    } else if (renew_err == ENODEV) {
         printf("dhcp: no network device\n");
         set_status(1);
     } else {

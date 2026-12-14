@@ -1,38 +1,62 @@
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
+#include <sys/epoll.h>
+#include <sys/types.h>
+#include <uapi/fcntl.h>
+#include <uapi/stat.h>
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
+/* ---- Processes ---------------------------------------------------------- */
+
 void exit(int status);
-int getpid(void);
+void _exit(int status);
+pid_t fork(void);
+int exec(const char *path);
+pid_t getpid(void);
+pid_t gettid(void);
+pid_t getppid(void);
+/* Status encoding and WUNTRACED-style options: see <sys/wait.h>. Blocking
+ * waits fail with EINTR when a signal is delivered; retry the wait after
+ * the handler runs. */
+pid_t waitpid(pid_t pid, int *status, int options);
+pid_t wait(int *status);
+int kill(pid_t pid, int sig);
+int sched_yield(void);
+void yield(void); // older name of sched_yield
+
+/* ---- Descriptors and files ---------------------------------------------- */
+
 int read(int fd, void *buf, size_t count);
 int write(int fd, const void *buf, size_t count);
 int open(const char *pathname, int flags, ...);
-void close(int fd);
-int fork(void);
-int exec(const char *path);
-/* Blocking waits return -4 (EINTR) when a signal is delivered; retry the wait
- * after the handler runs. read() on a pipe or stdin reports EINTR the same way. */
-int waitpid(int pid, int *status);
+int close(int fd);
+int dup(int oldfd);
+int dup2(int oldfd, int newfd);
+int fcntl(int fd, int cmd, ...);
+int pipe(int pipefd[2]);
+int64_t lseek(int fd, off_t offset, int whence);
+int ftruncate(int fd, off_t length);
+int chdir(const char *path);
+char *getcwd(char *buf, size_t size);
+ssize_t getdents64(int fd, void *dirp, size_t count);
+
 int waitpid_nohang(int pid, int *status);
-int mkdir(const char *pathname);
+int mkdir(const char *pathname, mode_t mode);
 int unlink(const char *pathname);
 int rmdir(const char *pathname);
 int rename(const char *oldpath, const char *newpath);
-void yield(void);
-int dup2(int oldfd, int newfd);
-int pipe(int pipefd[2]);
 #include <uapi/signal.h>
 int sigaction(int signum, const struct sigaction *act, struct sigaction *oldact);
-int kill(int pid, int sig);
 
 #include <uapi/display.h>
 #include <uapi/fs.h>
 #include <uapi/input.h>
 int stat(const char *path, struct VNodeStat *buf);
+int fstat(int fd, struct stat *buf);
 int get_volumes(struct VolumeInfo *out, size_t max_count);
 int get_storage_mode(void);
 int set_storage_mode(int mode);
@@ -88,7 +112,6 @@ uint32_t display_wait(void);
 int display_wait_event(struct DisplayEvent *event);
 int display_wait_event_timeout_ms(struct DisplayEvent *event, uint32_t timeout_ms);
 int display_poll_event(struct DisplayEvent *event);
-uint64_t get_tsc_freq(void);
 int get_event(struct Event *ev);
 int wait_event(struct Event *ev);
 int poll_event(struct Event *ev);
@@ -99,24 +122,31 @@ void sound_play(const char *path);
 // Negative return = error.
 int64_t sound_write(const void *data, uint32_t size);
 void sound_config(uint32_t sample_rate, uint8_t channels, uint8_t bits_per_sample);
-int64_t sound_stream_open(uint32_t sample_rate, uint32_t channels, uint32_t bits_per_sample);
+int sound_stream_open(uint32_t sample_rate, uint32_t channels, uint32_t bits_per_sample);
 void sound_stream_end(void);
 void sound_stop(void);
 void sound_pause(void);
 void sound_resume(void);
-int64_t sound_status(struct sound_status *out);
-int64_t sound_volume(uint32_t level);
-int64_t lseek(int fd, int64_t offset, int whence);
+int sound_status(struct sound_status *out);
+int sound_volume(uint32_t level);
 
+/* ---- Memory, events, threads (kernel -errno convention for the raw calls) -- */
+
+/* epoll_create/ctl/wait: <sys/epoll.h> */
+int mprotect(void *addr, size_t len, int prot);
+void *mmap(void *addr, size_t length, int prot, int flags, int fd, off_t offset);
+int munmap(void *addr, size_t length);
+int memfd_create(const char *name, unsigned int flags);
+/* Raw futex calls answer -errno. */
 int futex(volatile uint32_t *uaddr, int op, uint32_t val);
 /* Timed FUTEX_WAIT: parks unless *uaddr != expected; timeout_ms of 0 waits
  * forever, expiry returns -110 (ETIMEDOUT), a full kernel timed-wait table
  * returns -28 (ENOSPC), a pending fatal signal kills the wait and returns
  * -4 (EINTR). */
 int futex_wait_timeout(volatile uint32_t *uaddr, uint32_t expected, uint64_t timeout_ms);
+/* Raw thread creation with a caller-managed stack; answers -errno. */
 int thread_create(void (*fn)(void), void *arg, void *stack_addr);
-int ftruncate(int fd, uint64_t size);
-int fd_transfer(uint64_t target_pid, int fd);
+int fd_transfer(pid_t target_pid, int fd);
 int64_t fsize(int fd);
 void sync(void);
 
