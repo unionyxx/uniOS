@@ -5,13 +5,11 @@
 #include <string.h>
 #include <uapi/event.h>
 #include <uapi/fs.h>
-#include <uapi/syscalls.h>
 #include <unistd.h>
 
 #include "../../libapp/app.h"
 #include "../../libapp/widgets.h"
 #include "../../libc/config_utils.h"
-#include "../../libc/syscall.h"
 #include "../../libc/vec.h"
 #include "../../libgui/gui.h"
 #include "../../libmedia/media_image.h"
@@ -749,11 +747,7 @@ static void close_menu(AppState *state)
 
 static void refresh_volumes(AppState *state)
 {
-    Registry *registry = gui_registry();
-    if (registry && registry->storage_mode <= STORAGE_MODE_WRITABLE)
-        state->storage_mode = (int)registry->storage_mode;
-    else
-        state->storage_mode = get_storage_mode();
+    state->storage_mode = gui_storage_mode();
     if (state->storage_mode < STORAGE_MODE_OFF || state->storage_mode > STORAGE_MODE_WRITABLE)
         state->storage_mode = STORAGE_MODE_READ_ONLY;
     state->volume_count = get_volumes(state->volumes, MAX_VOLUMES);
@@ -2269,10 +2263,7 @@ static void files_idle(App *app)
     FilesApp *st = (FilesApp *)app_user(app);
     AppState *state = &st->state;
 
-    Registry *registry = gui_registry();
-    int current_storage_mode =
-        registry && registry->storage_mode <= STORAGE_MODE_WRITABLE ? (int)registry->storage_mode : get_storage_mode();
-    if (current_storage_mode != state->storage_mode) {
+    if (gui_storage_mode() != state->storage_mode) {
         refresh_volumes(state);
         select_default_location(state, false);
         app_invalidate_all(state->app);
@@ -2280,7 +2271,7 @@ static void files_idle(App *app)
 
     // The menubar model tracks selection, view toggles and mounted volumes;
     // keep it fresh while this window owns the focus.
-    if (app_focused(app) && registry && registry->focused_owner_pid == (uint32_t)syscall1(SYS_GETPID, 0))
+    if (app_is_active(app))
         files_publish_menus(state);
 }
 
@@ -2634,6 +2625,17 @@ static void files_event(App *app, const Event *ev)
     }
 }
 
+// Registry-backed seeding runs once the window exists: volume list, storage
+// mode and the default location all read the shared registry.
+static void files_init(App *app)
+{
+    FilesApp *st = (FilesApp *)app_user(app);
+    AppState *state = &st->state;
+    state->app = app;
+    refresh_volumes(state);
+    select_default_location(state, true);
+}
+
 extern "C" int main()
 {
     static FilesApp st = {};
@@ -2645,8 +2647,6 @@ extern "C" int main()
     state->menu_target_row = -1;
     state->menu_target_volume = -1;
     state->volume_home = true;
-    app_invalidate_all(state->app);
-    state->storage_mode = STORAGE_MODE_READ_ONLY;
     state->mouse_x = -1;
     state->mouse_y = -1;
     state->have_mouse = false;
@@ -2655,8 +2655,6 @@ extern "C" int main()
     state->hover_region = -1; // 0 is a valid region key (first row)
     state->show_sidebar = app_setting_load_int("files_sidebar", 1) != 0;
     state->icon_view = app_setting_load_int("files_view_mode", 1) != 0;
-    refresh_volumes(state);
-    select_default_location(state, true);
 
     AppConfig config = {};
     config.title = "Files";
@@ -2668,24 +2666,14 @@ extern "C" int main()
     config.min_height = gui_scaled_metric(420);
     config.flags = WIN_FLAG_RESIZABLE;
     config.idle_ms = 35;
+    config.on_init = files_init;
     config.on_draw = files_draw;
     config.on_event = files_event;
     config.on_menu = files_menu;
     config.on_menus = files_menus;
     config.on_idle = files_idle;
 
-    App *app = app_create(&config, &st);
-    if (!app)
-        return 1;
-    state->app = app;
-
-    app_invalidate_all(app);
-    while (app_pump(app)) {
-        app_commit(app);
-        if (!app_needs_draw(app))
-            sleep_ms(config.idle_ms);
-    }
+    int code = app_run(&config, &st);
     clear_thumbs(state);
-    app_destroy(app);
-    return 0;
+    return code;
 }

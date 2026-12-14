@@ -34,6 +34,12 @@ typedef void (*AppMenuFn)(App *app, uint32_t command);
 // times (e.g. when selection or clipboard state changes).
 typedef void (*AppMenusFn)(App *app);
 
+// Called once after the window and canvas exist and the theme was synced,
+// before the first frame and before on_menus. Seed app state that needs the
+// registry (settings mirrors, open requests) here instead of hand-rolling a
+// create/pump loop around app_run. May be NULL.
+typedef void (*AppInitFn)(App *app);
+
 // Fired after the shared registry settings generation changed and the theme
 // was re-synced. Apps that mirror registry state (volume, flags, wallpaper)
 // reload it here. May be NULL.
@@ -57,6 +63,7 @@ typedef struct AppConfig
     uint32_t idle_ms; // event-driven idle sleep; 0 defaults to 16 ms
 
     AppDrawFn on_draw;         // required
+    AppInitFn on_init;         // optional
     AppEventFn on_event;       // optional
     AppMenuFn on_menu;         // optional
     AppMenusFn on_menus;       // optional
@@ -86,6 +93,10 @@ Surface *app_canvas(App *app); // private backbuffer; draw target for on_draw
 int app_view_w(App *app);      // visible client size, always the canvas size
 int app_view_h(App *app);
 bool app_focused(App *app);
+// True when this app holds the keyboard focus AND the WM's registry names it
+// the foreground owner: the authoritative "am I the active window" test apps
+// use to gate menu republishing and focus-only work.
+bool app_is_active(App *app);
 
 // Redraw and damage. app_invalidate_all marks the whole canvas dirty;
 // app_invalidate adds a rect (bounded list, collapses to full when it

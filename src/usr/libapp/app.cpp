@@ -145,6 +145,9 @@ App *app_create(const AppConfig *config, void *user)
         return nullptr;
     }
 
+    if (config->on_init)
+        config->on_init(app);
+
     if (config->on_menus)
         config->on_menus(app);
 
@@ -198,6 +201,14 @@ int app_view_h(App *app)
 bool app_focused(App *app)
 {
     return app ? app->focused : false;
+}
+
+bool app_is_active(App *app)
+{
+    if (!app_focused(app))
+        return false;
+    Registry *registry = gui_registry();
+    return registry && registry->focused_owner_pid == (uint32_t)getpid();
 }
 
 void app_request_draw(App *app)

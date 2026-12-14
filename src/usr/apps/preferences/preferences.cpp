@@ -1980,8 +1980,7 @@ static void preferences_idle(App *app)
     PreferencesApp *st = (PreferencesApp *)app_user(app);
     PreferencesState *state = &st->state;
     Registry *registry = gui_registry();
-    int current_storage_mode =
-        registry && registry->storage_mode <= STORAGE_MODE_WRITABLE ? (int)registry->storage_mode : get_storage_mode();
+    int current_storage_mode = gui_storage_mode();
     if (current_storage_mode >= STORAGE_MODE_OFF && current_storage_mode <= STORAGE_MODE_WRITABLE &&
         current_storage_mode != state->storage_mode) {
         state->storage_mode = current_storage_mode;
@@ -2025,6 +2024,21 @@ static void preferences_idle(App *app)
     }
 }
 
+// Registry-backed seeding runs once the window exists: widget state mirrors
+// theme/volume/wallpaper, and an "about" open request jumps to that section.
+static void preferences_init(App *app)
+{
+    PreferencesApp *st = (PreferencesApp *)app_user(app);
+    preferences_sync_from_registry(st, gui_registry());
+    gui_apply_theme(st->state.theme_mode);
+
+    // The menubar's "About uniOS" entry launches us with an open request that
+    // jumps straight to the About section.
+    char open_path[256];
+    if (gui_open_request_take(open_path, sizeof(open_path)) && strcmp(open_path, "about") == 0)
+        st->state.section = PREF_SECTION_ABOUT;
+}
+
 extern "C" int main()
 {
     static PreferencesApp st = {};
@@ -2049,6 +2063,7 @@ extern "C" int main()
     config.min_height = gui_scaled_metric(420);
     config.flags = WIN_FLAG_RESIZABLE;
     config.idle_ms = 10;
+    config.on_init = preferences_init;
     config.on_draw = preferences_draw;
     config.on_event = preferences_event;
     config.on_menu = preferences_menu;
@@ -2056,28 +2071,5 @@ extern "C" int main()
     config.on_settings = preferences_settings;
     config.on_idle = preferences_idle;
 
-    App *app = app_create(&config, &st);
-    if (!app)
-        return 1;
-
-    // The registry exists once the window is registered: seed widget state
-    // from it (theme, volume, wallpaper) before the first frame.
-    preferences_sync_from_registry(&st, gui_registry());
-    gui_apply_theme(st.state.theme_mode);
-
-    // The menubar's "About uniOS" entry launches us with an open request that
-    // jumps straight to the About section.
-    char open_path[256];
-    if (gui_open_request_take(open_path, sizeof(open_path)) && strcmp(open_path, "about") == 0)
-        st.state.section = PREF_SECTION_ABOUT;
-
-    app_invalidate_all(app);
-    app_commit(app);
-    while (app_pump(app)) {
-        app_commit(app);
-        if (!app_needs_draw(app) && !st.volume.dragging && !st.pointer_speed.dragging && !st.key_repeat.dragging)
-            sleep_ms(config.idle_ms);
-    }
-    app_destroy(app);
-    return 0;
+    return app_run(&config, &st);
 }

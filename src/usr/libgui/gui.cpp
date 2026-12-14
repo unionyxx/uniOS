@@ -2118,6 +2118,27 @@ bool gui_request_storage_mode(Registry *registry, int new_mode)
     return true;
 }
 
+int gui_storage_mode(void)
+{
+    Registry *registry = gui_registry();
+    if (registry && registry->storage_mode <= STORAGE_MODE_WRITABLE)
+        return (int)registry->storage_mode;
+    return get_storage_mode();
+}
+
+bool gui_storage_wait_writable(uint32_t timeout_ms)
+{
+    if (gui_storage_mode() == STORAGE_MODE_WRITABLE)
+        return true;
+    gui_request_storage_mode(gui_registry(), STORAGE_MODE_WRITABLE);
+    for (uint32_t waited = 0; waited < timeout_ms; waited += 20) {
+        sleep_ms(20);
+        if (gui_storage_mode() == STORAGE_MODE_WRITABLE)
+            return true;
+    }
+    return gui_storage_mode() == STORAGE_MODE_WRITABLE;
+}
+
 void gui_apply_theme(GuiThemeMode mode)
 {
     copy_theme_tables(mode == GUI_THEME_LIGHT ? GUI_THEME_LIGHT : GUI_THEME_DARK);

@@ -392,6 +392,13 @@ Registry *gui_registry(void);
 // latitude so the seq/fence protocol lives in one place. Returns false on a bad
 // registry or out-of-range mode.
 bool gui_request_storage_mode(Registry *registry, int new_mode);
+// Effective persistent-storage mode: the WM's registry mirror when sane, else
+// a direct kernel query. Apps that poll storage state share this fallback.
+int gui_storage_mode(void);
+// Request writable storage and block until the WM switches (20 ms polls, up
+// to timeout_ms). True once writable; immediate when already writable. Call
+// from a user action, never from a draw path.
+bool gui_storage_wait_writable(uint32_t timeout_ms);
 void gui_apply_theme(GuiThemeMode mode);
 bool gui_sync_theme_from_registry(void);
 int gui_ui_scale_pct(void);

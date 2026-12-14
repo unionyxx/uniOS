@@ -6,13 +6,11 @@
 #include <string.h>
 #include <uapi/event.h>
 #include <uapi/fs.h>
-#include <uapi/syscalls.h>
 #include <unistd.h>
 
 #include "../../libapp/app.h"
 #include "../../libapp/widgets.h"
 #include "../../libc/config_utils.h"
-#include "../../libc/syscall.h"
 #include "../../libc/vec.h"
 #include "../../libgui/gui.h"
 
@@ -526,18 +524,10 @@ static bool ensure_writable_storage(AppState *state, const char *path)
 {
     if (!path_is_storage(path))
         return true;
-    if (get_storage_mode() == STORAGE_MODE_WRITABLE)
+    if (gui_storage_wait_writable(240))
         return true;
 
-    gui_request_storage_mode(gui_registry(), STORAGE_MODE_WRITABLE);
-    for (int i = 0; i < 12; i++) {
-        sleep_ms(20);
-        if (get_storage_mode() == STORAGE_MODE_WRITABLE)
-            return true;
-    }
-
-    int mode = get_storage_mode();
-    if (mode == STORAGE_MODE_OFF)
+    if (gui_storage_mode() == STORAGE_MODE_OFF)
         set_status(state, "Storage is off; switch Storage Mode to Writable");
     else
         set_status(state, "Writable storage requested; press Save again after it switches");
@@ -3602,8 +3592,7 @@ static void latitude_idle(App *app)
     }
 
     // The menubar model tracks buffer state; keep it fresh while focused.
-    Registry *registry = gui_registry();
-    if (app_focused(app) && registry && registry->focused_owner_pid == (uint32_t)syscall1(SYS_GETPID, 0))
+    if (app_is_active(app))
         latitude_publish_menus(state);
 }
 
