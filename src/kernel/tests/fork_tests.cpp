@@ -8,6 +8,7 @@
 #include <kernel/scheduler.h>
 #include <kernel/sync/futex.h>
 #include <libk/kstring.h>
+#include <uapi/errno.h>
 #include <uapi/syscalls.h>
 
 #ifdef DEBUG
@@ -134,8 +135,11 @@ KTEST(fork_alloc_failure_rolls_back)
     // Everything below lives in one act block: failure jumps only ever
     // leave scopes, never enter them.
     {
-        const uint64_t refs_before =
-            leader->fdtab->fds[memfd].vnode ? static_cast<uint64_t>(leader->fdtab->fds[memfd].vnode->ref_count) : 0;
+        // The fd copy shares the open file: a fork bumps the file's
+        // reference count, and a rollback must give it back.
+        File *memfd_file = leader->fdtab->fds[memfd].file;
+        FORK_CHECK(memfd_file != nullptr);
+        const uint64_t refs_before = memfd_file ? static_cast<uint64_t>(memfd_file->refs) : 0;
         FORK_CHECK(refs_before != 0);
 
         SyscallFrame fork_frame = {};
@@ -172,7 +176,7 @@ KTEST(fork_alloc_failure_rolls_back)
                 gone = process_find_by_pid(control_pid) == nullptr;
             }
             FORK_CHECK(gone);
-            FORK_CHECK_EQ(leader->fdtab->fds[memfd].vnode->ref_count, refs_before);
+            FORK_CHECK_EQ(memfd_file->refs, refs_before);
         }
 
         // fd-table failure: rollback releases the copied table (vnode refs back)
@@ -183,9 +187,9 @@ KTEST(fork_alloc_failure_rolls_back)
             g_ktest_fail_fd_table_copy = true;
             const uint64_t rc = process_fork(&fork_frame);
             g_ktest_fail_fd_table_copy = false;
-            FORK_CHECK_EQ(rc, static_cast<uint64_t>(-1));
+            FORK_CHECK_EQ(rc, static_cast<uint64_t>(-ENOMEM)); // no child
             FORK_CHECK(!any_new_pid(before, before_len));
-            FORK_CHECK_EQ(leader->fdtab->fds[memfd].vnode->ref_count, refs_before);
+            FORK_CHECK_EQ(memfd_file->refs, refs_before);
         }
 
         // vma-list failure: same refusal, no child, no fd leak either (the
@@ -196,9 +200,9 @@ KTEST(fork_alloc_failure_rolls_back)
             g_ktest_fail_vma_list_alloc = true;
             const uint64_t rc = process_fork(&fork_frame);
             g_ktest_fail_vma_list_alloc = false;
-            FORK_CHECK_EQ(rc, static_cast<uint64_t>(-1));
+            FORK_CHECK_EQ(rc, static_cast<uint64_t>(-ENOMEM)); // no child
             FORK_CHECK(!any_new_pid(before, before_len));
-            FORK_CHECK_EQ(leader->fdtab->fds[memfd].vnode->ref_count, refs_before);
+            FORK_CHECK_EQ(memfd_file->refs, refs_before);
         }
 
         // The leader's signals stay clean through it all: a rolled-back fork

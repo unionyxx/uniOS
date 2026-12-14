@@ -5,7 +5,9 @@
 #include <kernel/mm/pmm.h>
 #include <kernel/mm/vmm.h>
 #include <kernel/debug.h>
+#include <kernel/time/wallclock.h>
 #include <libk/kstring.h>
+#include <uapi/errno.h>
 
 constexpr size_t MEMFD_MAX_PAGES = 4096; // 16MB limit
 
@@ -23,10 +25,10 @@ struct MemFd
 // interrupts for milliseconds on real hardware.
 static constexpr uint64_t MEMFD_LOCK_CHUNK = 16384;
 
-static int64_t memfd_vfs_read(VNode *node, void *buf, uint64_t size, uint64_t offset, FileDescriptor *)
+static int64_t memfd_vfs_read(VNode *node, void *buf, uint64_t size, uint64_t offset, File *)
 {
     if (!node || !node->fs_data || !buf)
-        return -1;
+        return -EIO;
 
     MemFd *mfd = static_cast<MemFd *>(node->fs_data);
     uint64_t read_bytes = 0;
@@ -73,16 +75,15 @@ static int64_t memfd_vfs_read(VNode *node, void *buf, uint64_t size, uint64_t of
     return static_cast<int64_t>(read_bytes);
 }
 
-static int64_t memfd_vfs_write(VNode *node, const void *buf, uint64_t size, uint64_t offset, FileDescriptor *)
+static int64_t memfd_vfs_write(VNode *node, const void *buf, uint64_t size, uint64_t offset, File *)
 {
     if (!node || !node->fs_data || !buf)
-        return -1;
+        return -EIO;
 
     MemFd *mfd = static_cast<MemFd *>(node->fs_data);
 
-    uint64_t end_offset = offset + size;
-    if (end_offset > MEMFD_MAX_PAGES * 4096)
-        return -1;
+    if (offset > MEMFD_MAX_PAGES * 4096 || size > MEMFD_MAX_PAGES * 4096 - offset)
+        return -ENOSPC;
 
     uint64_t written_bytes = 0;
     while (written_bytes < size) {
@@ -107,7 +108,7 @@ static int64_t memfd_vfs_write(VNode *node, const void *buf, uint64_t size, uint
         }
         if (!alloc_ok) {
             spinlock_release_irqrestore(&mfd->lock, flags);
-            return written_bytes > 0 ? static_cast<int64_t>(written_bytes) : -1;
+            return written_bytes > 0 ? static_cast<int64_t>(written_bytes) : -ENOSPC;
         }
 
         uint64_t done = 0;
@@ -141,14 +142,14 @@ static int64_t memfd_vfs_write(VNode *node, const void *buf, uint64_t size, uint
 static int memfd_vfs_truncate(VNode *node, uint64_t size)
 {
     if (!node || !node->fs_data)
-        return -1;
+        return -EINVAL;
 
     MemFd *mfd = static_cast<MemFd *>(node->fs_data);
     uint64_t flags = spinlock_acquire_irqsave(&mfd->lock);
 
     if (size > MEMFD_MAX_PAGES * 4096) {
         spinlock_release_irqrestore(&mfd->lock, flags);
-        return -1;
+        return -ENOSPC;
     }
 
     uint64_t needed_pages = (size + 4095) / 4096;
@@ -158,7 +159,7 @@ static int memfd_vfs_truncate(VNode *node, uint64_t size)
             void *new_frame = pmm_alloc_frame();
             if (!new_frame) {
                 spinlock_release_irqrestore(&mfd->lock, flags);
-                return -1;
+                return -ENOSPC;
             }
             kstring::zero_memory(reinterpret_cast<void *>(vmm_phys_to_virt(reinterpret_cast<uint64_t>(new_frame))), 4096);
             mfd->pages[mfd->page_count++] = new_frame;
@@ -175,6 +176,7 @@ static int memfd_vfs_truncate(VNode *node, uint64_t size)
 
     mfd->size = size;
     node->size = size;
+    node->mtime = node->ctime = static_cast<int64_t>(wallclock_utc_epoch());
 
     spinlock_release_irqrestore(&mfd->lock, flags);
     return 0;
@@ -200,7 +202,9 @@ static void memfd_vfs_close(VNode *node)
 VNodeOps memfd_ops = {
     .read = memfd_vfs_read,
     .write = memfd_vfs_write,
-    .readdir = nullptr,
+    .getdent = nullptr,
+    .poll = nullptr,
+    .ioctl = nullptr,
     .lookup = nullptr,
     .create = nullptr,
     .mkdir = nullptr,
@@ -222,7 +226,7 @@ VNode *memfd_create_vnode(const char *name)
     mfd->name[63] = '\0';
     mfd->lock = SPINLOCK_INIT;
 
-    VNode *node = vfs_create_vnode(0, 0, false, &memfd_ops, mfd);
+    VNode *node = vfs_create_vnode(vfs_next_device_id(), 0, false, &memfd_ops, mfd);
     if (!node) {
         free(mfd);
         return nullptr;

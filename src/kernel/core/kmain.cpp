@@ -125,7 +125,7 @@ static bool ensure_directory(const char *path)
     if (vfs_stat(path, &st) == 0)
         return st.is_dir;
 
-    if (vfs_mkdir(path) != 0)
+    if (vfs_mkdir(path, 0755) != 0)
         return false;
 
     return vfs_stat(path, &st) == 0 && st.is_dir;

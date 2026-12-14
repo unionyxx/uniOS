@@ -1,25 +1,16 @@
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>
+#include <sys/types.h>
+#include <uapi/fcntl.h>
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-// File Access Modes
-#define O_RDONLY 0
-#define O_WRONLY 1
-#define O_RDWR 2
-#define O_CREAT 0x40
-#define O_TRUNC 0x200
-#define O_APPEND 0x400
+// Seek Constants and O_* open flags live in <uapi/fcntl.h>.
 
-// Seek Constants
-#define SEEK_SET 0
-#define SEEK_CUR 1
-#define SEEK_END 2
-
-// File Statistics Structure
+// File Statistics Structure (legacy compact form, still used by older apps)
 struct VNodeStat
 {
     uint64_t size;

@@ -38,10 +38,12 @@
 #include <libk/kstd.h>
 #include <libk/kstring.h>
 #include <stddef.h>
+#include <uapi/errno.h>
 #include <uapi/input.h>
 #include <uapi/signal.h>
 #include <uapi/sound.h>
 #include <uapi/tcb.h>
+#include <uapi/uio.h>
 
 using kstd::unique_ptr;
 using kstring::string_view;
@@ -546,27 +548,12 @@ void shm_cleanup_process(Process *proc)
     }
 }
 
-[[nodiscard]] static int find_free_fd(Process *p)
-{
-    if (!p)
-        return -1;
-    for (int i = 3; i < MAX_OPEN_FILES; i++) {
-        if (!p->fdtab->fds[i].used)
-            return i;
-    }
-    return -1;
-}
-
 [[nodiscard]] static uint64_t sys_open(const char *filename, int flags, uint64_t mode)
 {
     char k_path[512];
-    if (!copy_string_from_user(filename, k_path, 511))
-        return static_cast<uint64_t>(-1);
-
-    // Preserve compatibility with older two-argument open() shims while also
-    // honoring the POSIX-style mode argument when O_CREAT is used. The VFS
-    // sanitizes zero or out-of-range modes to a safe default.
-    return static_cast<uint64_t>(vfs_open(k_path, flags, static_cast<uint16_t>(mode)));
+    if (!copy_string_from_user(filename, k_path, sizeof(k_path) - 1))
+        return static_cast<uint64_t>(-EFAULT);
+    return static_cast<uint64_t>(vfs_open(k_path, flags, static_cast<mode_t>(mode)));
 }
 
 void signal_send(Process *p, int sig)
@@ -692,8 +679,8 @@ extern "C" void signal_check(SyscallFrame *frame)
             if (p->signals.handlers[i] == SIG_DFL) {
                 // Default actions
 
-                if (i == SIGINT || i == SIGTERM || i == SIGQUIT || i == SIGKILL || i == SIGSEGV) {
-                    process_exit(-i); // Use negative signum as exit status
+                if (signal_default_fatal(i)) {
+                    process_exit_from_signal(i);
                 }
             } else if (p->signals.handlers[i] == SIG_IGN) {
                 continue;
@@ -711,7 +698,7 @@ extern "C" void signal_check(SyscallFrame *frame)
 
                 // Validate that the user stack is writable
                 if (!validate_user_ptr(reinterpret_cast<void *>(user_rsp), sizeof(SignalContext), true)) {
-                    process_exit(-SIGSEGV);
+                    process_exit_from_signal(SIGSEGV);
                     return;
                 }
 
@@ -732,7 +719,7 @@ extern "C" void signal_check(SyscallFrame *frame)
                 CLAC();
 
                 if (!copy_ok) {
-                    process_exit(-SIGSEGV);
+                    process_exit_from_signal(SIGSEGV);
                     return;
                 }
 
@@ -745,7 +732,7 @@ extern "C" void signal_check(SyscallFrame *frame)
                 CLAC();
 
                 if (!copy_ok) {
-                    process_exit(-SIGSEGV);
+                    process_exit_from_signal(SIGSEGV);
                     return;
                 }
 
@@ -772,8 +759,8 @@ extern "C" void signal_check_interrupt(InterruptFrame *frame)
         if (__sync_fetch_and_and(&p->signals.pending, ~(1ULL << i)) & (1ULL << i)) {
             if (p->signals.handlers[i] == SIG_DFL) {
                 // Default actions
-                if (i == SIGINT || i == SIGTERM || i == SIGQUIT || i == SIGKILL || i == SIGSEGV) {
-                    process_exit(-i); // Use negative signum as exit status
+                if (signal_default_fatal(i)) {
+                    process_exit_from_signal(i);
                 }
             } else if (p->signals.handlers[i] == SIG_IGN) {
                 continue;
@@ -791,7 +778,7 @@ extern "C" void signal_check_interrupt(InterruptFrame *frame)
 
                 // Validate that the user stack is writable
                 if (!validate_user_ptr(reinterpret_cast<void *>(user_rsp), sizeof(SignalContext), true)) {
-                    process_exit(-SIGSEGV);
+                    process_exit_from_signal(SIGSEGV);
                     return;
                 }
 
@@ -808,7 +795,7 @@ extern "C" void signal_check_interrupt(InterruptFrame *frame)
                 CLAC();
 
                 if (!copy_ok) {
-                    process_exit(-SIGSEGV);
+                    process_exit_from_signal(SIGSEGV);
                     return;
                 }
 
@@ -821,7 +808,7 @@ extern "C" void signal_check_interrupt(InterruptFrame *frame)
                 CLAC();
 
                 if (!copy_ok) {
-                    process_exit(-SIGSEGV);
+                    process_exit_from_signal(SIGSEGV);
                     return;
                 }
 
@@ -836,17 +823,17 @@ extern "C" void signal_check_interrupt(InterruptFrame *frame)
 
 extern "C" [[noreturn]] void asm_iret_to_user(const InterruptFrame *frame);
 
-[[nodiscard]] static uint64_t sys_sigaction(int sig, const struct sigaction *act, struct sigaction *oldact)
+[[nodiscard]] static int64_t sys_sigaction(int sig, const struct sigaction *act, struct sigaction *oldact)
 {
     if (sig <= 0 || sig > 31)
-        return static_cast<uint64_t>(-1);
+        return -EINVAL;
     // SIGKILL can never be caught or ignored; allowing a handler would let a
     // process make itself unkillable.
     if (sig == SIGKILL)
-        return static_cast<uint64_t>(-1);
+        return -EINVAL;
     Process *p = process_get_current();
     if (!p)
-        return static_cast<uint64_t>(-1);
+        return -EPERM;
 
     if (oldact && validate_user_ptr(oldact, sizeof(struct sigaction), true)) {
         STAC();
@@ -866,10 +853,10 @@ extern "C" [[noreturn]] void asm_iret_to_user(const InterruptFrame *frame);
         // signal delivery and fault inside the kernel on the return path.
         const uint64_t handler_addr = reinterpret_cast<uint64_t>(handler);
         if (handler != SIG_DFL && handler != SIG_IGN && handler_addr >= USER_SPACE_MAX)
-            return static_cast<uint64_t>(-1);
+            return -EFAULT;
         const uint64_t restorer_addr = reinterpret_cast<uint64_t>(restorer);
         if (restorer && restorer_addr >= USER_SPACE_MAX)
-            return static_cast<uint64_t>(-1);
+            return -EFAULT;
 
         p->signals.handlers[sig] = handler;
         p->signals.restorer = restorer_addr;
@@ -882,13 +869,13 @@ extern "C" [[noreturn]] void asm_iret_to_user(const InterruptFrame *frame);
 {
     Process *p = process_get_current();
     if (!p)
-        process_exit(-SIGSEGV);
+        process_exit_from_signal(SIGSEGV);
 
     // The user stack pointer currently points to the start of SignalContext
     uint64_t user_ctx_addr = frame->rsp;
 
     if (!validate_user_ptr(reinterpret_cast<const void *>(user_ctx_addr), sizeof(SignalContext), false)) {
-        process_exit(-SIGSEGV);
+        process_exit_from_signal(SIGSEGV);
     }
 
     alignas(64) SignalContext k_ctx;
@@ -897,11 +884,11 @@ extern "C" [[noreturn]] void asm_iret_to_user(const InterruptFrame *frame);
     CLAC();
 
     if (!copy_ok) {
-        process_exit(-SIGSEGV);
+        process_exit_from_signal(SIGSEGV);
     }
 
     if (k_ctx.magic != SIG_CONTEXT_MAGIC) {
-        process_exit(-SIGSEGV);
+        process_exit_from_signal(SIGSEGV);
     }
 
     // Sanitize segment registers to prevent privilege escalation
@@ -941,18 +928,18 @@ extern "C" [[noreturn]] void asm_iret_to_user(const InterruptFrame *frame);
     // Restore FPU state and return to user context via iretq
     asm_iret_to_user(&k_ctx.frame);
 
-    process_exit(-SIGSEGV);
+    process_exit_from_signal(SIGSEGV);
     return static_cast<uint64_t>(-1);
 }
 
-[[nodiscard]] static uint64_t sys_kill(uint64_t pid, int sig)
+[[nodiscard]] static int64_t sys_kill(uint64_t pid, int sig)
 {
     if (sig < 0 || sig > 31)
-        return static_cast<uint64_t>(-1);
+        return -EINVAL;
 
     Process *current = process_get_current();
     if (!current)
-        return static_cast<uint64_t>(-1);
+        return -EPERM;
 
     // Find-and-deliver under the scheduler lock: an unlocked
     // process_find_by_pid() could hand back a Process that another core reaps
@@ -961,17 +948,16 @@ extern "C" [[noreturn]] void asm_iret_to_user(const InterruptFrame *frame);
     Process *target = process_find_by_pid_locked(pid);
     if (!target) {
         scheduler_big_unlock_irqrestore(sched_flags);
-        return static_cast<uint64_t>(-1);
+        return -ESRCH;
     }
 
     if (current->uid != 0 && current->pid != target->pid && current->uid != target->uid) {
         scheduler_big_unlock_irqrestore(sched_flags);
-        return static_cast<uint64_t>(-1);
+        return -EPERM;
     }
 
-    if (sig != 0) {
+    if (sig != 0)
         signal_send_locked(target, sig);
-    }
     scheduler_big_unlock_irqrestore(sched_flags);
     if (sig != 0)
         scheduler_notify_idle_cpus();
@@ -980,248 +966,49 @@ extern "C" [[noreturn]] void asm_iret_to_user(const InterruptFrame *frame);
 
 #include <kernel/terminal.h>
 
-[[nodiscard]] static uint64_t sys_read(int fd, char *buf, uint64_t count)
-{
-    if (count > 0 && !validate_user_ptr(buf, count, true))
-        return static_cast<uint64_t>(-1);
-    Process *p = process_get_current();
-    if (!p || fd < 0 || fd >= MAX_OPEN_FILES)
-        return static_cast<uint64_t>(-1);
-
-    // Respect redirected FDs (e.g. pipes) even for stdin
-    if (p->fdtab->fds[fd].used && p->fdtab->fds[fd].vnode) {
-        char stack_buf[1024];
-        char *kbuf = stack_buf;
-        if (count > 1024) {
-            kbuf = static_cast<char *>(malloc(count));
-            if (!kbuf)
-                return static_cast<uint64_t>(-1);
-        }
-
-        int64_t res = vfs_read(fd, kbuf, count);
-        if (res > 0) {
-            STAC();
-            bool ok = safe_copy_to_user(buf, kbuf, static_cast<uint64_t>(res));
-            CLAC();
-            if (!ok) {
-                if (kbuf != stack_buf)
-                    free(kbuf);
-                return static_cast<uint64_t>(-1);
-            }
-        }
-
-        if (kbuf != stack_buf)
-            free(kbuf);
-
-        return static_cast<uint64_t>(res);
-    }
-
-    if (fd == STDIN_FD) {
-        if (count == 0)
-            return 0;
-
-        uint64_t read_count = 0;
-        while (read_count == 0) {
-            input_poll();
-            while (!input_keyboard_has_char() && !serial_has_char()) {
-                // A pending signal must not be slept through: break out with
-                // EINTR so the return-to-user path can deliver it.
-                if (scheduler_signal_pending(p))
-                    return static_cast<uint64_t>(-4);
-                scheduler_sleep_ms(1);
-                input_poll();
-            }
-
-            while (read_count < count) {
-                char temp_char;
-                if (input_keyboard_has_char()) {
-                    temp_char = input_keyboard_get_char();
-                } else if (serial_has_char()) {
-                    temp_char = serial_getc();
-                } else {
-                    break;
-                }
-                STAC();
-                bool ok = safe_copy_to_user(buf + read_count, &temp_char, 1);
-                CLAC();
-                if (!ok) {
-                    return read_count > 0 ? read_count : static_cast<uint64_t>(-1);
-                }
-                read_count++;
-            }
-        }
-        return read_count;
-    }
-
-    return static_cast<uint64_t>(-1);
-}
-
-[[nodiscard]] static uint64_t sys_write(int fd, const char *buf, uint64_t count)
-{
-    if (count > 0 && !validate_user_ptr(buf, count, false))
-        return static_cast<uint64_t>(-1);
-    const Process *p = process_get_current();
-    if (!p || fd < 0 || fd >= MAX_OPEN_FILES)
-        return static_cast<uint64_t>(-1);
-
-    // Respect redirected FDs (e.g. pipes) even for stdout/stderr
-    if (p->fdtab->fds[fd].used && p->fdtab->fds[fd].vnode) {
-        char stack_buf[1024];
-        char *kbuf = stack_buf;
-        if (count > 1024) {
-            kbuf = static_cast<char *>(malloc(count));
-            if (!kbuf)
-                return static_cast<uint64_t>(-1);
-        }
-
-        STAC();
-        bool ok = safe_copy_from_user(kbuf, buf, count);
-        CLAC();
-        if (!ok) {
-            if (kbuf != stack_buf)
-                free(kbuf);
-            return static_cast<uint64_t>(-1);
-        }
-
-        int64_t res = vfs_write(fd, kbuf, count);
-
-        if (kbuf != stack_buf)
-            free(kbuf);
-
-        return static_cast<uint64_t>(res);
-    }
-
-    if (fd == STDOUT_FD || fd == STDERR_FD) {
-        if (g_boot_user_stdout_to_framebuffer) {
-            // Buffer-based logging to achieve unified style for user-space boot messages
-            char k_log_buf[512];
-            uint64_t to_copy = (count < 511) ? count : 511;
-            STAC();
-            bool ok = safe_copy_from_user(k_log_buf, buf, to_copy);
-            CLAC();
-            if (!ok)
-                return static_cast<uint64_t>(-1);
-            k_log_buf[to_copy] = '\0';
-
-            if (to_copy > 0 && k_log_buf[0] == '[') {
-                kprintf("%s", k_log_buf);
-                return count;
-            }
-
-            // Remove trailing newline if present, as klog handles it
-            if (to_copy > 0 && k_log_buf[to_copy - 1] == '\n')
-                k_log_buf[to_copy - 1] = '\0';
-
-            if (to_copy > 0) {
-                klog(LogModule::Boot, LogLevel::Info, nullptr, "%s", k_log_buf);
-            }
-            return count;
-        }
-
-        // GUI mode: only write to serial, never to the framebuffer terminal.
-        // The Window Manager owns the framebuffer now.
-        char stack_buf[512];
-        char *kbuf = stack_buf;
-        if (count > 512) {
-            kbuf = static_cast<char *>(malloc(count));
-            if (!kbuf)
-                return static_cast<uint64_t>(-1);
-        }
-
-        STAC();
-        bool ok = safe_copy_from_user(kbuf, buf, count);
-        CLAC();
-        if (!ok) {
-            if (kbuf != stack_buf)
-                free(kbuf);
-            return static_cast<uint64_t>(-1);
-        }
-
-        uint64_t flags = spinlock_acquire_irqsave(&g_debug_lock);
-        for (uint64_t i = 0; i < count; i++) {
-            serial_putc(kbuf[i]);
-        }
-        spinlock_release_irqrestore(&g_debug_lock, flags);
-
-        if (kbuf != stack_buf)
-            free(kbuf);
-
-        return count;
-    }
-
-    // Default VFS write
-    char stack_buf[1024];
-    char *kbuf = stack_buf;
-    if (count > 1024) {
-        kbuf = static_cast<char *>(malloc(count));
-        if (!kbuf)
-            return static_cast<uint64_t>(-1);
-    }
-
-    STAC();
-    bool ok = safe_copy_from_user(kbuf, buf, count);
-    CLAC();
-    if (!ok) {
-        if (kbuf != stack_buf)
-            free(kbuf);
-        return static_cast<uint64_t>(-1);
-    }
-
-    int64_t res = vfs_write(fd, kbuf, count);
-
-    if (kbuf != stack_buf)
-        free(kbuf);
-
-    return static_cast<uint64_t>(res);
-}
+// Largest transfer staged through one kernel buffer: a read or write of any
+// size is split into chunks of this size, so no syscall needs a buffer that
+// scales with the caller's request.
+constexpr uint64_t IO_CHUNK = 64 * 1024;
 
 [[nodiscard]] static uint64_t sys_close(int fd)
 {
-    return static_cast<uint64_t>(vfs_close(fd));
+    return static_cast<uint64_t>(fd_close(fd));
 }
 
-[[nodiscard]] static uint64_t sys_dup2(int oldfd, int newfd)
+[[nodiscard]] static int64_t sys_dup2(int oldfd, int newfd)
 {
-    Process *p = process_get_current();
-    if (!p)
-        return static_cast<uint64_t>(-1);
-
     if (oldfd < 0 || oldfd >= MAX_OPEN_FILES || newfd < 0 || newfd >= MAX_OPEN_FILES)
-        return static_cast<uint64_t>(-1);
+        return -EBADF;
 
+    File *file = fd_get(oldfd);
+    if (!file)
+        return -EBADF;
     if (oldfd == newfd) {
-        uint64_t sl_flags = spinlock_acquire_irqsave(&p->fdtab->lock);
-        bool used = p->fdtab->fds[oldfd].used;
-        spinlock_release_irqrestore(&p->fdtab->lock, sl_flags);
-        return used ? static_cast<uint64_t>(newfd) : static_cast<uint64_t>(-1);
+        file_release(file);
+        return newfd; // a no-op that still validates both descriptors
     }
 
-    VNode *to_close = nullptr;
-
-    uint64_t sl_flags = spinlock_acquire_irqsave(&p->fdtab->lock);
-    if (!p->fdtab->fds[oldfd].used) {
-        spinlock_release_irqrestore(&p->fdtab->lock, sl_flags);
-        return static_cast<uint64_t>(-1);
+    Process *p = process_get_current();
+    if (!p || !p->fdtab) {
+        file_release(file);
+        return -EBADF;
     }
 
-    if (p->fdtab->fds[newfd].used) {
-        to_close = p->fdtab->fds[newfd].vnode;
-        p->fdtab->fds[newfd].used = false;
-        p->fdtab->fds[newfd].flags = 0;
-        p->fdtab->fds[newfd].vnode = nullptr;
-    }
+    // Swap the descriptor under the table lock; the file it referred to is
+    // released afterwards (a close can do real work).
+    File *replaced = nullptr;
+    uint64_t flags = spinlock_acquire_irqsave(&p->fdtab->lock);
+    replaced = p->fdtab->fds[newfd].file;
+    p->fdtab->fds[newfd].file = file;
+    p->fdtab->fds[newfd].flags = 0; // dup2 clears FD_CLOEXEC on the new descriptor
+    file_ref(file);
+    spinlock_release_irqrestore(&p->fdtab->lock, flags);
 
-    p->fdtab->fds[newfd] = p->fdtab->fds[oldfd];
-    if (p->fdtab->fds[newfd].vnode) {
-        p->fdtab->fds[newfd].vnode->ref_count++;
-    }
-    spinlock_release_irqrestore(&p->fdtab->lock, sl_flags);
-
-    if (to_close) {
-        vfs_close_vnode(to_close);
-    }
-
-    return static_cast<uint64_t>(newfd);
+    if (replaced)
+        file_release(replaced);
+    file_release(file);
+    return newfd;
 }
 
 extern void process_exit(int32_t status);
@@ -1911,7 +1698,7 @@ extern "C" void sys_mmap_debug_fail_after(uint64_t n)
 // then the frame release - freeing before the flush would let a
 // reallocated frame be re-mapped while a stale translation lingers.
 static void mmap_rollback_half_mapping(Process *p, uint64_t *pml4, uint64_t virt_start, uint64_t virt_end,
-                                       MmapRollbackJournal *journal, uint64_t lock_flags, VNode *memfd_node)
+                                       MmapRollbackJournal *journal, uint64_t lock_flags, File *memfd_file)
 {
     for (size_t j = 0; j < journal->total; j++)
         vmm_unmap_page_no_flush(pml4, virt_start + (j * 4096));
@@ -1948,36 +1735,38 @@ static void mmap_rollback_half_mapping(Process *p, uint64_t *pml4, uint64_t virt
 #ifdef DEBUG
     g_mmap_debug_rollback_seq = 4;
 #endif
-    if (memfd_node)
-        vfs_close_vnode(memfd_node);
+    if (memfd_file)
+        file_release(memfd_file);
 }
 
 extern "C" uint64_t sys_mmap_impl(uint64_t length_raw, uint64_t prot, uint64_t map_flags, int fd, uint64_t offset)
 {
     size_t length = 0;
     if (!round_up_page_size(length_raw, &length))
-        return static_cast<uint64_t>(-1);
+        return static_cast<uint64_t>(-ENOMEM);
 
     Process *p = process_get_current();
     if (!p)
-        return static_cast<uint64_t>(-1);
+        return static_cast<uint64_t>(-ENOMEM);
     size_t num_pages = length / 4096;
 
     if ((offset & 0xFFFULL) != 0)
-        return static_cast<uint64_t>(-1);
+        return static_cast<uint64_t>(-EINVAL);
     size_t page_offset = offset / 4096;
 
     uint64_t virt_start = 0x100000000ULL;
 
-    VNode *memfd_node = nullptr;
+    // A mapping lives on as long as it is mapped, so it holds a reference to
+    // the open file (and through it the vnode), not to the descriptor.
+    File *memfd_file = nullptr;
     if (fd >= 0 && fd < MAX_OPEN_FILES) {
-        uint64_t sl_flags = spinlock_acquire_irqsave(&p->fdtab->lock);
-        if (p->fdtab->fds[fd].used && p->fdtab->fds[fd].vnode && is_memfd_vnode(p->fdtab->fds[fd].vnode)) {
-            memfd_node = p->fdtab->fds[fd].vnode;
-            __sync_fetch_and_add(&memfd_node->ref_count, 1);
-        }
-        spinlock_release_irqrestore(&p->fdtab->lock, sl_flags);
+        File *candidate = fd_get(fd);
+        if (candidate && candidate->vnode && is_memfd_vnode(candidate->vnode))
+            memfd_file = candidate;
+        else if (candidate)
+            file_release(candidate);
     }
+    VNode *memfd_node = memfd_file ? memfd_file->vnode : nullptr;
 
     uint64_t *target_pml4 = p->page_table ? p->page_table : vmm_get_kernel_pml4();
 
@@ -1998,16 +1787,16 @@ extern "C" uint64_t sys_mmap_impl(uint64_t length_raw, uint64_t prot, uint64_t m
             if (!checked_add_u64(virt_start, length, &probe_end)) {
                 spinlock_release_irqrestore(p->vma_lock_ptr, vma_flags_lock);
                 if (memfd_node)
-                    vfs_close_vnode(memfd_node);
-                return static_cast<uint64_t>(-1);
+                    file_release(memfd_file);
+                return static_cast<uint64_t>(-ENOMEM);
             }
             // Check if [virt_start, virt_start + length) overlaps with curr
             if (virt_start < curr->end && probe_end > curr->start) {
                 if (curr->end > UINT64_MAX - 0xFFFULL) {
                     spinlock_release_irqrestore(p->vma_lock_ptr, vma_flags_lock);
                     if (memfd_node)
-                        vfs_close_vnode(memfd_node);
-                    return static_cast<uint64_t>(-1);
+                        file_release(memfd_file);
+                    return static_cast<uint64_t>(-ENOMEM);
                 }
                 virt_start = (curr->end + 0xFFFULL) & ~0xFFFULL;
                 overlap_found = true;
@@ -2020,8 +1809,8 @@ extern "C" uint64_t sys_mmap_impl(uint64_t length_raw, uint64_t prot, uint64_t m
     if (!checked_add_u64(virt_start, length, &virt_end) || virt_end >= USER_STACK_TOP) {
         spinlock_release_irqrestore(p->vma_lock_ptr, vma_flags_lock);
         if (memfd_node)
-            vfs_close_vnode(memfd_node);
-        return static_cast<uint64_t>(-1);
+            file_release(memfd_file);
+        return static_cast<uint64_t>(-ENOMEM);
     }
 
     uint64_t flags = PTE_PRESENT | PTE_USER;
@@ -2044,8 +1833,8 @@ extern "C" uint64_t sys_mmap_impl(uint64_t length_raw, uint64_t prot, uint64_t m
     if (!vma_add(&p->vmalist->head, virt_start, virt_end, flags, vma_type)) {
         spinlock_release_irqrestore(p->vma_lock_ptr, vma_flags_lock);
         if (memfd_node)
-            vfs_close_vnode(memfd_node);
-        return static_cast<uint64_t>(-1);
+            file_release(memfd_file);
+        return static_cast<uint64_t>(-ENOMEM);
     }
 
     if (memfd_node) {
@@ -2091,14 +1880,14 @@ extern "C" uint64_t sys_mmap_impl(uint64_t length_raw, uint64_t prot, uint64_t m
         }
 
         spinlock_release_irqrestore(p->vma_lock_ptr, vma_flags_lock);
-        vfs_close_vnode(memfd_node);
+        file_release(memfd_file);
         mmap_journal_release_chunks(&journal);
         asm volatile("mov %%cr3, %%rax; mov %%rax, %%cr3" ::: "rax", "memory");
         return virt_start;
 
     rollback_memfd:
-        mmap_rollback_half_mapping(p, target_pml4, virt_start, virt_end, &journal, vma_flags_lock, memfd_node);
-        return static_cast<uint64_t>(-1);
+        mmap_rollback_half_mapping(p, target_pml4, virt_start, virt_end, &journal, vma_flags_lock, memfd_file);
+        return static_cast<uint64_t>(-ENOMEM);
     }
 
     for (size_t i = 0; i < num_pages; i++) {
@@ -2123,7 +1912,7 @@ extern "C" uint64_t sys_mmap_impl(uint64_t length_raw, uint64_t prot, uint64_t m
 
 rollback_anon:
     mmap_rollback_half_mapping(p, target_pml4, virt_start, virt_end, &journal, vma_flags_lock, nullptr);
-    return static_cast<uint64_t>(-1);
+    return static_cast<uint64_t>(-ENOMEM);
 }
 
 extern "C" int64_t sys_memfd_create(const char *name, unsigned int flags)
@@ -2132,7 +1921,7 @@ extern "C" int64_t sys_memfd_create(const char *name, unsigned int flags)
     char k_name[64];
     if (name) {
         if (!copy_string_from_user(name, k_name, sizeof(k_name) - 1))
-            return -14; // EFAULT
+            return -EFAULT;
     } else {
         kstring::strncpy(k_name, "anon", sizeof(k_name) - 1);
     }
@@ -2140,111 +1929,59 @@ extern "C" int64_t sys_memfd_create(const char *name, unsigned int flags)
 
     VNode *node = memfd_create_vnode(k_name);
     if (!node)
-        return -12; // ENOMEM
+        return -ENOMEM;
 
-    Process *p = process_get_current();
-    if (!p) {
+    File *file = file_create(node, O_RDWR); // takes over the node reference
+    if (!file) {
         vfs_close_vnode(node);
-        return -1;
+        return -ENOMEM;
     }
-
-    uint64_t sl_flags = spinlock_acquire_irqsave(&p->fdtab->lock);
-    int fd = -1;
-    for (int i = 3; i < MAX_OPEN_FILES; i++) {
-        if (!p->fdtab->fds[i].used) {
-            fd = i;
-            p->fdtab->fds[i].used = true;
-            p->fdtab->fds[i].flags = 0;
-            kstring::zero_memory(p->fdtab->fds[i].reserved, sizeof(p->fdtab->fds[i].reserved));
-            p->fdtab->fds[i].vnode = node;
-            p->fdtab->fds[i].offset = 0;
-            p->fdtab->fds[i].dir_pos = 0;
-            break;
-        }
-    }
-    spinlock_release_irqrestore(&p->fdtab->lock, sl_flags);
-
-    if (fd == -1) {
-        vfs_close_vnode(node);
-        return -24; // EMFILE
-    }
-
+    const int fd = fd_install(file, 0, (flags & MFD_CLOEXEC) != 0);
+    file_release(file);
     return fd;
 }
 
 extern "C" int64_t sys_ftruncate(int fd, uint64_t size)
 {
-    Process *p = process_get_current();
-    if (!p || fd < 0 || fd >= MAX_OPEN_FILES)
-        return -9; // -EBADF
-
-    uint64_t sl_flags = spinlock_acquire_irqsave(&p->fdtab->lock);
-    if (!p->fdtab->fds[fd].used || !p->fdtab->fds[fd].vnode) {
-        spinlock_release_irqrestore(&p->fdtab->lock, sl_flags);
-        return -9; // -EBADF
-    }
-
-    VNode *node = p->fdtab->fds[fd].vnode;
-    __sync_fetch_and_add(&node->ref_count, 1);
-    spinlock_release_irqrestore(&p->fdtab->lock, sl_flags);
-
-    int64_t res = -22; // -EINVAL
-    if (node->ops->truncate) {
-        res = node->ops->truncate(node, size);
-    }
-
-    vfs_close_vnode(node);
+    File *file = fd_get(fd);
+    if (!file)
+        return -EBADF;
+    const int64_t res = vfs_file_truncate(file, size);
+    file_release(file);
     return res;
 }
 
-// Repositions the per-fd read/write offset. SEEK_SET/CUR/END come from
-// uapi/fs.h; the underlying vfs_seek is already race-checked against fd
-// reuse via the vnode pointer comparison.
+// Repositions the per-file offset. SEEK_SET/CUR/END come from uapi/fcntl.h.
 extern "C" int64_t sys_lseek(int fd, int64_t offset, int whence)
 {
-    if (whence != SEEK_SET && whence != SEEK_CUR && whence != SEEK_END)
-        return -22; // -EINVAL
-
-    Process *p = process_get_current();
-    if (!p || fd < 0 || fd >= MAX_OPEN_FILES)
-        return -9; // -EBADF
-
-    uint64_t sl_flags = spinlock_acquire_irqsave(&p->fdtab->lock);
-    const bool valid = p->fdtab->fds[fd].used && p->fdtab->fds[fd].vnode;
-    spinlock_release_irqrestore(&p->fdtab->lock, sl_flags);
-    if (!valid)
-        return -9; // -EBADF
-
-    const int64_t res = vfs_seek(fd, offset, whence);
-    return res < 0 ? -22 : res; // -EINVAL: resulting offset would be negative
+    return vfs_seek(fd, offset, whence);
 }
 
-// Size of an open vnode (lets userspace validate a memfd-backed buffer
+// Size of an open file (lets userspace validate a memfd-backed buffer
 // before mapping it; mapping past EOF faults on first access).
 static uint64_t sys_fsize(int fd)
 {
-    Process *p = process_get_current();
-    if (!p || fd < 0 || fd >= MAX_OPEN_FILES)
+    File *file = fd_get(fd);
+    if (!file)
         return static_cast<uint64_t>(-1);
-
-    uint64_t sl_flags = spinlock_acquire_irqsave(&p->fdtab->lock);
-    if (!p->fdtab->fds[fd].used || !p->fdtab->fds[fd].vnode) {
-        spinlock_release_irqrestore(&p->fdtab->lock, sl_flags);
-        return static_cast<uint64_t>(-1);
-    }
-    const uint64_t size = p->fdtab->fds[fd].vnode->size;
-    spinlock_release_irqrestore(&p->fdtab->lock, sl_flags);
+    const uint64_t size = file->vnode->size;
+    file_release(file);
     return size;
 }
 
 extern "C" int64_t sys_fd_transfer(uint64_t target_pid, int fd)
 {
     if (fd < 0 || fd >= MAX_OPEN_FILES)
-        return -9; // -EBADF
+        return -EBADF;
 
-    Process *current = process_get_current();
-    if (!current)
-        return -1;
+    File *file = fd_get(fd);
+    if (!file)
+        return -EBADF;
+
+    if (!process_get_current()) {
+        file_release(file);
+        return -EBADF;
+    }
 
     if (target_pid == 0) {
         target_pid = gui_get_wm_pid();
@@ -2258,83 +1995,313 @@ extern "C" int64_t sys_fd_transfer(uint64_t target_pid, int fd)
     Process *target = process_find_by_pid_locked(target_pid);
     if (!target) {
         scheduler_big_unlock_irqrestore(sched_flags);
-        return -3; // -ESRCH
+        file_release(file);
+        return -ESRCH;
     }
 
     // An exited-but-unreaped zombie holds no fd table (its descriptors
     // were released at exit): transferring into it must fail cleanly, not
-    // dereference the null table. Same guard class as the vfs open-file
-    // scans.
+    // dereference the null table.
     if (!target->fdtab) {
         scheduler_big_unlock_irqrestore(sched_flags);
-        return -3; // -ESRCH
+        file_release(file);
+        return -ESRCH;
     }
 
-    uint64_t sl_flags = 0;
-    if (current == target) {
-        sl_flags = spinlock_acquire_irqsave(&current->fdtab->lock);
-    } else if (reinterpret_cast<uintptr_t>(current) < reinterpret_cast<uintptr_t>(target)) {
-        sl_flags = spinlock_acquire_irqsave(&current->fdtab->lock);
-        spinlock_acquire(&target->fdtab->lock);
-    } else {
-        sl_flags = spinlock_acquire_irqsave(&target->fdtab->lock);
-        spinlock_acquire(&current->fdtab->lock);
-    }
+    // fd_install_in takes its own reference on the file.
+    const int target_fd = fd_install_in(target, file, 3, false);
+    scheduler_big_unlock_irqrestore(sched_flags);
+    file_release(file);
+    return target_fd;
+}
 
-    if (!current->fdtab->fds[fd].used || !current->fdtab->fds[fd].vnode) {
-        if (current == target) {
-            spinlock_release_irqrestore(&current->fdtab->lock, sl_flags);
-        } else if (reinterpret_cast<uintptr_t>(current) < reinterpret_cast<uintptr_t>(target)) {
-            spinlock_release(&target->fdtab->lock);
-            spinlock_release_irqrestore(&current->fdtab->lock, sl_flags);
-        } else {
-            spinlock_release(&current->fdtab->lock);
-            spinlock_release_irqrestore(&target->fdtab->lock, sl_flags);
+// ---- Descriptor operations --------------------------------------------------
+
+[[nodiscard]] static int64_t sys_fcntl(int fd, int cmd, uint64_t arg)
+{
+    Process *p = process_get_current();
+    if (!p || !p->fdtab || fd < 0 || fd >= MAX_OPEN_FILES)
+        return -EBADF;
+
+    switch (cmd) {
+        case F_DUPFD:
+        case F_DUPFD_CLOEXEC: {
+            if (arg >= static_cast<uint64_t>(MAX_OPEN_FILES))
+                return -EINVAL;
+            return fd_dup(fd, static_cast<int>(arg), cmd == F_DUPFD_CLOEXEC);
         }
-        scheduler_big_unlock_irqrestore(sched_flags);
-        return -9; // -EBADF
+        case F_GETFD:
+        case F_SETFD: {
+            // FD_CLOEXEC belongs to the descriptor, not to the open file.
+            uint64_t flags = spinlock_acquire_irqsave(&p->fdtab->lock);
+            FileDescriptor *desc = &p->fdtab->fds[fd];
+            if (!desc->file) {
+                spinlock_release_irqrestore(&p->fdtab->lock, flags);
+                return -EBADF;
+            }
+            int64_t res = 0;
+            if (cmd == F_GETFD)
+                res = desc->flags;
+            else
+                desc->flags = static_cast<uint32_t>(arg) & FD_CLOEXEC;
+            spinlock_release_irqrestore(&p->fdtab->lock, flags);
+            return res;
+        }
+        case F_GETFL:
+        case F_SETFL: {
+            File *file = fd_get(fd);
+            if (!file)
+                return -EBADF;
+            int64_t res = 0;
+            if (cmd == F_GETFL) {
+                res = file->flags & (O_ACCMODE | O_NONBLOCK | O_APPEND);
+            } else {
+                // Only O_NONBLOCK and O_APPEND may change after the open. The
+                // flags live on the open file, so every descriptor sharing it
+                // sees the change.
+                constexpr uint32_t mask = O_NONBLOCK | O_APPEND;
+                uint32_t cur = __atomic_load_n(&file->flags, __ATOMIC_RELAXED);
+                uint32_t updated;
+                do {
+                    updated = (cur & ~mask) | (static_cast<uint32_t>(arg) & mask);
+                } while (!__atomic_compare_exchange_n(&file->flags, &cur, updated, false, __ATOMIC_ACQ_REL,
+                                                      __ATOMIC_RELAXED));
+            }
+            file_release(file);
+            return res;
+        }
+        default:
+            return -EINVAL;
+    }
+}
+
+// A bounded kernel buffer for one staged transfer: the stack buffer while
+// the request fits, otherwise one IO_CHUNK heap buffer for the whole call.
+struct IoBounce
+{
+    uint8_t stack_buf[4096];
+    uint8_t *data;
+    size_t capacity;
+    bool heap;
+
+    explicit IoBounce(size_t needed) : data(stack_buf), capacity(sizeof(stack_buf)), heap(false)
+    {
+        if (needed > sizeof(stack_buf)) {
+            data = static_cast<uint8_t *>(malloc(IO_CHUNK));
+            if (data) {
+                capacity = IO_CHUNK;
+                heap = true;
+            } else {
+                capacity = 0;
+            }
+        }
+    }
+    ~IoBounce()
+    {
+        if (heap)
+            free(data);
+    }
+};
+
+// Transfers `count` bytes in bounded chunks through the bounce buffer.
+// Returns the bytes moved, or a negative errno when nothing was moved.
+[[nodiscard]] static int64_t io_chunked(File *file, char *user_buf, uint64_t count, bool writing)
+{
+    IoBounce bounce(count);
+    if (bounce.capacity == 0)
+        return -ENOMEM;
+
+    // A regular file cannot block or return a short read before EOF, so a
+    // read fills the whole request; streams return what one chunk yields.
+    const bool complete = !writing && S_ISREG(file->vnode->mode);
+    int64_t done = 0;
+    while (static_cast<uint64_t>(done) < count) {
+        uint64_t chunk = count - static_cast<uint64_t>(done);
+        if (chunk > bounce.capacity)
+            chunk = bounce.capacity;
+
+        if (writing) {
+            // SMAP stays open for the copy only: the device write may block.
+            STAC();
+            const bool copied = safe_copy_from_user(bounce.data, user_buf + done, static_cast<size_t>(chunk));
+            CLAC();
+            if (!copied) {
+                if (done == 0)
+                    done = -EFAULT;
+                break;
+            }
+            const int64_t res = vfs_file_write(file, bounce.data, chunk);
+            if (res < 0) {
+                if (done == 0)
+                    done = res;
+                break;
+            }
+            done += res;
+            if (res == 0)
+                break; // no forward progress
+        } else {
+            const int64_t res = vfs_file_read(file, bounce.data, chunk);
+            if (res < 0) {
+                if (done == 0)
+                    done = res;
+                break;
+            }
+            if (res == 0)
+                break; // EOF
+            STAC();
+            const bool copied = safe_copy_to_user(user_buf + done, bounce.data, static_cast<size_t>(res));
+            CLAC();
+            if (!copied) {
+                if (done == 0)
+                    done = -EFAULT;
+                break;
+            }
+            done += res;
+            if (!complete && static_cast<uint64_t>(res) < chunk)
+                break; // short read from a stream: report what arrived
+        }
+    }
+    return done;
+}
+
+// Gathering read / scattering write: the iovecs are transferred in order,
+// stopping at the first short transfer, error or fault.
+[[nodiscard]] static int64_t sys_readv_writev(int fd, const struct iovec *iov, int iovcnt, bool writing)
+{
+    if (iovcnt < 0 || iovcnt > 1024)
+        return -EINVAL;
+    if (iovcnt == 0)
+        return 0;
+    if (!iov || !validate_user_ptr(iov, static_cast<size_t>(iovcnt) * sizeof(struct iovec), false))
+        return -EFAULT;
+
+    struct iovec stack_iov[8];
+    struct iovec *vec = stack_iov;
+    if (static_cast<size_t>(iovcnt) * sizeof(struct iovec) > sizeof(stack_iov)) {
+        vec = static_cast<struct iovec *>(malloc(static_cast<size_t>(iovcnt) * sizeof(struct iovec)));
+        if (!vec)
+            return -ENOMEM;
+    }
+    STAC();
+    const bool copied = safe_copy_from_user(vec, iov, static_cast<size_t>(iovcnt) * sizeof(struct iovec));
+    CLAC();
+    if (!copied) {
+        if (vec != stack_iov)
+            free(vec);
+        return -EFAULT;
     }
 
-    VNode *node = current->fdtab->fds[fd].vnode;
+    File *file = fd_get(fd);
+    if (!file) {
+        if (vec != stack_iov)
+            free(vec);
+        return -EBADF;
+    }
 
-    int target_fd = -1;
-    for (int i = 3; i < MAX_OPEN_FILES; i++) {
-        if (!target->fdtab->fds[i].used) {
-            target_fd = i;
+    int64_t total = 0;
+    bool stop = false;
+    for (int i = 0; i < iovcnt && !stop; i++) {
+        if (vec[i].iov_len == 0)
+            continue;
+        const int64_t moved = io_chunked(file, static_cast<char *>(vec[i].iov_base), vec[i].iov_len, writing);
+        if (moved < 0) {
+            if (total == 0)
+                total = moved;
             break;
         }
+        total += moved;
+        // A short transfer (EOF on a regular file, or a stream's single
+        // chunk) ends the call: later buffers are left untouched.
+        if (static_cast<uint64_t>(moved) < vec[i].iov_len)
+            break;
     }
 
-    if (target_fd == -1) {
-        if (current == target) {
-            spinlock_release_irqrestore(&current->fdtab->lock, sl_flags);
-        } else if (reinterpret_cast<uintptr_t>(current) < reinterpret_cast<uintptr_t>(target)) {
-            spinlock_release(&target->fdtab->lock);
-            spinlock_release_irqrestore(&current->fdtab->lock, sl_flags);
-        } else {
-            spinlock_release(&current->fdtab->lock);
-            spinlock_release_irqrestore(&target->fdtab->lock, sl_flags);
-        }
-        scheduler_big_unlock_irqrestore(sched_flags);
-        return -24; // -EMFILE
+    file_release(file);
+    if (vec != stack_iov)
+        free(vec);
+    return total;
+}
+
+[[nodiscard]] static int64_t sys_read(int fd, char *buf, uint64_t count)
+{
+    File *file = fd_get(fd);
+    if (!file)
+        return -EBADF;
+    if (count == 0) {
+        file_release(file);
+        return 0;
+    }
+    if (!validate_user_ptr(buf, count, true)) {
+        file_release(file);
+        return -EFAULT;
+    }
+    const int64_t res = io_chunked(file, buf, count, false);
+    file_release(file);
+    return res;
+}
+
+[[nodiscard]] static int64_t sys_write(int fd, const char *buf, uint64_t count)
+{
+    File *file = fd_get(fd);
+    if (!file)
+        return -EBADF;
+    if (count == 0) {
+        file_release(file);
+        return 0;
+    }
+    if (!validate_user_ptr(buf, count, false)) {
+        file_release(file);
+        return -EFAULT;
+    }
+    const int64_t res = io_chunked(file, const_cast<char *>(buf), count, true);
+    file_release(file);
+    return res;
+}
+
+// pread64/pwrite64: a positioned transfer that leaves the file offset alone.
+[[nodiscard]] static int64_t sys_pread_pwrite(int fd, char *buf, uint64_t count, int64_t offset, bool writing)
+{
+    if (count == 0)
+        return 0;
+    if (!validate_user_ptr(buf, count, !writing))
+        return -EFAULT;
+    File *file = fd_get(fd);
+    if (!file)
+        return -EBADF;
+
+    IoBounce bounce(count);
+    if (bounce.capacity == 0) {
+        file_release(file);
+        return -ENOMEM;
     }
 
-    target->fdtab->fds[target_fd] = current->fdtab->fds[fd];
-    target->fdtab->fds[target_fd].used = true;
-    __sync_fetch_and_add(&node->ref_count, 1);
-
-    if (current == target) {
-        spinlock_release_irqrestore(&current->fdtab->lock, sl_flags);
-    } else if (reinterpret_cast<uintptr_t>(current) < reinterpret_cast<uintptr_t>(target)) {
-        spinlock_release(&target->fdtab->lock);
-        spinlock_release_irqrestore(&current->fdtab->lock, sl_flags);
+    // Beyond the largest offset a signed 64-bit file position can name.
+    if (offset < 0) {
+        file_release(file);
+        return -EINVAL;
+    }
+    uint64_t chunk = count < bounce.capacity ? count : bounce.capacity;
+    int64_t res = 0;
+    if (writing) {
+        STAC();
+        const bool copied = safe_copy_from_user(bounce.data, buf, static_cast<size_t>(chunk));
+        CLAC();
+        if (!copied)
+            res = -EFAULT;
+        else
+            res = vfs_file_pwrite(file, bounce.data, chunk, offset);
     } else {
-        spinlock_release(&current->fdtab->lock);
-        spinlock_release_irqrestore(&target->fdtab->lock, sl_flags);
+        res = vfs_file_pread(file, bounce.data, chunk, offset);
+        if (res > 0) {
+            STAC();
+            const bool copied = safe_copy_to_user(buf, bounce.data, static_cast<size_t>(res));
+            CLAC();
+            if (!copied)
+                res = -EFAULT;
+        }
     }
-
-    scheduler_big_unlock_irqrestore(sched_flags);
-    return target_fd;
+    file_release(file);
+    return res;
 }
 
 extern "C" uint64_t syscall_handler(uint64_t syscall_num, uint64_t arg1, uint64_t arg2, uint64_t arg3,
@@ -2346,14 +2313,14 @@ extern "C" uint64_t syscall_handler(uint64_t syscall_num, uint64_t arg1, uint64_
 
     switch (syscall_num) {
         case SYS_READ:
-            return sys_read(static_cast<int>(arg1), reinterpret_cast<char *>(arg2), arg3);
+            return static_cast<uint64_t>(sys_read(static_cast<int>(arg1), reinterpret_cast<char *>(arg2), arg3));
         case SYS_WRITE:
-            return sys_write(static_cast<int>(arg1), reinterpret_cast<const char *>(arg2), arg3);
+            return static_cast<uint64_t>(sys_write(static_cast<int>(arg1), reinterpret_cast<const char *>(arg2), arg3));
         case SYS_OPEN:
             return sys_open(reinterpret_cast<const char *>(arg1), (int)arg2, arg3);
         case SYS_SIGACTION:
-            return sys_sigaction((int)arg1, reinterpret_cast<const struct sigaction *>(arg2),
-                                 reinterpret_cast<struct sigaction *>(arg3));
+            return static_cast<uint64_t>(sys_sigaction((int)arg1, reinterpret_cast<const struct sigaction *>(arg2),
+                                                       reinterpret_cast<struct sigaction *>(arg3)));
         case SYS_SIGRETURN:
             return sys_sigreturn(frame);
 
@@ -2361,70 +2328,144 @@ extern "C" uint64_t syscall_handler(uint64_t syscall_num, uint64_t arg1, uint64_
             return sys_close(static_cast<int>(arg1));
         case SYS_PIPE: {
             if (!validate_user_ptr(reinterpret_cast<void *>(arg1), sizeof(int) * 2, true))
-                return static_cast<uint64_t>(-1);
-            Process *p = process_get_current();
-            if (!p)
-                return static_cast<uint64_t>(-1);
+                return static_cast<uint64_t>(-EFAULT);
 
-            // All fd-table mutations happen under the table lock: an unlocked
-            // allocation here raced close/dup2/fd_transfer in sibling threads.
-            const uint64_t pipe_flags = spinlock_acquire_irqsave(&p->fdtab->lock);
-            int fd1 = find_free_fd(p);
-            if (fd1 < 0) {
-                spinlock_release_irqrestore(&p->fdtab->lock, pipe_flags);
-                return static_cast<uint64_t>(-1);
-            }
-            p->fdtab->fds[fd1].used = true;
-            int fd2 = find_free_fd(p);
-            if (fd2 < 0) {
-                p->fdtab->fds[fd1].used = false;
-                spinlock_release_irqrestore(&p->fdtab->lock, pipe_flags);
-                return static_cast<uint64_t>(-1);
-            }
-            p->fdtab->fds[fd2].used = true;
-            spinlock_release_irqrestore(&p->fdtab->lock, pipe_flags);
-
-            int pipe_id = pipe_create();
-            if (pipe_id < 0) {
-                const uint64_t clr_flags = spinlock_acquire_irqsave(&p->fdtab->lock);
-                p->fdtab->fds[fd1].used = false;
-                p->fdtab->fds[fd2].used = false;
-                spinlock_release_irqrestore(&p->fdtab->lock, clr_flags);
-                return static_cast<uint64_t>(-1);
-            }
-
-            const uint64_t set_flags = spinlock_acquire_irqsave(&p->fdtab->lock);
-            p->fdtab->fds[fd1].vnode = pipe_get_vnode(pipe_id, false);
-            p->fdtab->fds[fd1].flags = 0;
-            p->fdtab->fds[fd1].offset = 0;
-            p->fdtab->fds[fd1].dir_pos = 0;
-            p->fdtab->fds[fd2].vnode = pipe_get_vnode(pipe_id, true);
-            p->fdtab->fds[fd2].flags = 0;
-            p->fdtab->fds[fd2].offset = 0;
-            p->fdtab->fds[fd2].dir_pos = 0;
-            spinlock_release_irqrestore(&p->fdtab->lock, set_flags);
+            int fds[2];
+            const int res = pipe_create_fds(fds, false);
+            if (res != 0)
+                return static_cast<uint64_t>(static_cast<int64_t>(res));
 
             STAC();
-            reinterpret_cast<int *>(arg1)[0] = fd1;
-            reinterpret_cast<int *>(arg1)[1] = fd2;
+            const bool copied = safe_copy_to_user(reinterpret_cast<void *>(arg1), fds, sizeof(fds));
             CLAC();
+            if (!copied) {
+                fd_close(fds[0]);
+                fd_close(fds[1]);
+                return static_cast<uint64_t>(-EFAULT);
+            }
             return 0;
         }
+        case SYS_DUP:
+            return static_cast<uint64_t>(fd_dup(static_cast<int>(arg1), 0, false));
         case SYS_DUP2:
-            return sys_dup2(static_cast<int>(arg1), static_cast<int>(arg2));
-        case SYS_GETDENTS: {
-            if (!validate_user_ptr(reinterpret_cast<void *>(arg2), 256, true))
-                return static_cast<uint64_t>(-1);
+            return static_cast<uint64_t>(sys_dup2(static_cast<int>(arg1), static_cast<int>(arg2)));
+        case SYS_FCNTL:
+            return static_cast<uint64_t>(sys_fcntl(static_cast<int>(arg1), static_cast<int>(arg2), arg3));
+        case SYS_READV:
+            return static_cast<uint64_t>(sys_readv_writev(
+                static_cast<int>(arg1), reinterpret_cast<const struct iovec *>(arg2), static_cast<int>(arg3), false));
+        case SYS_WRITEV:
+            return static_cast<uint64_t>(sys_readv_writev(
+                static_cast<int>(arg1), reinterpret_cast<const struct iovec *>(arg2), static_cast<int>(arg3), true));
+        case SYS_PREAD64:
+            return static_cast<uint64_t>(sys_pread_pwrite(static_cast<int>(arg1), reinterpret_cast<char *>(arg2), arg3,
+                                                          static_cast<int64_t>(frame->arg4), false));
+        case SYS_PWRITE64:
+            return static_cast<uint64_t>(sys_pread_pwrite(static_cast<int>(arg1), reinterpret_cast<char *>(arg2), arg3,
+                                                          static_cast<int64_t>(frame->arg4), true));
+        case SYS_FSTAT: {
+            if (!validate_user_ptr(reinterpret_cast<void *>(arg2), sizeof(struct stat), true))
+                return static_cast<uint64_t>(-EFAULT);
+            File *file = fd_get(static_cast<int>(arg1));
+            if (!file)
+                return static_cast<uint64_t>(-EBADF);
+            struct stat st = {};
+            vfs_fill_stat(file->vnode, &st);
+            file_release(file);
             STAC();
-            uint64_t ret = static_cast<uint64_t>(vfs_readdir(static_cast<int>(arg1), reinterpret_cast<char *>(arg2)));
+            const bool copied = safe_copy_to_user(reinterpret_cast<void *>(arg2), &st, sizeof(st));
             CLAC();
-            return ret;
+            return copied ? 0 : static_cast<uint64_t>(-EFAULT);
+        }
+        case SYS_GETCWD: {
+            Process *p = process_get_current();
+            if (!p)
+                return static_cast<uint64_t>(-EBADF);
+            char cwd[256];
+            const uint64_t lock_flags = spinlock_acquire_irqsave(&p->cwd_lock);
+            kstring::memcpy(cwd, p->cwd, sizeof(cwd));
+            cwd[sizeof(cwd) - 1] = '\0';
+            spinlock_release_irqrestore(&p->cwd_lock, lock_flags);
+
+            const size_t len = kstring::strlen(cwd) + 1;
+            if (arg1 == 0)
+                return len; // size query
+            if (arg2 < len)
+                return static_cast<uint64_t>(-ERANGE);
+            if (!validate_user_ptr(reinterpret_cast<void *>(arg1), len, true))
+                return static_cast<uint64_t>(-EFAULT);
+            STAC();
+            const bool copied = safe_copy_to_user(reinterpret_cast<void *>(arg1), cwd, len);
+            CLAC();
+            return copied ? static_cast<uint64_t>(len) : static_cast<uint64_t>(-EFAULT);
+        }
+        case SYS_CHDIR: {
+            Process *p = process_get_current();
+            if (!p)
+                return static_cast<uint64_t>(-EBADF);
+            char k_path[512];
+            if (!copy_string_from_user(reinterpret_cast<const char *>(arg1), k_path, sizeof(k_path) - 1))
+                return static_cast<uint64_t>(-EFAULT);
+            char resolved[512];
+            vfs_resolve_relative_path(p->cwd, k_path, resolved);
+            int err = 0;
+            VNode *node = vfs_lookup_vnode_ex(resolved, &err);
+            if (!node)
+                return static_cast<uint64_t>(-err);
+            int res = 0;
+            if (!node->is_dir)
+                res = -ENOTDIR;
+            else if (!vfs_check_permission(node, 1))
+                res = -EACCES;
+            vfs_close_vnode(node);
+            if (res == 0)
+                res = process_set_cwd(p, resolved);
+            return static_cast<uint64_t>(res);
+        }
+        case SYS_GETTID:
+            return process_get_current() ? process_get_current()->pid : 0;
+        case SYS_GETPPID:
+            return process_get_current() ? process_get_current()->parent_pid : 0;
+        case SYS_GETDENTS64:
+        case SYS_GETDENTS: {
+            // getdents64: fill the caller's buffer with struct dirent records.
+            if (arg3 == 0)
+                return 0;
+            if (!validate_user_ptr(reinterpret_cast<void *>(arg2), static_cast<size_t>(arg3), true))
+                return static_cast<uint64_t>(-EFAULT);
+            File *file = fd_get(static_cast<int>(arg1));
+            if (!file)
+                return static_cast<uint64_t>(-EBADF);
+
+            uint8_t stack_buf[4096];
+            uint8_t *kbuf = stack_buf;
+            if (arg3 > sizeof(stack_buf)) {
+                kbuf = static_cast<uint8_t *>(malloc(static_cast<size_t>(arg3)));
+                if (!kbuf) {
+                    file_release(file);
+                    return static_cast<uint64_t>(-ENOMEM);
+                }
+            }
+            int64_t res = vfs_file_getdents(file, kbuf, static_cast<size_t>(arg3));
+            if (res > 0) {
+                STAC();
+                const bool ok = safe_copy_to_user(reinterpret_cast<void *>(arg2), kbuf, static_cast<size_t>(res));
+                CLAC();
+                if (!ok)
+                    res = -EFAULT;
+            }
+            if (kbuf != stack_buf)
+                free(kbuf);
+            file_release(file);
+            return static_cast<uint64_t>(res);
         }
         case SYS_GETPROCS:
             return sys_getprocs(reinterpret_cast<ProcessInfo *>(arg1), arg2);
         case SYS_GETPID: {
+            // POSIX pid: the thread-group id, so every thread of a process
+            // answers the same (SYS_GETTID names the calling thread).
             Process *p = process_get_current();
-            return p ? p->pid : 1;
+            return p ? p->leader_pid : 1;
         }
         case SYS_GETUID: {
             Process *p = process_get_current();
@@ -2446,7 +2487,7 @@ extern "C" uint64_t syscall_handler(uint64_t syscall_num, uint64_t arg1, uint64_
             return 0;
         }
         case SYS_KILL:
-            return sys_kill(arg1, (int)arg2);
+            return static_cast<uint64_t>(sys_kill(arg1, (int)arg2));
         case SYS_FORK:
             return process_fork(frame);
         case SYS_EXIT:
@@ -2914,17 +2955,21 @@ extern "C" uint64_t syscall_handler(uint64_t syscall_num, uint64_t arg1, uint64_
             return static_cast<uint64_t>(do_exec(reinterpret_cast<const char *>(arg1), frame));
         case SYS_WAIT4: {
             if (arg2 != 0 && !validate_user_ptr(reinterpret_cast<void *>(arg2), sizeof(int32_t), true))
-                return static_cast<uint64_t>(-1);
+                return static_cast<uint64_t>(-EFAULT);
             int32_t status = 0;
             int64_t waited =
                 process_waitpid(static_cast<int64_t>(arg1), arg2 != 0 ? &status : nullptr, static_cast<int>(arg3));
             if (waited >= 0 && arg2 != 0) {
                 STAC();
-                *reinterpret_cast<int32_t *>(arg2) = status;
+                const bool copied = safe_copy_to_user(reinterpret_cast<void *>(arg2), &status, sizeof(status));
                 CLAC();
+                if (!copied)
+                    return static_cast<uint64_t>(-EFAULT);
             }
             return static_cast<uint64_t>(waited);
         }
+        case SYS_THREAD_JOIN:
+            return static_cast<uint64_t>(sys_thread_join(arg1, reinterpret_cast<uint64_t *>(arg2)));
         case SYS_GETTIME: {
             if (!validate_user_ptr(reinterpret_cast<void *>(arg1), sizeof(SysTime), true))
                 return static_cast<uint64_t>(-1);
@@ -3168,7 +3213,7 @@ extern "C" uint64_t syscall_handler(uint64_t syscall_num, uint64_t arg1, uint64_
                 return static_cast<uint64_t>(-1);
             char resolved[512];
             vfs_resolve_relative_path(p->cwd, k_path, resolved);
-            return static_cast<uint64_t>(vfs_mkdir(resolved));
+            return static_cast<uint64_t>(vfs_mkdir(resolved, static_cast<mode_t>(arg2)));
         }
         case SYS_UNLINK: {
             char k_path[512];
@@ -3547,11 +3592,12 @@ extern "C" uint64_t syscall_handler(uint64_t syscall_num, uint64_t arg1, uint64_
             return sys_epoll_wait(static_cast<int>(arg1), reinterpret_cast<struct epoll_event *>(arg2),
                                   static_cast<int>(arg3), static_cast<int>(frame->arg4));
         case SYS_MEMFD_CREATE:
-            return sys_memfd_create(reinterpret_cast<const char *>(arg1), static_cast<unsigned int>(arg2));
+            return static_cast<uint64_t>(
+                sys_memfd_create(reinterpret_cast<const char *>(arg1), static_cast<unsigned int>(arg2)));
         case SYS_FTRUNCATE:
-            return sys_ftruncate(static_cast<int>(arg1), arg2);
+            return static_cast<uint64_t>(sys_ftruncate(static_cast<int>(arg1), arg2));
         case SYS_FD_TRANSFER:
-            return sys_fd_transfer(arg1, static_cast<int>(arg2));
+            return static_cast<uint64_t>(sys_fd_transfer(arg1, static_cast<int>(arg2)));
         case SYS_FSIZE:
             return sys_fsize(static_cast<int>(arg1));
         case SYS_SYNC:
@@ -3560,7 +3606,8 @@ extern "C" uint64_t syscall_handler(uint64_t syscall_num, uint64_t arg1, uint64_
             vfs_sync();
             return 0;
         case SYS_LSEEK:
-            return sys_lseek(static_cast<int>(arg1), static_cast<int64_t>(arg2), static_cast<int>(arg3));
+            return static_cast<uint64_t>(
+                sys_lseek(static_cast<int>(arg1), static_cast<int64_t>(arg2), static_cast<int>(arg3)));
         case SYS_SOUND_STREAM_OPEN: {
             if (!sound_is_initialized())
                 return static_cast<uint64_t>(-19); // -ENODEV

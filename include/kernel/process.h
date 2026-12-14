@@ -4,6 +4,7 @@
 #include <kernel/sync/spinlock.h>
 #include <kernel/syscall.h>
 #include <stdint.h>
+#include <sys/types.h>
 #include <uapi/signal.h>
 #include <uapi/sysinfo.h>
 
@@ -88,15 +89,20 @@ struct Process
     uint64_t stack_phys;
     uint64_t *page_table;
     ProcessState state;
-    int32_t exit_status;
+    int32_t exit_status; // wait status: (code << 8) for exit(), signum for a signal death
+    uint64_t exit_value; // the 64-bit value a thread passed to SYS_THREAD_EXIT
     uint64_t wait_for_pid;
     uint64_t wake_time;
     bool fpu_initialized;
 
+    // The last child that exited, stamped on its parent before the kernel
+    // reaper can take the zombie: `exec_done`, its wait status and, for a
+    // thread, the 64-bit value it passed to SYS_THREAD_EXIT.
     bool exec_done;
-    int32_t exec_exit_status;
     uint8_t priority;
-    uint8_t _pad_priority[7]; // Explicit padding to force 8-byte alignment
+    uint8_t _pad_priority[2];
+    int32_t exec_exit_status;
+    uint64_t exec_exit_value;
 
     FdTable *fdtab;
 
@@ -105,8 +111,17 @@ struct Process
     Spinlock *vma_lock_ptr;
     uint32_t _pad_vma[5]; // Maintain 64-byte alignment or at least clear padding
 
+    uint32_t gid;  // real, effective and saved group id (one id, like uid)
+    mode_t umask;  // bits cleared from the mode of every created file
+    uint64_t pgid; // process group: the leader's pid, or the group it joined
+    uint64_t sid;  // session id
+
     uint64_t cursor_x;
     uint64_t cursor_y;
+    // Every thread of a group carries its own copy of the working directory;
+    // chdir rewrites all of them, each under its own lock, so a concurrent
+    // path resolution never reads a half-written directory name.
+    Spinlock cwd_lock;
     char cwd[256];
     uint64_t exec_entry;
 
@@ -186,8 +201,13 @@ extern "C" void switch_to_task(Process *current, Process *next);
 [[nodiscard]] Process *process_find_by_pid(uint64_t pid);
 [[nodiscard]] uint64_t process_fork(struct SyscallFrame *frame);
 void process_init();
-void process_exit(int32_t status);
+// Exit with a wait status of `code << 8`, ending the whole thread group.
+void process_exit(int32_t code);
+// Die from a default-fatal signal: the wait status is the signal number.
+[[noreturn]] void process_exit_from_signal(int sig);
 [[nodiscard]] int64_t process_waitpid(int64_t pid, int32_t *status, int options);
+// Same wait, additionally returning a thread's 64-bit exit value.
+[[nodiscard]] int64_t process_waitpid_value(int64_t pid, int32_t *status, int options, uint64_t *value);
 
 // SIGKILL every live member of the caller's thread group (caller excluded,
 // zombies skipped). Wakes blocked members through the signal path; called by
@@ -201,6 +221,14 @@ void process_group_kill_siblings(Process *self);
 // Mark a child thread detached (ESRH/-10 if not a live child): it leaves the
 // caller's children list and the kernel-zombie reaper takes it on exit.
 int64_t sys_thread_detach(uint64_t tid);
+
+// Change the working directory of the caller's whole thread group.
+int process_set_cwd(Process *self, const char *path);
+
+// Wait for a joinable thread created by the caller and collect its 64-bit
+// exit value. Returns 0, or -errno (-ECHILD when tid is not a joinable child
+// of this process, -EINTR when a signal interrupts the wait).
+int64_t sys_thread_join(uint64_t tid, uint64_t *value_ptr);
 
 void system_reboot();
 void system_poweroff();

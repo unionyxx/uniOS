@@ -75,6 +75,9 @@ endif
 if not kernel_source_paths.contains('src/kernel/fs/memfd.cpp')
   kernel_source_paths += ['src/kernel/fs/memfd.cpp']
 endif
+if not kernel_source_paths.contains('src/kernel/fs/console.cpp')
+  kernel_source_paths += ['src/kernel/fs/console.cpp']
+endif
 # The framebuffer glyph/blit/scroll path is the boot-log hot loop. It is split
 # into its own archive below so it can be compiled at -O2 even in debug builds,
 # where the rest of the kernel stays -O0 for debuggability.

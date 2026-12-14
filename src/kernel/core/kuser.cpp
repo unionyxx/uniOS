@@ -508,7 +508,7 @@ bool kuser_create(const char *username, const char *password, uint32_t uid)
     // 3. Create home dir
     char home[256] = "/home/";
     kstring::strncat(home, username, 255);
-    vfs_mkdir(home);
+    vfs_mkdir(home, 0755);
 
     return true;
 }
@@ -593,7 +593,7 @@ bool kuser_sync_to_disk()
     if (vfs_stat("/data", &st) < 0)
         return false;
     if (vfs_stat("/data/etc", &st) < 0)
-        vfs_mkdir("/data/etc");
+        vfs_mkdir("/data/etc", 0755);
     ksync_file("/etc/passwd", "/data/etc/passwd", &success);
     ksync_file("/etc/shadow", "/data/etc/shadow", &success);
     return success;

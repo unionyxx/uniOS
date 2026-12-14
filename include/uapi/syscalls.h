@@ -5,9 +5,16 @@
 #define SYS_OPEN 2
 #define SYS_CLOSE 3
 #define SYS_STAT 4
+#define SYS_FSTAT 5
+#define SYS_POLL 7
 #define SYS_MMAP 9
 #define SYS_MUNMAP 10
+#define SYS_PREAD64 17
+#define SYS_PWRITE64 18
+#define SYS_READV 19
+#define SYS_WRITEV 20
 #define SYS_PIPE 22
+#define SYS_DUP 32
 #define SYS_YIELD 24
 #define SYS_GETPID 39
 #define SYS_FORK 57
@@ -42,6 +49,13 @@
 #define SYS_DUP2 33
 #define SYS_POWEROFF 231
 #define SYS_SET_QUIET 232
+
+/* Descriptor, process and time calls that share their Linux x86-64 numbers. */
+#define SYS_FCNTL 72
+#define SYS_GETCWD 79
+#define SYS_CHDIR 80
+#define SYS_GETTID 186
+#define SYS_GETDENTS64 217
 
 #define SYS_SOCKET 220
 #define SYS_BIND 221
@@ -139,6 +153,11 @@
 /* Threads (extended: return negative errno). */
 #define SYS_THREAD_EXIT 297
 #define SYS_THREAD_DETACH 298
+
+/* Threads: join a thread created by the caller and collect its 64-bit exit
+ * value (SYS_THREAD_EXIT's argument). */
+#define SYS_THREAD_JOIN 302
+#define SYS_GETPPID 303
 
 /* Wall clock (extended: return negative errno). SYS_GETTIME (201) returns
  * local time: RTC + NTP offset + display zone. SET_TIME disciplines the UTC

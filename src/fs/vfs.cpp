@@ -9,8 +9,11 @@
 #include <kernel/scheduler.h>
 #include <kernel/sync/spinlock.h>
 #include <kernel/syscall.h>
+#include <kernel/time/wallclock.h>
 #include <libk/kstd.h>
 #include <libk/kstring.h>
+#include <uapi/dirent.h>
+#include <uapi/errno.h>
 
 using kstd::KBuffer;
 using kstd::unique_ptr;
@@ -85,8 +88,8 @@ static VNode *vfs_find_open_vnode_for(const VNode *like_node)
                 continue;
             }
             for (int i = 0; i < MAX_OPEN_FILES; i++) {
-                if (curr->fdtab->fds[i].used && curr->fdtab->fds[i].vnode) {
-                    VNode *other = curr->fdtab->fds[i].vnode;
+                if (curr->fdtab->fds[i].file && curr->fdtab->fds[i].file->vnode) {
+                    VNode *other = curr->fdtab->fds[i].file->vnode;
                     if (other != like_node && other->ref_count > 0 && vfs_is_same_file(other, like_node)) {
                         result = other;
                         break;
@@ -446,84 +449,16 @@ void vfs_init()
 {
 }
 
-// Permission bits
-#define S_IRUSR 0400
-#define S_IWUSR 0200
-#define S_IXUSR 0100
-#define S_IRGRP 0040
-#define S_IWGRP 0020
-#define S_IXGRP 0010
-#define S_IROTH 0004
-#define S_IWOTH 0002
-#define S_IXOTH 0001
-
-static constexpr uint16_t VFS_DEFAULT_FILE_MODE = 0644;
-static constexpr uint16_t VFS_DEFAULT_DIR_MODE = 0755;
-static constexpr uint16_t VFS_USER_STORAGE_DIR_MODE = 0777;
-
-static uint16_t vfs_sanitize_file_mode(uint16_t mode)
-{
-    uint16_t sanitized = mode & 0777;
-    if ((sanitized & S_IRUSR) == 0 || (sanitized & S_IWUSR) == 0)
-        return VFS_DEFAULT_FILE_MODE;
-    return sanitized;
-}
-
-static bool vfs_check_permission(VNode *node, int mask)
-{
-    const Process *p = process_get_current();
-    if (!p)
-        return true; // Kernel-level tasks often have no process struct initially
-    if (p->uid == 0)
-        return true; // Root bypass
-
-    int mode = node->mode;
-    if (node->uid == p->uid) {
-        // Owner checks
-        if ((mask & 4) && !(mode & S_IRUSR))
-            return false;
-        if ((mask & 2) && !(mode & S_IWUSR))
-            return false;
-        if ((mask & 1) && !(mode & S_IXUSR))
-            return false;
-        return true;
-    }
-
-    // Other checks (no groups yet)
-    if ((mask & 4) && !(mode & S_IROTH))
-        return false;
-    if ((mask & 2) && !(mode & S_IWOTH))
-        return false;
-    if ((mask & 1) && !(mode & S_IXOTH))
-        return false;
-    return true;
-}
-
-[[nodiscard]] VNode *vfs_create_vnode(uint64_t inode_id, uint64_t size, bool is_dir, VNodeOps *ops, void *fs_data)
-{
-    VNode *node = static_cast<VNode *>(malloc(sizeof(VNode)));
-    if (!node)
-        return nullptr;
-
-    node->inode_id = inode_id;
-    node->size = size;
-    node->uid = 0; // Default to root, filesystem drivers should override
-    node->mode = is_dir ? VFS_DEFAULT_DIR_MODE : VFS_DEFAULT_FILE_MODE;
-    node->is_dir = is_dir;
-    node->ops = ops;
-    node->fs_data = fs_data;
-    node->ref_count = 1;
-    return node;
-}
+// ---- Path resolution ------------------------------------------------------
 
 int vfs_mount_ex(const char *path, VNode *root, uint32_t flags)
 {
     if (!path || !root)
-        return -1;
+        return -EINVAL;
 
-    Mount *m = static_cast<Mount *>(malloc(sizeof(Mount)));
+    auto *m = static_cast<Mount *>(malloc(sizeof(Mount)));
     if (!m)
-        return -1;
+        return -ENOMEM;
 
     kstring::strncpy(m->path, path, 63);
     m->path[63] = '\0';
@@ -535,7 +470,7 @@ int vfs_mount_ex(const char *path, VNode *root, uint32_t flags)
         // to switch storage into writable mode before writes are allowed. Do not
         // additionally make the mount root unwritable to regular app UIDs just
         // because the VNode default owner is root.
-        root->mode = VFS_USER_STORAGE_DIR_MODE;
+        root->mode = S_IFDIR | 0777;
     }
 
     uint64_t sl_flags = spinlock_acquire_irqsave(&g_mount_lock);
@@ -577,80 +512,88 @@ int vfs_mount(const char *path, VNode *root)
 
 void vfs_resolve_relative_path(const char *cwd, const char *path, char *out)
 {
-    char temp_path[512];
-    string_view p_view(path);
-    const char *base_cwd = (cwd && cwd[0] != '\0') ? cwd : "/";
-
-    if (p_view.starts_with("/")) {
-        kstring::strncpy(temp_path, path, 511);
-    } else {
-        kstring::strncpy(temp_path, base_cwd, 511);
-        size_t cwd_len = kstring::strlen(temp_path);
-        if (cwd_len == 0) {
-            kstring::strncpy(temp_path, "/", 511);
-            cwd_len = 1;
-        }
-        if (temp_path[cwd_len - 1] != '/') {
-            kstring::strncat(temp_path, "/", 511 - kstring::strlen(temp_path));
-        }
-        kstring::strncat(temp_path, path, 511 - kstring::strlen(temp_path));
+    // `out` holds 512 bytes: an absolute, lexically normalized path (no "."
+    // or ".." components left, no duplicate slashes).
+    if (!out)
+        return;
+    if (!path) {
+        out[0] = '\0';
+        return;
     }
 
-    char *segments[256];
-    int depth = 0;
-    char copy[512];
-    kstring::strncpy(copy, temp_path, 511);
-    copy[511] = '\0'; // strncpy does not terminate when the source fills n
+    char temp[512];
+    size_t len = 0;
+    if (path[0] != '/' && cwd && cwd[0]) {
+        for (; cwd[len] && len < sizeof(temp) - 1; len++)
+            temp[len] = cwd[len];
+        if (len == 0 || temp[len - 1] != '/') {
+            if (len < sizeof(temp) - 1)
+                temp[len++] = '/';
+        }
+    }
+    for (const char *s = path; *s && len < sizeof(temp) - 1; s++)
+        temp[len++] = *s;
+    temp[len] = '\0';
 
-    char *tok = copy;
+    char *segments[128];
+    size_t depth = 0;
+    char *tok = temp;
     if (*tok == '/')
         tok++;
-
-    for (char *p = tok;; p++) {
-        if (*p == '/' || *p == '\0') {
-            char saved = *p;
-            *p = '\0';
-
-            if (kstring::strcmp(tok, "..") == 0) {
-                if (depth > 0)
-                    depth--;
-            } else if (kstring::strcmp(tok, ".") != 0 && tok[0] != '\0') {
-                if (depth < 256)
-                    segments[depth++] = tok;
-            }
-
-            if (saved == '\0')
-                break;
-            tok = p + 1;
-            p = tok;
+    while (*tok) {
+        char *end = tok;
+        while (*end && *end != '/')
+            end++;
+        const char saved = *end;
+        *end = '\0';
+        if (kstring::strcmp(tok, "..") == 0) {
+            if (depth > 0)
+                depth--;
+        } else if (kstring::strcmp(tok, ".") != 0) {
+            if (depth < sizeof(segments) / sizeof(segments[0]))
+                segments[depth++] = tok;
         }
+        if (saved == '\0')
+            break;
+        tok = end + 1;
     }
 
-    out[0] = '\0';
-    for (int i = 0; i < depth; i++) {
-        kstring::strncat(out, "/", 511 - kstring::strlen(out));
-        kstring::strncat(out, segments[i], 511 - kstring::strlen(out));
+    size_t out_len = 0;
+    for (size_t i = 0; i < depth; i++) {
+        const size_t name_len = kstring::strlen(segments[i]);
+        if (out_len + name_len + 2 >= 512)
+            break; // path too long: the tail is dropped
+        out[out_len++] = '/';
+        kstring::memcpy(out + out_len, segments[i], name_len);
+        out_len += name_len;
     }
-    if (out[0] == '\0') {
-        out[0] = '/';
-        out[1] = '\0';
-    }
+    if (out_len == 0)
+        out[out_len++] = '/';
+    out[out_len] = '\0';
 }
 
-[[nodiscard]] VNode *vfs_lookup_vnode(const char *path)
+[[nodiscard]] VNode *vfs_lookup_vnode_ex(const char *path, int *err)
 {
+    if (err)
+        *err = 0;
     const char *rel_path = nullptr;
-    VNode *root = vfs_resolve_path(path, &rel_path);
-    if (!root)
+    VNode *root = vfs_resolve_path(string_view(path), &rel_path);
+    if (!root) {
+        if (err)
+            *err = ENOENT;
         return nullptr;
+    }
 
     if (*rel_path == '\0') {
         __sync_fetch_and_add(&root->ref_count, 1);
         return root;
     }
 
-    if (!root->ops->lookup)
+    if (!root->ops->lookup) {
+        if (err)
+            *err = ENOTDIR;
         return nullptr;
+    }
 
     VNode *current = root;
     __sync_fetch_and_add(&current->ref_count, 1);
@@ -673,20 +616,36 @@ void vfs_resolve_relative_path(const char *cwd, const char *path, char *out)
         }
 
         if (name[0] != '\0') {
+            if (!current->is_dir || !current->ops->lookup) {
+                vfs_close_vnode(current);
+                if (err)
+                    *err = ENOTDIR;
+                return nullptr;
+            }
             if (!vfs_check_permission(current, 1)) { // X permission needed for lookup
                 vfs_close_vnode(current);
+                if (err)
+                    *err = EACCES;
                 return nullptr;
             }
             VNode *next_node = current->ops->lookup(current, name);
             vfs_close_vnode(current);
-            if (!next_node)
+            if (!next_node) {
+                if (err)
+                    *err = ENOENT;
                 return nullptr;
+            }
             current = next_node;
         }
         name = next;
     }
 
     return current;
+}
+
+[[nodiscard]] VNode *vfs_lookup_vnode(const char *path)
+{
+    return vfs_lookup_vnode_ex(path, nullptr);
 }
 
 void vfs_sync()
@@ -775,212 +734,348 @@ Mount *vfs_get_mounts()
     return g_mount_list;
 }
 
-int vfs_open(const char *path, int flags, uint16_t mode)
+// ---- VNode attributes -----------------------------------------------------
+
+static constexpr mode_t VFS_DEFAULT_FILE_MODE = S_IFREG | 0644;
+static constexpr mode_t VFS_DEFAULT_DIR_MODE = S_IFDIR | 0755;
+
+static int64_t vfs_now()
 {
-    bool write_like = (flags & (O_WRONLY | O_RDWR)) != 0;
-    bool mutating_open = write_like || (flags & (O_CREAT | O_TRUNC)) != 0;
-    bool guarded_mount = vfs_path_is_storage_guarded(path);
-    if (guarded_mount && !storage_reads_allowed())
-        return -1;
-    if (mutating_open && guarded_mount && !storage_writes_allowed())
-        return -1;
-
-    VNode *node = vfs_lookup_vnode(path);
-
-    if (!node && (flags & O_CREAT)) {
-        char parent_path[512];
-        kstring::strncpy(parent_path, path, 511);
-
-        char *last_slash = nullptr;
-        for (char *p = parent_path; *p; p++) {
-            if (*p == '/')
-                last_slash = p;
-        }
-
-        if (last_slash) {
-            const char *name = last_slash + 1;
-            const char *lookup_path = (last_slash == parent_path) ? "/" : parent_path;
-            if (last_slash != parent_path)
-                *last_slash = '\0';
-
-            VNode *parent = vfs_lookup_vnode(lookup_path);
-            if (parent) {
-                if (vfs_check_permission(parent, 2)) { // W permission needed for create
-                    if (parent->ops->create && parent->ops->create(parent, name) == 0) {
-                        node = parent->ops->lookup(parent, name);
-                        if (node) {
-                            Process *p = process_get_current();
-                            if (p) {
-                                node->uid = p->uid;
-                                node->mode = vfs_sanitize_file_mode(mode);
-                            }
-                        }
-                    }
-                }
-                vfs_close_vnode(parent);
-            }
-        }
-    }
-
-    if (!node)
-        return -1;
-
-    // Check permissions for open
-    int mask = 0;
-    if (flags & O_RDONLY || flags & O_RDWR)
-        mask |= 4;
-    if (flags & O_WRONLY || flags & O_RDWR)
-        mask |= 2;
-    if (!vfs_check_permission(node, mask)) {
-        vfs_close_vnode(node);
-        return -1;
-    }
-
-    if (node->is_dir && (flags & (O_WRONLY | O_RDWR))) {
-        vfs_close_vnode(node);
-        return -1;
-    }
-
-    if ((flags & O_TRUNC) && (flags & (O_WRONLY | O_RDWR))) {
-        // Truncating a file another fd still reads/writes frees its storage
-        // under that fd. This runs before the new fd is installed, so a file
-        // only open by the caller's other fds is still caught.
-        if (vfs_find_open_vnode_for(node)) {
-            vfs_close_vnode(node);
-            return -1;
-        }
-        if (node->ops->truncate) {
-            node->ops->truncate(node, 0);
-        }
-    }
-
-    Process *p = process_get_current();
-    if (!p) {
-        vfs_close_vnode(node);
-        return -1;
-    }
-
-    uint64_t sl_flags = spinlock_acquire_irqsave(&p->fdtab->lock);
-    for (int i = 0; i < MAX_OPEN_FILES; i++) {
-        if (!p->fdtab->fds[i].used) {
-            p->fdtab->fds[i].used = true;
-            p->fdtab->fds[i].flags = guarded_mount ? FD_FLAG_STORAGE_GUARDED : 0;
-            if (guarded_mount && write_like)
-                p->fdtab->fds[i].flags |= FD_FLAG_STORAGE_GUARDED_WRITE;
-            if (flags & O_APPEND)
-                p->fdtab->fds[i].flags |= FD_FLAG_APPEND;
-            kstring::zero_memory(p->fdtab->fds[i].reserved, sizeof(p->fdtab->fds[i].reserved));
-            p->fdtab->fds[i].vnode = node;
-            p->fdtab->fds[i].offset = (flags & O_APPEND) ? node->size : 0;
-            p->fdtab->fds[i].dir_pos = 0;
-            spinlock_release_irqrestore(&p->fdtab->lock, sl_flags);
-            return i;
-        }
-    }
-    spinlock_release_irqrestore(&p->fdtab->lock, sl_flags);
-
-    vfs_close_vnode(node);
-    return -1;
+    return static_cast<int64_t>(wallclock_utc_epoch());
 }
 
-int vfs_close(int fd)
+[[nodiscard]] bool vfs_check_permission(const VNode *node, int mask)
 {
-    Process *p = process_get_current();
-    if (!p || fd < 0 || fd >= MAX_OPEN_FILES)
-        return -1;
-
-    uint64_t flags = spinlock_acquire_irqsave(&p->fdtab->lock);
-    if (!p->fdtab->fds[fd].used) {
-        spinlock_release_irqrestore(&p->fdtab->lock, flags);
-        return -1;
+    const Process *p = process_get_current();
+    if (!p)
+        return true; // Kernel-level tasks often have no process struct initially
+    const uint32_t mode = node->mode;
+    if (p->uid == 0) {
+        // Root bypasses every check except execute, which still needs one x bit.
+        if (!(mask & 1))
+            return true;
+        return (mode & (S_IXUSR | S_IXGRP | S_IXOTH)) != 0;
     }
 
-    VNode *node = p->fdtab->fds[fd].vnode;
-    p->fdtab->fds[fd].used = false;
-    p->fdtab->fds[fd].flags = 0;
-    p->fdtab->fds[fd].vnode = nullptr;
-    spinlock_release_irqrestore(&p->fdtab->lock, flags);
+    // POSIX permission classes: the owner class alone decides for the owner,
+    // the group class alone for group members, the other class for the rest.
+    uint32_t bits = mode & 0777u;
+    if (node->uid == p->uid)
+        bits >>= 6;
+    else if (node->gid == p->gid)
+        bits >>= 3;
+    bits &= 7u;
+    if ((mask & 4) && !(bits & 4u))
+        return false;
+    if ((mask & 2) && !(bits & 2u))
+        return false;
+    if ((mask & 1) && !(bits & 1u))
+        return false;
+    return true;
+}
 
-    vfs_close_vnode(node);
+[[nodiscard]] VNode *vfs_create_vnode(uint64_t inode_id, uint64_t size, bool is_dir, VNodeOps *ops, void *fs_data)
+{
+    VNode *node = static_cast<VNode *>(malloc(sizeof(VNode)));
+    if (!node)
+        return nullptr;
+
+    node->inode_id = inode_id;
+    node->size = size;
+    node->uid = 0; // Default to root, filesystem drivers should override
+    node->gid = 0;
+    node->mode = is_dir ? VFS_DEFAULT_DIR_MODE : VFS_DEFAULT_FILE_MODE;
+    node->is_dir = is_dir;
+    node->ops = ops;
+    node->fs_data = fs_data;
+    node->rdev = 0;
+    node->nlink = 1;
+    node->atime = node->mtime = node->ctime = vfs_now();
+    node->ref_count = 1;
+    return node;
+}
+
+[[nodiscard]] static uint64_t vfs_node_dev(const VNode *node)
+{
+    // One id per filesystem so st_dev comparisons identify mount boundaries.
+    if (node->ops == &fat32_file_ops || node->ops == &fat32_dir_ops)
+        return 0xFD32;
+    if (node->ops == &unifs_file_ops || node->ops == &unifs_dir_ops)
+        return 0x1F5;
+    if (node->rdev != 0)
+        return 0x5; // device nodes
     return 0;
 }
 
-int64_t vfs_read(int fd, void *buf, uint64_t size)
+void vfs_fill_stat(const VNode *node, struct stat *out)
+{
+    kstring::zero_memory(out, sizeof(*out));
+    out->st_dev = vfs_node_dev(node);
+    out->st_ino = node->inode_id;
+    out->st_nlink = node->nlink != 0 ? node->nlink : 1;
+    out->st_mode = node->mode;
+    out->st_uid = node->uid;
+    out->st_gid = node->gid;
+    out->st_rdev = node->rdev;
+    out->st_size = static_cast<off_t>(node->size);
+    out->st_blksize = 4096;
+    out->st_blocks = static_cast<blkcnt_t>((node->size + 511) / 512);
+    out->st_atim = {static_cast<time_t>(node->atime), 0};
+    out->st_mtim = {static_cast<time_t>(node->mtime), 0};
+    out->st_ctim = {static_cast<time_t>(node->ctime), 0};
+}
+
+static uint64_t g_next_device_id = 1;
+
+[[nodiscard]] uint64_t vfs_next_device_id()
+{
+    return __sync_fetch_and_add(&g_next_device_id, 1);
+}
+
+static bool vfs_uses_page_cache(const VNode *node)
+{
+    return (node->ops == &fat32_file_ops || node->ops == &unifs_file_ops) && !node->is_dir;
+}
+
+// Regular files, directories and memory files have a position; pipes,
+// sockets and character devices stream.
+static bool vfs_is_seekable(const VNode *node)
+{
+    const uint32_t type = node->mode & S_IFMT;
+    return type != S_IFIFO && type != S_IFSOCK;
+}
+
+static bool vfs_writes_blocked(const File *file)
+{
+    return (file->flags & FILE_FLAG_STORAGE_GUARDED_WRITE) != 0 && !storage_writes_allowed();
+}
+
+// ---- Open file descriptions ----------------------------------------------
+
+[[nodiscard]] File *file_create(VNode *vnode, uint32_t flags)
+{
+    auto *f = static_cast<File *>(malloc(sizeof(File)));
+    if (!f)
+        return nullptr;
+    f->vnode = vnode;
+    f->offset = 0;
+    f->dir_pos = 0;
+    f->flags = flags;
+    f->refs = 1;
+    return f;
+}
+
+void file_ref(File *f)
+{
+    if (f)
+        __sync_fetch_and_add(&f->refs, 1);
+}
+
+void file_release(File *f)
+{
+    if (!f)
+        return;
+    if (__sync_sub_and_fetch(&f->refs, 1) != 0)
+        return;
+    VNode *node = f->vnode;
+    free(f);
+    if (node)
+        vfs_close_vnode(node);
+}
+
+FdTable *fd_table_alloc(bool stdio)
+{
+    auto *t = static_cast<FdTable *>(aligned_alloc(64, sizeof(FdTable)));
+    if (!t)
+        return nullptr;
+    kstring::zero_memory(t, sizeof(FdTable));
+    spinlock_init(&t->lock);
+    t->refs = 1;
+    if (stdio) {
+        // stdin, stdout and stderr: three separate open files over the one
+        // console device, so a status flag change on one (O_NONBLOCK) leaves
+        // the others alone.
+        static const uint32_t stdio_access[3] = {O_RDONLY, O_WRONLY, O_WRONLY};
+        for (int i = 0; i < 3; i++) {
+            VNode *console = console_open_vnode();
+            if (!console)
+                break;
+            File *f = file_create(console, stdio_access[static_cast<size_t>(i)]);
+            if (!f) {
+                vfs_close_vnode(console);
+                break;
+            }
+            t->fds[i].file = f;
+        }
+    }
+    return t;
+}
+
+FdTable *fd_table_copy(FdTable *src)
+{
+    if (!src)
+        return nullptr;
+    auto *t = fd_table_alloc(false);
+    if (!t)
+        return nullptr;
+
+    // irqsave: the table lock is an IRQ-touched leaf, and a raw acquire here
+    // let the resched IPI (and any future IRQ path taking it) preempt
+    // mid-copy.
+    uint64_t flags = spinlock_acquire_irqsave(&src->lock);
+    for (int i = 0; i < MAX_OPEN_FILES; i++) {
+        t->fds[i] = src->fds[i];
+        if (t->fds[i].file)
+            file_ref(t->fds[i].file); // fork shares the open file (and its position)
+    }
+    spinlock_release_irqrestore(&src->lock, flags);
+    return t;
+}
+
+FdTable *fd_table_share(FdTable *t)
+{
+    if (!t)
+        return nullptr;
+    uint64_t flags = spinlock_acquire_irqsave(&t->lock);
+    t->refs++;
+    spinlock_release_irqrestore(&t->lock, flags);
+    return t;
+}
+
+void fd_table_release(FdTable *t)
+{
+    if (!t)
+        return;
+
+    // Detach under the table lock and drop the file references outside of it
+    // (a close can do real work through the vnode's close op).
+    File *files[MAX_OPEN_FILES];
+    int count = 0;
+    bool final = false;
+
+    uint64_t flags = spinlock_acquire_irqsave(&t->lock);
+    if (t->refs > 0)
+        t->refs--;
+    final = (t->refs == 0);
+    if (final) {
+        for (int i = 0; i < MAX_OPEN_FILES; i++) {
+            if (!t->fds[i].file)
+                continue;
+            if (count < MAX_OPEN_FILES)
+                files[count++] = t->fds[i].file;
+            t->fds[i].file = nullptr;
+            t->fds[i].flags = 0;
+        }
+    }
+    spinlock_release_irqrestore(&t->lock, flags);
+
+    if (!final)
+        return;
+
+    for (int i = 0; i < count; i++)
+        file_release(files[i]);
+    aligned_free(t);
+}
+
+int fd_install_in(Process *p, File *f, int min_fd, bool cloexec)
+{
+    if (!p || !p->fdtab || !f)
+        return -EBADF;
+    if (min_fd < 0)
+        min_fd = 0;
+
+    uint64_t flags = spinlock_acquire_irqsave(&p->fdtab->lock);
+    for (int i = min_fd; i < MAX_OPEN_FILES; i++) {
+        if (!p->fdtab->fds[i].file) {
+            p->fdtab->fds[i].file = f;
+            p->fdtab->fds[i].flags = cloexec ? FD_CLOEXEC : 0u;
+            file_ref(f); // under the lock: the slot is visible the moment we drop it
+            spinlock_release_irqrestore(&p->fdtab->lock, flags);
+            return i;
+        }
+    }
+    spinlock_release_irqrestore(&p->fdtab->lock, flags);
+    return -EMFILE;
+}
+
+int fd_install(File *f, int min_fd, bool cloexec)
+{
+    return fd_install_in(process_get_current(), f, min_fd, cloexec);
+}
+
+[[nodiscard]] File *fd_get(int fd)
 {
     Process *p = process_get_current();
-    if (!p || fd < 0 || fd >= MAX_OPEN_FILES)
-        return -1;
+    if (!p || !p->fdtab || fd < 0 || fd >= MAX_OPEN_FILES)
+        return nullptr;
 
-    // Snapshot the descriptor and pin the vnode under fd_lock: a concurrent
-    // close in another thread must not free the node mid-read.
-    uint64_t fl = spinlock_acquire_irqsave(&p->fdtab->lock);
-    if (!p->fdtab->fds[fd].used || !p->fdtab->fds[fd].vnode) {
-        spinlock_release_irqrestore(&p->fdtab->lock, fl);
-        return -1;
-    }
-    FileDescriptor desc = p->fdtab->fds[fd];
-    VNode *vn = desc.vnode;
-    __sync_fetch_and_add(&vn->ref_count, 1);
-    spinlock_release_irqrestore(&p->fdtab->lock, fl);
+    uint64_t flags = spinlock_acquire_irqsave(&p->fdtab->lock);
+    File *f = p->fdtab->fds[fd].file;
+    file_ref(f);
+    spinlock_release_irqrestore(&p->fdtab->lock, flags);
+    return f;
+}
 
-    int64_t res = -1;
-    if (!vn->ops->read) {
-        res = -1;
-    } else if ((desc.flags & FD_FLAG_STORAGE_GUARDED) != 0 && !storage_reads_allowed()) {
-        res = -1;
-    } else if ((vn->ops == &fat32_file_ops || vn->ops == &unifs_file_ops) && !vn->is_dir) {
-        uint64_t offset = desc.offset;
-        uint64_t bytes_to_read = size;
-        if (offset >= vn->size) {
-            res = 0; // EOF
-        } else {
-            if (offset + bytes_to_read > vn->size) {
-                bytes_to_read = vn->size - offset;
-            }
+int fd_dup(int oldfd, int min_fd, bool cloexec)
+{
+    File *f = fd_get(oldfd);
+    if (!f)
+        return -EBADF;
+    const int new_fd = fd_install(f, min_fd, cloexec);
+    file_release(f);
+    return new_fd;
+}
 
-            uint8_t *dest = static_cast<uint8_t *>(buf);
-            uint64_t total_read = 0;
+int fd_close(int fd)
+{
+    Process *p = process_get_current();
+    if (!p || !p->fdtab || fd < 0 || fd >= MAX_OPEN_FILES)
+        return -EBADF;
 
-            while (total_read < bytes_to_read) {
-                uint64_t curr_offset = offset + total_read;
-                uint64_t page_index = curr_offset / 4096;
-                uint64_t page_offset = curr_offset % 4096;
-                uint64_t page_bytes = 4096 - page_offset;
-                if (page_bytes > (bytes_to_read - total_read)) {
-                    page_bytes = bytes_to_read - total_read;
-                }
+    File *f = nullptr;
+    uint64_t flags = spinlock_acquire_irqsave(&p->fdtab->lock);
+    f = p->fdtab->fds[fd].file;
+    p->fdtab->fds[fd].file = nullptr;
+    p->fdtab->fds[fd].flags = 0;
+    spinlock_release_irqrestore(&p->fdtab->lock, flags);
 
-                PageCacheEntry *entry = pc_get_page(vn, page_index);
-                if (!entry) {
-                    if (total_read > 0)
-                        break;
-                    total_read = static_cast<uint64_t>(-1);
-                    break;
-                }
+    if (!f)
+        return -EBADF;
+    file_release(f);
+    return 0;
+}
 
-                kstring::memcpy(dest + total_read, entry->data + page_offset, page_bytes);
-                pc_unpin_page(entry);
-                total_read += page_bytes;
-            }
+// ---- File reads and writes ------------------------------------------------
 
-            res = static_cast<int64_t>(total_read);
-            if (res > 0)
-                desc.offset += static_cast<uint64_t>(res);
+[[nodiscard]] static int64_t pc_read_file(VNode *vn, uint8_t *dest, uint64_t size, uint64_t offset)
+{
+    if (offset >= vn->size)
+        return 0; // EOF
+    uint64_t bytes_to_read = size;
+    if (offset + bytes_to_read > vn->size)
+        bytes_to_read = vn->size - offset;
+
+    uint64_t total_read = 0;
+    while (total_read < bytes_to_read) {
+        const uint64_t curr_offset = offset + total_read;
+        const uint64_t page_index = curr_offset / 4096;
+        const uint64_t page_offset = curr_offset % 4096;
+        uint64_t page_bytes = 4096 - page_offset;
+        if (page_bytes > (bytes_to_read - total_read))
+            page_bytes = bytes_to_read - total_read;
+
+        PageCacheEntry *entry = pc_get_page(vn, page_index);
+        if (!entry) {
+            if (total_read > 0)
+                break;
+            return -EIO;
         }
-    } else {
-        res = vn->ops->read(vn, buf, size, desc.offset, nullptr);
-        if (res > 0)
-            desc.offset += static_cast<uint64_t>(res);
-    }
 
-    if (res >= 0) {
-        fl = spinlock_acquire_irqsave(&p->fdtab->lock);
-        if (p->fdtab->fds[fd].used && p->fdtab->fds[fd].vnode == vn)
-            p->fdtab->fds[fd].offset = desc.offset;
-        spinlock_release_irqrestore(&p->fdtab->lock, fl);
+        kstring::memcpy(dest + total_read, entry->data + page_offset, static_cast<size_t>(page_bytes));
+        pc_unpin_page(entry);
+        total_read += page_bytes;
     }
-    vfs_close_vnode(vn);
-    return res;
+    return static_cast<int64_t>(total_read);
 }
 
 // Updates the size of every open vnode naming the same file. The walk needs
@@ -999,11 +1094,12 @@ static void vfs_sync_file_size_locked(VNode *like_node, uint64_t new_size)
                 continue;
             }
             for (int i = 0; i < MAX_OPEN_FILES; i++) {
-                if (curr->fdtab->fds[i].used && curr->fdtab->fds[i].vnode) {
-                    VNode *other = curr->fdtab->fds[i].vnode;
-                    if (other != like_node && other->ref_count > 0 && vfs_is_same_file(other, like_node)) {
-                        other->size = new_size;
-                    }
+                File *other_file = curr->fdtab->fds[i].file;
+                if (!other_file || !other_file->vnode)
+                    continue;
+                VNode *other = other_file->vnode;
+                if (other != like_node && other->ref_count > 0 && vfs_is_same_file(other, like_node)) {
+                    other->size = new_size;
                 }
             }
             curr = curr->next;
@@ -1012,391 +1108,842 @@ static void vfs_sync_file_size_locked(VNode *like_node, uint64_t new_size)
     scheduler_big_unlock_irqrestore(sched_flags);
 }
 
+[[nodiscard]] static int64_t pc_write_file(VNode *vn, const uint8_t *src, uint64_t size, uint64_t offset)
+{
+    if (size == 0)
+        return 0;
+    uint64_t bytes_to_write = size;
+    uint64_t total_written = 0;
+    bool io_error = false;
+
+    // uniFS enforces its per-file cap only at flush time; check it here so a
+    // write beyond the cap fails instead of succeeding and silently
+    // truncating when the page-cache flush hits the limit (the unflushable
+    // page would stay dirty and pinned forever).
+    if (vn->ops == &unifs_file_ops) {
+        if (bytes_to_write > unifs_max_file_size() || offset > unifs_max_file_size() - bytes_to_write) {
+            const uint64_t allowed = unifs_max_file_size() > offset ? unifs_max_file_size() - offset : 0;
+            if (allowed == 0)
+                return -ENOSPC;
+            bytes_to_write = allowed;
+        }
+    }
+
+    while (total_written < bytes_to_write) {
+        const uint64_t curr_offset = offset + total_written;
+        const uint64_t page_index = curr_offset / 4096;
+        const uint64_t page_offset = curr_offset % 4096;
+        uint64_t page_bytes = 4096 - page_offset;
+        if (page_bytes > (bytes_to_write - total_written))
+            page_bytes = bytes_to_write - total_written;
+
+        PageCacheEntry *entry = pc_get_page(vn, page_index);
+        if (!entry) {
+            io_error = true;
+            break;
+        }
+
+        // Copy + dirty-mark under the cache lock, with the entry pinned
+        // (pc_get_page pinned it): no eviction can repurpose the slot
+        // between the copy and the mark, and concurrent readers on other
+        // cores see whole pages.
+        {
+            uint64_t pc_flags = spinlock_acquire_irqsave(&g_pc_lock);
+            kstring::memcpy(entry->data + page_offset, src + total_written, static_cast<size_t>(page_bytes));
+            entry->dirty = true;
+            entry->last_access = ++g_page_cache_tick;
+            spinlock_release_irqrestore(&g_pc_lock, pc_flags);
+        }
+        pc_unpin_page(entry);
+
+        total_written += page_bytes;
+    }
+
+    if (total_written == 0 && io_error)
+        return -EIO;
+
+    if (offset + total_written > vn->size) {
+        vn->size = offset + total_written;
+        vfs_sync_file_size_locked(vn, vn->size);
+    }
+    vn->mtime = vn->ctime = vfs_now();
+    return static_cast<int64_t>(total_written);
+}
+
+int64_t vfs_file_read(File *file, void *buf, uint64_t size)
+{
+    VNode *vn = file->vnode;
+    if (!vn)
+        return -EBADF;
+    if ((file->flags & O_ACCMODE) == O_WRONLY)
+        return -EBADF;
+    if (vn->is_dir)
+        return -EISDIR;
+    if ((file->flags & FILE_FLAG_STORAGE_GUARDED) != 0 && !storage_reads_allowed())
+        return -EACCES;
+
+    int64_t res;
+    if (vfs_uses_page_cache(vn)) {
+        res = pc_read_file(vn, static_cast<uint8_t *>(buf), size, file->offset);
+        if (res > 0)
+            __sync_fetch_and_add(&file->offset, static_cast<uint64_t>(res));
+    } else {
+        if (!vn->ops->read)
+            return -EINVAL;
+        res = vn->ops->read(vn, buf, size, file->offset, file);
+        if (res > 0 && vfs_is_seekable(vn))
+            __sync_fetch_and_add(&file->offset, static_cast<uint64_t>(res));
+    }
+    return res;
+}
+
+int64_t vfs_file_write(File *file, const void *buf, uint64_t size)
+{
+    VNode *vn = file->vnode;
+    if (!vn)
+        return -EBADF;
+    if ((file->flags & O_ACCMODE) == O_RDONLY)
+        return -EBADF;
+    if (vfs_writes_blocked(file))
+        return -EACCES;
+
+    // O_APPEND anchors every write at the current end of the file.
+    const uint64_t offset = (file->flags & O_APPEND) ? vn->size : file->offset;
+    int64_t res;
+    if (vfs_uses_page_cache(vn)) {
+        res = pc_write_file(vn, static_cast<const uint8_t *>(buf), size, offset);
+        if (res >= 0)
+            __sync_fetch_and_add(&file->offset, static_cast<uint64_t>(res));
+    } else {
+        if (!vn->ops->write)
+            return -EINVAL;
+        res = vn->ops->write(vn, buf, size, offset, file);
+        if (res > 0 && vfs_is_seekable(vn))
+            __sync_fetch_and_add(&file->offset, static_cast<uint64_t>(res));
+    }
+    return res;
+}
+
+int64_t vfs_file_pread(File *file, void *buf, uint64_t size, int64_t offset)
+{
+    VNode *vn = file->vnode;
+    if (!vn)
+        return -EBADF;
+    if ((file->flags & O_ACCMODE) == O_WRONLY)
+        return -EBADF;
+    if (offset < 0)
+        return -EINVAL;
+    if (vn->is_dir)
+        return -EISDIR;
+    if ((file->flags & FILE_FLAG_STORAGE_GUARDED) != 0 && !storage_reads_allowed())
+        return -EACCES;
+    if (vfs_uses_page_cache(vn))
+        return pc_read_file(vn, static_cast<uint8_t *>(buf), size, static_cast<uint64_t>(offset));
+    return vn->ops->read(vn, buf, size, static_cast<uint64_t>(offset), file);
+}
+
+int64_t vfs_file_pwrite(File *file, const void *buf, uint64_t size, int64_t offset)
+{
+    VNode *vn = file->vnode;
+    if (!vn)
+        return -EBADF;
+    if ((file->flags & O_ACCMODE) == O_RDONLY)
+        return -EBADF;
+    if (offset < 0)
+        return -EINVAL;
+    if (vfs_writes_blocked(file))
+        return -EACCES;
+    if (vfs_uses_page_cache(vn))
+        return pc_write_file(vn, static_cast<const uint8_t *>(buf), size, static_cast<uint64_t>(offset));
+    return vn->ops->write(vn, buf, size, static_cast<uint64_t>(offset), file);
+}
+
+int64_t vfs_file_seek(File *file, int64_t offset, int whence)
+{
+    VNode *vn = file->vnode;
+    if (!vn)
+        return -EBADF;
+
+    if (vn->is_dir) {
+        // A directory stream only supports rewinding (or repositioning) the
+        // cursor; the position is the entry index.
+        if (whence != SEEK_SET || offset < 0)
+            return -EINVAL;
+        file->dir_pos = static_cast<uint64_t>(offset);
+        return offset;
+    }
+
+    if (!vfs_is_seekable(vn))
+        return -ESPIPE;
+
+    int64_t base = 0;
+    switch (whence) {
+        case SEEK_SET:
+            base = 0;
+            break;
+        case SEEK_CUR:
+            base = static_cast<int64_t>(file->offset);
+            break;
+        case SEEK_END:
+            base = static_cast<int64_t>(vn->size);
+            break;
+        default:
+            return -EINVAL;
+    }
+
+    int64_t pos = 0;
+    if (__builtin_add_overflow(base, offset, &pos))
+        return -EOVERFLOW;
+    if (pos < 0)
+        return -EINVAL;
+    file->offset = static_cast<uint64_t>(pos);
+    return pos;
+}
+
+int64_t vfs_file_truncate(File *file, uint64_t size)
+{
+    VNode *vn = file->vnode;
+    if (!vn)
+        return -EBADF;
+    if ((file->flags & O_ACCMODE) == O_RDONLY)
+        return -EINVAL; // not open for writing
+    if (vfs_writes_blocked(file))
+        return -EACCES;
+    if (!vn->ops->truncate)
+        return vn->is_dir ? -EISDIR : -EPERM;
+
+    // Cached pages describe the old layout: flush them and drop them before
+    // the filesystem frees or extends the backing storage. Another open
+    // descriptor would keep mapping that old layout, so refuse while one
+    // exists (the caller's own descriptor is the only one allowed).
+    if (vfs_uses_page_cache(vn)) {
+        if (vfs_find_open_vnode_for(vn))
+            return -EBUSY;
+        pc_purge_vnode(vn);
+    }
+
+    const int res = vn->ops->truncate(vn, size);
+    if (res != 0)
+        return res;
+    vn->size = size;
+    vn->mtime = vn->ctime = vfs_now();
+    if (file->offset > size)
+        file->offset = size;
+    if (vfs_uses_page_cache(vn))
+        vfs_sync_file_size_locked(vn, size);
+    return 0;
+}
+
+int vfs_file_getdents(File *file, void *buf, size_t size)
+{
+    VNode *vn = file->vnode;
+    if (!vn)
+        return -EBADF;
+    if (!vn->is_dir || !vn->ops->getdent)
+        return -ENOTDIR;
+    if (size < sizeof(struct dirent))
+        return -EINVAL;
+
+    auto *out_bytes = static_cast<uint8_t *>(buf);
+    size_t filled = 0;
+    VfsDirent ent;
+    while (filled + sizeof(struct dirent) <= size) {
+        const int r = vn->ops->getdent(vn, file->dir_pos, &ent);
+        if (r == -ENOENT)
+            break;
+        if (r < 0) {
+            if (filled == 0)
+                return r;
+            break;
+        }
+
+        const size_t name_len = kstring::strlen(ent.name) + 1;
+        size_t rec_len = offsetof(struct dirent, d_name) + name_len;
+        rec_len = (rec_len + 7) & ~static_cast<size_t>(7); // records are 8-byte aligned
+        if (filled + rec_len > size)
+            break;
+
+        auto *out = reinterpret_cast<struct dirent *>(out_bytes + filled);
+        kstring::zero_memory(out, rec_len);
+        out->d_ino = ent.ino;
+        out->d_off = static_cast<off_t>(file->dir_pos + 1);
+        out->d_reclen = static_cast<unsigned short>(rec_len);
+        out->d_type = ent.type;
+        kstring::memcpy(out->d_name, ent.name, name_len);
+        filled += rec_len;
+        file->dir_pos++;
+    }
+    return static_cast<int64_t>(filled);
+}
+
+int vfs_file_poll(File *file, uint32_t events, uint32_t *revents)
+{
+    VNode *vn = file->vnode;
+    if (!vn)
+        return -EBADF;
+
+    // Only the directions the file was opened for can ever be ready; hangup
+    // and error conditions are reported whatever the caller subscribed to.
+    uint32_t wanted = events | EPOLLERR | EPOLLHUP;
+    if ((file->flags & O_ACCMODE) == O_WRONLY)
+        wanted &= ~EPOLLIN;
+    if ((file->flags & O_ACCMODE) == O_RDONLY)
+        wanted &= ~EPOLLOUT;
+
+    if (!vn->ops->poll) {
+        *revents = wanted & (EPOLLIN | EPOLLOUT); // regular files are always ready
+        return 0;
+    }
+    return vn->ops->poll(vn, file, wanted, revents);
+}
+
+// ---- fd-based operations on the current process --------------------------
+
+int vfs_close(int fd)
+{
+    return fd_close(fd);
+}
+
+int64_t vfs_read(int fd, void *buf, uint64_t size)
+{
+    File *file = fd_get(fd);
+    if (!file)
+        return -EBADF;
+    const int64_t res = vfs_file_read(file, buf, size);
+    file_release(file);
+    return res;
+}
+
 int64_t vfs_write(int fd, const void *buf, uint64_t size)
 {
-    Process *p = process_get_current();
-    if (!p || fd < 0 || fd >= MAX_OPEN_FILES)
-        return -1;
-
-    uint64_t fl = spinlock_acquire_irqsave(&p->fdtab->lock);
-    if (!p->fdtab->fds[fd].used || !p->fdtab->fds[fd].vnode) {
-        spinlock_release_irqrestore(&p->fdtab->lock, fl);
-        return -1;
-    }
-    FileDescriptor desc = p->fdtab->fds[fd];
-    VNode *vn = desc.vnode;
-    __sync_fetch_and_add(&vn->ref_count, 1);
-    spinlock_release_irqrestore(&p->fdtab->lock, fl);
-
-    int64_t res = -1;
-    if (!vn->ops->write) {
-        res = -1;
-    } else if ((desc.flags & FD_FLAG_STORAGE_GUARDED_WRITE) != 0 && !storage_writes_allowed()) {
-        res = -1;
-    } else if ((vn->ops == &fat32_file_ops || vn->ops == &unifs_file_ops) && !vn->is_dir) {
-        // O_APPEND must anchor every write at the current end; honoring it
-        // only at open() made the second append overwrite the first.
-        uint64_t offset = (desc.flags & FD_FLAG_APPEND) ? vn->size : desc.offset;
-        uint64_t bytes_to_write = size;
-        if (bytes_to_write == 0) {
-            res = 0;
-        } else {
-            const uint8_t *src = static_cast<const uint8_t *>(buf);
-            uint64_t total_written = 0;
-            bool io_error = false;
-
-            // uniFS enforces its per-file cap only at flush time; check it
-            // here so a write beyond the cap fails instead of succeeding and
-            // silently truncating when the page-cache flush hits the limit
-            // (the unflushable page would stay dirty and pinned forever).
-            if (vn->ops == &unifs_file_ops) {
-                uint64_t write_base = (desc.flags & FD_FLAG_APPEND) ? vn->size : desc.offset;
-                if (write_base + bytes_to_write > unifs_max_file_size()) {
-                    uint64_t allowed = unifs_max_file_size() > write_base ? unifs_max_file_size() - write_base : 0;
-                    if (allowed == 0) {
-                        vfs_close_vnode(vn);
-                        return -1; // ENOSPC
-                    }
-                    bytes_to_write = allowed;
-                }
-            }
-
-            while (total_written < bytes_to_write) {
-                uint64_t curr_offset = offset + total_written;
-                uint64_t page_index = curr_offset / 4096;
-                uint64_t page_offset = curr_offset % 4096;
-                uint64_t page_bytes = 4096 - page_offset;
-                if (page_bytes > (bytes_to_write - total_written)) {
-                    page_bytes = bytes_to_write - total_written;
-                }
-
-                PageCacheEntry *entry = pc_get_page(vn, page_index);
-                if (!entry) {
-                    io_error = true;
-                    break;
-                }
-
-                // Copy + dirty-mark under the cache lock, with the entry pinned
-                // (pc_get_page pinned it): no eviction can repurpose the slot
-                // between the copy and the mark, and concurrent readers on
-                // other cores see whole pages.
-                {
-                    uint64_t pc_flags = spinlock_acquire_irqsave(&g_pc_lock);
-                    kstring::memcpy(entry->data + page_offset, src + total_written, page_bytes);
-                    entry->dirty = true;
-                    entry->last_access = ++g_page_cache_tick;
-                    spinlock_release_irqrestore(&g_pc_lock, pc_flags);
-                }
-                pc_unpin_page(entry);
-
-                total_written += page_bytes;
-            }
-
-            if (total_written == 0 && io_error) {
-                res = -1;
-            } else {
-                desc.offset = offset + total_written;
-                if (desc.offset > vn->size) {
-                    uint64_t new_size = desc.offset;
-                    vn->size = new_size;
-                    vfs_sync_file_size_locked(vn, new_size);
-                }
-                res = static_cast<int64_t>(total_written);
-            }
-        }
-    } else {
-        uint64_t offset = (desc.flags & FD_FLAG_APPEND) ? vn->size : desc.offset;
-        res = vn->ops->write(vn, buf, size, offset, nullptr);
-        if (res > 0)
-            desc.offset = offset + static_cast<uint64_t>(res);
-    }
-
-    if (res >= 0) {
-        fl = spinlock_acquire_irqsave(&p->fdtab->lock);
-        if (p->fdtab->fds[fd].used && p->fdtab->fds[fd].vnode == vn)
-            p->fdtab->fds[fd].offset = desc.offset;
-        spinlock_release_irqrestore(&p->fdtab->lock, fl);
-    }
-    vfs_close_vnode(vn);
+    File *file = fd_get(fd);
+    if (!file)
+        return -EBADF;
+    const int64_t res = vfs_file_write(file, buf, size);
+    file_release(file);
     return res;
 }
 
 int64_t vfs_seek(int fd, int64_t offset, int whence)
 {
-    Process *p = process_get_current();
-    if (!p || fd < 0 || fd >= MAX_OPEN_FILES)
-        return -1;
-
-    uint64_t fl = spinlock_acquire_irqsave(&p->fdtab->lock);
-    if (!p->fdtab->fds[fd].used || !p->fdtab->fds[fd].vnode) {
-        spinlock_release_irqrestore(&p->fdtab->lock, fl);
-        return -1;
-    }
-    FileDescriptor desc = p->fdtab->fds[fd];
-    VNode *vn = desc.vnode;
-    __sync_fetch_and_add(&vn->ref_count, 1);
-    spinlock_release_irqrestore(&p->fdtab->lock, fl);
-
-    int64_t new_offset = (int64_t)desc.offset;
-    if (whence == SEEK_SET)
-        new_offset = offset;
-    else if (whence == SEEK_CUR)
-        new_offset += offset;
-    else if (whence == SEEK_END)
-        new_offset = (int64_t)vn->size + offset;
-
-    if (new_offset >= 0) {
-        desc.offset = static_cast<uint64_t>(new_offset);
-        fl = spinlock_acquire_irqsave(&p->fdtab->lock);
-        if (p->fdtab->fds[fd].used && p->fdtab->fds[fd].vnode == vn)
-            p->fdtab->fds[fd].offset = desc.offset;
-        spinlock_release_irqrestore(&p->fdtab->lock, fl);
-    }
-    vfs_close_vnode(vn);
-    return new_offset < 0 ? -1 : new_offset;
+    File *file = fd_get(fd);
+    if (!file)
+        return -EBADF;
+    const int64_t res = vfs_file_seek(file, offset, whence);
+    file_release(file);
+    return res;
 }
 
-int vfs_readdir(int fd, char *name_out)
+int vfs_fstat(int fd, struct stat *out)
+{
+    if (!out)
+        return -EFAULT;
+    File *file = fd_get(fd);
+    if (!file)
+        return -EBADF;
+    vfs_fill_stat(file->vnode, out);
+    file_release(file);
+    return 0;
+}
+
+// ---- Path operations ------------------------------------------------------
+
+// Resolve the current task's cwd against a possibly relative path into a
+// 512-byte absolute path buffer.
+static void vfs_resolve(const char *path, char *resolved)
 {
     Process *p = process_get_current();
-    if (!p || fd < 0 || fd >= MAX_OPEN_FILES)
-        return -1;
-
-    uint64_t fl = spinlock_acquire_irqsave(&p->fdtab->lock);
-    if (!p->fdtab->fds[fd].used || !p->fdtab->fds[fd].vnode) {
-        spinlock_release_irqrestore(&p->fdtab->lock, fl);
-        return -1;
+    char cwd[256];
+    cwd[0] = '/';
+    cwd[1] = '\0';
+    if (p) {
+        const uint64_t flags = spinlock_acquire_irqsave(&p->cwd_lock);
+        kstring::memcpy(cwd, p->cwd, sizeof(cwd));
+        cwd[sizeof(cwd) - 1] = '\0';
+        spinlock_release_irqrestore(&p->cwd_lock, flags);
     }
-    FileDescriptor desc = p->fdtab->fds[fd];
-    VNode *vn = desc.vnode;
-    __sync_fetch_and_add(&vn->ref_count, 1);
-    spinlock_release_irqrestore(&p->fdtab->lock, fl);
+    vfs_resolve_relative_path(cwd, path, resolved);
+}
 
-    int res = -1;
-    if (vn->ops->readdir && ((desc.flags & FD_FLAG_STORAGE_GUARDED) == 0 || storage_reads_allowed())) {
-        res = vn->ops->readdir(vn, desc.dir_pos, name_out);
-        if (res == 0) {
-            desc.dir_pos++;
-            fl = spinlock_acquire_irqsave(&p->fdtab->lock);
-            if (p->fdtab->fds[fd].used && p->fdtab->fds[fd].vnode == vn)
-                p->fdtab->fds[fd].dir_pos = desc.dir_pos;
-            spinlock_release_irqrestore(&p->fdtab->lock, fl);
+// Split an absolute path (in place) into its parent directory and final
+// component. `lookup` is the parent path ("/" for a top-level entry), `name`
+// points into `path_copy`.
+static int vfs_split_parent(char *path_copy, const char **lookup, const char **name)
+{
+    char *last_slash = kstring::strrchr(path_copy, '/');
+    if (!last_slash)
+        return -ENOTDIR; // inputs are resolved, so this is a malformed path
+    const char *component = last_slash + 1;
+    if (*component == '\0')
+        return -ENOENT;
+    if (kstring::strlen(component) > 255)
+        return -ENAMETOOLONG;
+    *name = component;
+    if (last_slash == path_copy) {
+        *lookup = "/";
+    } else {
+        *last_slash = '\0';
+        *lookup = path_copy;
+    }
+    return 0;
+}
+
+// Create `name` in the parent directory of `path` (a file or a directory).
+// On success the new entry carries the caller's ownership and `mode`
+// filtered by the umask; *out is a referenced vnode for it.
+static int vfs_create_entry(const char *path, mode_t mode, bool dir, VNode **out)
+{
+    char resolved[512];
+    vfs_resolve(path, resolved);
+    char parent_path[512];
+    kstring::strncpy(parent_path, resolved, 511);
+    parent_path[511] = '\0';
+
+    const char *lookup_path = nullptr;
+    const char *name = nullptr;
+    int err = vfs_split_parent(parent_path, &lookup_path, &name);
+    if (err)
+        return err;
+
+    VNode *parent = vfs_lookup_vnode_ex(lookup_path, &err);
+    if (!parent)
+        return -err;
+
+    err = -ENOTDIR;
+    if (parent->is_dir) {
+        err = -EACCES;
+        if (vfs_check_permission(parent, 2)) { // W permission needed for create
+            err = dir ? (parent->ops->mkdir ? parent->ops->mkdir(parent, name) : -EPERM)
+                      : (parent->ops->create ? parent->ops->create(parent, name) : -EPERM);
         }
     }
-    vfs_close_vnode(vn);
-    return res;
+    if (err) {
+        vfs_close_vnode(parent);
+        return err;
+    }
+
+    VNode *node = parent->ops->lookup ? parent->ops->lookup(parent, name) : nullptr;
+    vfs_close_vnode(parent);
+    if (!node)
+        return -EIO;
+
+    Process *p = process_get_current();
+    if (p) {
+        node->uid = p->uid;
+        node->gid = p->gid;
+        node->mode = (dir ? S_IFDIR : S_IFREG) | (mode & 07777u & ~p->umask);
+    }
+    *out = node; // referenced
+    return 0;
+}
+
+int vfs_open(const char *path, int flags, mode_t mode)
+{
+    if (!path)
+        return -EFAULT;
+    const int access = flags & O_ACCMODE;
+    const bool write_like = access != O_RDONLY;
+
+    char resolved[512];
+    vfs_resolve(path, resolved);
+
+    const bool guarded = vfs_path_is_storage_guarded(resolved);
+    if (guarded && !storage_reads_allowed())
+        return -EACCES;
+
+    int err = 0;
+    bool created = false;
+    VNode *node = vfs_lookup_vnode_ex(resolved, &err);
+    if (!node && (flags & O_CREAT)) {
+        // Only a missing final component may be created; a permission or
+        // not-a-directory failure on the walk is reported as is.
+        if (err != ENOENT)
+            return -err;
+        err = vfs_create_entry(resolved, mode, false, &node);
+        if (err)
+            return err;
+        created = true;
+    }
+    if (!node)
+        return -err;
+
+    int result = 0;
+    if (!created && (flags & O_CREAT) && (flags & O_EXCL)) {
+        result = -EEXIST;
+    } else if (!vfs_check_permission(node, (access == O_RDONLY) ? 4 : (access == O_WRONLY ? 2 : 6))) {
+        result = -EACCES;
+    } else if (node->is_dir && write_like) {
+        result = -EISDIR;
+    } else if ((flags & O_DIRECTORY) && !node->is_dir) {
+        result = -ENOTDIR;
+    } else if ((flags & O_TRUNC) && write_like && node->size != 0) {
+        // Truncating a file another fd still reads/writes frees its storage
+        // under that fd. This runs before the new fd is installed, so a file
+        // only open by the caller's other fds is still caught.
+        if (vfs_find_open_vnode_for(node))
+            result = -EBUSY;
+        else if (node->ops->truncate && node->ops->truncate(node, 0) != 0)
+            result = -EIO;
+    }
+    if (result != 0) {
+        vfs_close_vnode(node);
+        return result;
+    }
+
+    uint32_t file_flags = static_cast<uint32_t>(flags & (O_ACCMODE | O_APPEND | O_NONBLOCK));
+    if (guarded) {
+        file_flags |= FILE_FLAG_STORAGE_GUARDED;
+        if (write_like)
+            file_flags |= FILE_FLAG_STORAGE_GUARDED_WRITE;
+    }
+
+    File *file = file_create(node, file_flags); // takes over the node reference
+    if (!file) {
+        vfs_close_vnode(node);
+        return -ENOMEM;
+    }
+    if (flags & O_APPEND)
+        file->offset = node->size;
+
+    const int fd = fd_install(file, 0, (flags & O_CLOEXEC) != 0);
+    file_release(file);
+    return fd;
 }
 
 int vfs_stat(const char *path, VNodeStat *out)
 {
-    if (vfs_path_is_storage_guarded(path) && !storage_reads_allowed())
-        return -1;
-    VNode *node = vfs_lookup_vnode(path);
+    if (!out)
+        return -EFAULT;
+    char resolved[512];
+    vfs_resolve(path, resolved);
+    if (vfs_path_is_storage_guarded(resolved) && !storage_reads_allowed())
+        return -EACCES;
+
+    int err = 0;
+    VNode *node = vfs_lookup_vnode_ex(resolved, &err);
     if (!node)
-        return -1;
+        return -err;
 
     out->inode = node->inode_id;
     out->size = node->size;
     out->uid = node->uid;
-    out->mode = node->mode;
+    out->mode = static_cast<uint16_t>(node->mode & 07777u);
     out->is_dir = node->is_dir;
 
     vfs_close_vnode(node);
     return 0;
 }
 
-int vfs_mkdir(const char *path)
+int vfs_stat_full(const char *path, struct stat *out)
 {
-    if (vfs_path_is_storage_guarded(path) && !storage_writes_allowed())
-        return -1;
+    if (!out)
+        return -EFAULT;
+    char resolved[512];
+    vfs_resolve(path, resolved);
+    if (vfs_path_is_storage_guarded(resolved) && !storage_reads_allowed())
+        return -EACCES;
 
-    char parent_path[512];
-    kstring::strncpy(parent_path, path, 511);
+    int err = 0;
+    VNode *node = vfs_lookup_vnode_ex(resolved, &err);
+    if (!node)
+        return -err;
 
-    char *last_slash = nullptr;
-    for (char *p = parent_path; *p; p++) {
-        if (*p == '/')
-            last_slash = p;
-    }
+    vfs_fill_stat(node, out);
+    node->atime = vfs_now();
+    vfs_close_vnode(node);
+    return 0;
+}
 
-    if (!last_slash)
-        return -1;
+int vfs_mkdir(const char *path, mode_t mode)
+{
+    char resolved[512];
+    vfs_resolve(path, resolved);
+    if (resolved[0] == '\0' || kstring::strcmp(resolved, "/") == 0)
+        return -EEXIST;
+    if (vfs_path_is_storage_guarded(resolved) && !storage_writes_allowed())
+        return -EROFS;
 
-    const char *name = last_slash + 1;
-    const char *lookup_path = (last_slash == parent_path) ? "/" : parent_path;
-    if (last_slash != parent_path)
-        *last_slash = '\0';
-
-    VNode *parent = vfs_lookup_vnode(lookup_path);
-    int res = -1;
-    if (parent) {
-        if (vfs_check_permission(parent, 2)) { // W permission needed
-            if (parent->ops->mkdir) {
-                res = parent->ops->mkdir(parent, name);
-                if (res == 0) {
-                    VNode *node = parent->ops->lookup(parent, name);
-                    if (node) {
-                        Process *p = process_get_current();
-                        if (p) {
-                            node->uid = p->uid;
-                            node->mode = 0755;
-                        }
-                        vfs_close_vnode(node);
-                    }
-                }
-            }
-        }
-        vfs_close_vnode(parent);
-    }
-    return res;
+    VNode *node = nullptr;
+    const int err = vfs_create_entry(resolved, mode, true, &node);
+    if (node)
+        vfs_close_vnode(node);
+    return err;
 }
 
 int vfs_unlink(const char *path)
 {
-    if (!path || path[0] == '\0' || kstring::strcmp(path, "/") == 0)
-        return -1;
-    if (vfs_path_is_storage_guarded(path) && !storage_writes_allowed())
-        return -1;
+    if (!path || path[0] == '\0')
+        return -ENOENT;
+    char resolved[512];
+    vfs_resolve(path, resolved);
+    if (resolved[0] == '\0' || kstring::strcmp(resolved, "/") == 0)
+        return -EBUSY;
+    if (vfs_path_is_storage_guarded(resolved) && !storage_writes_allowed())
+        return -EROFS;
 
-    VNode *target = vfs_lookup_vnode(path);
+    int err = 0;
+    VNode *target = vfs_lookup_vnode_ex(resolved, &err);
     if (!target)
-        return -1;
-    bool is_dir = target->is_dir;
+        return -err;
+    const bool is_dir = target->is_dir;
     vfs_close_vnode(target);
     if (is_dir)
-        return -1;
+        return -EISDIR;
 
     // Refuse to delete a file that is still open: the filesystems would free
     // its clusters while dirty cache pages (or the open fd) keep writing to
     // them, corrupting whatever gets those clusters next.
-    if (is_file_open(path))
-        return -1;
+    if (is_file_open(resolved))
+        return -EBUSY;
 
     char parent_path[512];
-    kstring::strncpy(parent_path, path, 511);
+    kstring::strncpy(parent_path, resolved, 511);
+    parent_path[511] = '\0';
+    const char *lookup_path = nullptr;
+    const char *name = nullptr;
+    err = vfs_split_parent(parent_path, &lookup_path, &name);
+    if (err)
+        return err;
 
-    char *last_slash = nullptr;
-    for (char *p = parent_path; *p; p++) {
-        if (*p == '/')
-            last_slash = p;
-    }
+    VNode *parent = vfs_lookup_vnode_ex(lookup_path, &err);
+    if (!parent)
+        return -err;
 
-    if (!last_slash)
-        return -1;
-
-    const char *name = last_slash + 1;
-    if (*name == '\0')
-        return -1;
-    const char *lookup_path = (last_slash == parent_path) ? "/" : parent_path;
-    if (last_slash != parent_path)
-        *last_slash = '\0';
-
-    VNode *parent = vfs_lookup_vnode(lookup_path);
-    int res = -1;
-    if (parent) {
-        if (parent->ops && vfs_check_permission(parent, 2)) { // W permission needed
-            if (parent->ops->unlink)
-                res = parent->ops->unlink(parent, name);
+    int res = -ENOTDIR;
+    if (parent->is_dir) {
+        res = -EACCES;
+        if (vfs_check_permission(parent, 2)) { // W permission needed
+            res = parent->ops->unlink ? (parent->ops->unlink(parent, name) == 0 ? 0 : -EIO) : -EPERM;
         }
-        vfs_close_vnode(parent);
     }
+    vfs_close_vnode(parent);
     return res;
 }
 
 int vfs_rmdir(const char *path)
 {
-    if (!path || path[0] == '\0' || kstring::strcmp(path, "/") == 0)
-        return -1;
-    if (vfs_path_is_storage_guarded(path) && !storage_writes_allowed())
-        return -1;
+    if (!path || path[0] == '\0')
+        return -ENOENT;
+    char resolved[512];
+    vfs_resolve(path, resolved);
+    if (resolved[0] == '\0' || kstring::strcmp(resolved, "/") == 0)
+        return -EBUSY;
+    if (vfs_path_is_storage_guarded(resolved) && !storage_writes_allowed())
+        return -EROFS;
 
-    VNode *target = vfs_lookup_vnode(path);
+    int err = 0;
+    VNode *target = vfs_lookup_vnode_ex(resolved, &err);
     if (!target)
-        return -1;
-    bool is_dir = target->is_dir;
+        return -err;
+
+    int res = 0;
+    if (!target->is_dir) {
+        res = -ENOTDIR;
+    } else if (is_file_open(resolved)) {
+        // An open directory stream holds the entry's storage.
+        res = -EBUSY;
+    } else if (target->ops->getdent) {
+        VfsDirent ent;
+        for (uint64_t i = 0; target->ops->getdent(target, i, &ent) == 0; i++) {
+            if (kstring::strcmp(ent.name, ".") != 0 && kstring::strcmp(ent.name, "..") != 0) {
+                res = -ENOTEMPTY;
+                break;
+            }
+        }
+    }
     vfs_close_vnode(target);
-    if (!is_dir)
-        return -1;
+    if (res)
+        return res;
 
     char parent_path[512];
-    kstring::strncpy(parent_path, path, 511);
+    kstring::strncpy(parent_path, resolved, 511);
+    parent_path[511] = '\0';
+    const char *lookup_path = nullptr;
+    const char *name = nullptr;
+    err = vfs_split_parent(parent_path, &lookup_path, &name);
+    if (err)
+        return err;
 
-    char *last_slash = nullptr;
-    for (char *p = parent_path; *p; p++) {
-        if (*p == '/')
-            last_slash = p;
+    VNode *parent = vfs_lookup_vnode_ex(lookup_path, &err);
+    if (!parent)
+        return -err;
+
+    res = -ENOTDIR;
+    if (parent->is_dir) {
+        res = -EACCES;
+        if (vfs_check_permission(parent, 2) && parent->ops->unlink)
+            res = parent->ops->unlink(parent, name) == 0 ? 0 : -EIO;
     }
-
-    if (!last_slash)
-        return -1;
-
-    const char *name = last_slash + 1;
-    if (*name == '\0')
-        return -1;
-    const char *lookup_path = (last_slash == parent_path) ? "/" : parent_path;
-    if (last_slash != parent_path)
-        *last_slash = '\0';
-
-    VNode *parent = vfs_lookup_vnode(lookup_path);
-    int res = -1;
-    if (parent) {
-        if (parent->ops && vfs_check_permission(parent, 2) && parent->ops->unlink)
-            res = parent->ops->unlink(parent, name);
-        vfs_close_vnode(parent);
-    }
+    vfs_close_vnode(parent);
     return res;
 }
 
 int vfs_rename(const char *oldpath, const char *newpath)
 {
-    if ((vfs_path_is_storage_guarded(oldpath) || vfs_path_is_storage_guarded(newpath)) && !storage_writes_allowed())
-        return -1;
+    if (!oldpath || !newpath)
+        return -EFAULT;
+    char resolved_old[512];
+    char resolved_new[512];
+    vfs_resolve(oldpath, resolved_old);
+    vfs_resolve(newpath, resolved_new);
+    if ((vfs_path_is_storage_guarded(resolved_old) || vfs_path_is_storage_guarded(resolved_new)) &&
+        !storage_writes_allowed())
+        return -EROFS;
+
+    int err = 0;
+    VNode *src = vfs_lookup_vnode_ex(resolved_old, &err);
+    if (!src)
+        return -err;
+    vfs_close_vnode(src);
 
     // Renaming an open file rewrites its directory entry slot: the open fd's
     // cached entry index would then mutate whatever entry reuses the slot
     // (on FAT32, silently corrupting an unrelated file's size/first cluster).
     // Refuse while open, exactly like unlink does.
-    if (is_file_open(oldpath))
-        return -1;
+    if (is_file_open(resolved_old))
+        return -EBUSY;
 
-    char old_parent_path[512], new_parent_path[512];
-    kstring::strncpy(old_parent_path, oldpath, 511);
-    kstring::strncpy(new_parent_path, newpath, 511);
+    const char *old_lookup = nullptr;
+    const char *new_lookup = nullptr;
+    const char *old_name = nullptr;
+    const char *new_name = nullptr;
+    err = vfs_split_parent(resolved_old, &old_lookup, &old_name);
+    if (err)
+        return err;
+    err = vfs_split_parent(resolved_new, &new_lookup, &new_name);
+    if (err)
+        return err;
 
-    char *old_name = nullptr, *new_name = nullptr;
-    for (char *p = old_parent_path; *p; p++)
-        if (*p == '/')
-            old_name = p;
-    for (char *p = new_parent_path; *p; p++)
-        if (*p == '/')
-            new_name = p;
+    VNode *old_parent = vfs_lookup_vnode_ex(old_lookup, &err);
+    if (!old_parent)
+        return -err;
+    VNode *new_parent = vfs_lookup_vnode_ex(new_lookup, &err);
+    if (!new_parent) {
+        vfs_close_vnode(old_parent);
+        return -err;
+    }
 
-    if (!old_name || !new_name)
-        return -1;
-
-    const char *old_lookup = (old_name == old_parent_path) ? "/" : old_parent_path;
-    const char *new_lookup = (new_name == new_parent_path) ? "/" : new_parent_path;
-
-    *old_name++ = '\0';
-    *new_name++ = '\0';
-
-    VNode *old_parent = vfs_lookup_vnode(old_lookup);
-    VNode *new_parent = vfs_lookup_vnode(new_lookup);
-
-    int res = -1;
-    if (old_parent && new_parent) {
-        if (vfs_check_permission(old_parent, 2) && vfs_check_permission(new_parent, 2)) {
-            if (old_parent->ops->rename && old_parent->ops == new_parent->ops) {
-                res = old_parent->ops->rename(old_parent, old_name, new_parent, new_name);
+    int res = -EXDEV;
+    if (old_parent->ops == new_parent->ops) {
+        res = -ENOTDIR;
+        if (old_parent->is_dir && new_parent->is_dir) {
+            res = -EACCES;
+            if (vfs_check_permission(old_parent, 2) && vfs_check_permission(new_parent, 2)) {
+                res =
+                    old_parent->ops->rename && old_parent->ops->rename(old_parent, old_name, new_parent, new_name) == 0
+                        ? 0
+                        : -EIO;
             }
         }
     }
 
-    if (old_parent)
-        vfs_close_vnode(old_parent);
-    if (new_parent)
-        vfs_close_vnode(new_parent);
+    vfs_close_vnode(old_parent);
+    vfs_close_vnode(new_parent);
     return res;
+}
+
+int vfs_chmod(const char *path, mode_t mode)
+{
+    char resolved[512];
+    vfs_resolve(path, resolved);
+    int err = 0;
+    VNode *node = vfs_lookup_vnode_ex(resolved, &err);
+    if (!node)
+        return -err;
+
+    Process *p = process_get_current();
+    int res = -EPERM;
+    if (!p || p->uid == 0 || p->uid == node->uid) {
+        node->mode = (node->mode & S_IFMT) | (mode & 07777u);
+        node->ctime = vfs_now();
+        res = 0;
+    }
+    vfs_close_vnode(node);
+    return res;
+}
+
+int vfs_chown(const char *path, uid_t uid, gid_t gid)
+{
+    char resolved[512];
+    vfs_resolve(path, resolved);
+    int err = 0;
+    VNode *node = vfs_lookup_vnode_ex(resolved, &err);
+    if (!node)
+        return -err;
+
+    Process *p = process_get_current();
+    int res = -EPERM;
+    if (p && p->uid == 0) {
+        if (uid != static_cast<uid_t>(-1))
+            node->uid = uid;
+        if (gid != static_cast<gid_t>(-1))
+            node->gid = gid;
+        node->ctime = vfs_now();
+        res = 0;
+    }
+    vfs_close_vnode(node);
+    return res;
+}
+
+int vfs_access(const char *path, int mode)
+{
+    if (mode == F_OK)
+        mode = 0;
+    char resolved[512];
+    vfs_resolve(path, resolved);
+    int err = 0;
+    VNode *node = vfs_lookup_vnode_ex(resolved, &err);
+    if (!node)
+        return -err;
+
+    const bool ok = vfs_check_permission(node, mode);
+    vfs_close_vnode(node);
+    return ok ? 0 : -EACCES;
+}
+
+int vfs_truncate(const char *path, uint64_t length)
+{
+    char resolved[512];
+    vfs_resolve(path, resolved);
+    int err = 0;
+    VNode *node = vfs_lookup_vnode_ex(resolved, &err);
+    if (!node)
+        return -err;
+
+    int res = -EISDIR;
+    if (!node->is_dir) {
+        res = -EACCES;
+        if (vfs_check_permission(node, 2)) {
+            res = node->ops->truncate ? node->ops->truncate(node, length) : -EPERM;
+            if (res == 0)
+                node->mtime = node->ctime = vfs_now();
+        }
+    }
+    vfs_close_vnode(node);
+    return res;
+}
+
+int vfs_utimens(const char *path, const struct timespec *times)
+{
+    char resolved[512];
+    vfs_resolve(path, resolved);
+    int err = 0;
+    VNode *node = vfs_lookup_vnode_ex(resolved, &err);
+    if (!node)
+        return -err;
+
+    const int64_t now = vfs_now();
+    if (!times) {
+        node->atime = node->mtime = now;
+    } else {
+        if (times[0].tv_nsec != UTIME_OMIT)
+            node->atime = times[0].tv_nsec == UTIME_NOW ? now : times[0].tv_sec;
+        if (times[1].tv_nsec != UTIME_OMIT)
+            node->mtime = times[1].tv_nsec == UTIME_NOW ? now : times[1].tv_sec;
+    }
+    node->ctime = now;
+    vfs_close_vnode(node);
+    return 0;
 }
 
 bool is_file_open(const char *path)
@@ -1425,8 +1972,8 @@ bool is_file_open(const char *path)
                 continue;
             }
             for (int i = 0; i < MAX_OPEN_FILES; i++) {
-                if (curr->fdtab->fds[i].used && curr->fdtab->fds[i].vnode &&
-                    vfs_is_same_file(curr->fdtab->fds[i].vnode, target)) {
+                const VNode *other = curr->fdtab->fds[i].file ? curr->fdtab->fds[i].file->vnode : nullptr;
+                if (other && vfs_is_same_file(other, target)) {
                     found = true;
                     break;
                 }

@@ -5,6 +5,7 @@
 #include <kernel/syscall.h>
 #include <libk/kstd.h>
 #include <libk/kstring.h>
+#include <uapi/errno.h>
 
 using kstd::KBuffer;
 using kstd::unique_ptr;
@@ -233,82 +234,6 @@ static const uint8_t ELF_MAGIC[] = {0x7F, 'E', 'L', 'F'};
     return UnifsError::Ok;
 }
 
-[[nodiscard]] static UnifsError unifs_append(string_view name, const void *data, uint64_t size)
-{
-    if (size == 0)
-        return UnifsError::Ok;
-
-    RAMFile *file = find_ram_file(name);
-    uint64_t flags = 0;
-    if (!file) {
-        auto *boot_entry = find_boot_entry(name);
-        if (boot_entry) {
-            if (auto err = unifs_create(name); err != UnifsError::Ok)
-                return err;
-            file = find_ram_file(name);
-            // Copy original boot entry data
-            uint64_t boot_size = boot_entry->size;
-            uint8_t *boot_data = g_fs_start + boot_entry->offset;
-
-            flags = spinlock_acquire_irqsave(&g_ram_lock);
-            uint64_t initial_cap = (boot_size * 2 > MAX_FILE_SIZE) ? MAX_FILE_SIZE : boot_size * 2;
-            if (initial_cap == 0)
-                initial_cap = 4096;
-            file->data = static_cast<uint8_t *>(malloc(initial_cap));
-            if (file->data) {
-                kstring::memcpy(file->data, boot_data, boot_size);
-                file->capacity = initial_cap;
-                file->size = boot_size;
-            }
-            spinlock_release_irqrestore(&g_ram_lock, flags);
-        } else {
-            if (auto err = unifs_create(name); err != UnifsError::Ok)
-                return err;
-            file = find_ram_file(name);
-        }
-    } else if (is_file_open(file->name)) {
-        return UnifsError::InUse;
-    }
-
-    flags = spinlock_acquire_irqsave(&g_ram_lock);
-    // Re-validate under the lock: find_ram_file ran outside it.
-    if (!find_ram_file(name) || !file->used) {
-        spinlock_release_irqrestore(&g_ram_lock, flags);
-        return UnifsError::NotFound;
-    }
-    uint64_t new_size = file->size + size;
-    if (new_size > MAX_FILE_SIZE) {
-        spinlock_release_irqrestore(&g_ram_lock, flags);
-        return UnifsError::NoMemory;
-    }
-
-    if (new_size > file->capacity) {
-        uint64_t new_capacity = (new_size * 2 > MAX_FILE_SIZE) ? MAX_FILE_SIZE : new_size * 2;
-        uint8_t *new_data = static_cast<uint8_t *>(malloc(new_capacity));
-        if (!new_data) {
-            spinlock_release_irqrestore(&g_ram_lock, flags);
-            return UnifsError::NoMemory;
-        }
-
-        if (file->data && file->size > 0) {
-            kstring::memcpy(new_data, file->data, file->size);
-            free(file->data);
-        } else {
-            kstring::zero_memory(new_data, new_capacity);
-        }
-        file->data = new_data;
-        file->capacity = new_capacity;
-        file->gen++;
-    }
-
-    kstring::memcpy(file->data + file->size, data, size);
-    file->size = new_size;
-    file->gen++;
-    spinlock_release_irqrestore(&g_ram_lock, flags);
-
-    return UnifsError::Ok;
-}
-
 [[nodiscard]] static UnifsError unifs_delete(string_view name)
 {
     RAMFile *file = find_ram_file(name);
@@ -342,10 +267,10 @@ static const uint8_t ELF_MAGIC[] = {0x7F, 'E', 'L', 'F'};
     return UnifsError::Ok;
 }
 
-static int64_t unifs_vfs_read(VNode *node, void *buf, uint64_t size, uint64_t offset, FileDescriptor *)
+static int64_t unifs_vfs_read(VNode *node, void *buf, uint64_t size, uint64_t offset, File *)
 {
     if (node->is_dir)
-        return -1;
+        return -EISDIR;
 
     const string_view name(static_cast<const char *>(node->fs_data));
 
@@ -394,67 +319,59 @@ static int64_t unifs_vfs_read(VNode *node, void *buf, uint64_t size, uint64_t of
         // snapshot.
     }
 
-    return -1; // lost the race repeatedly
+    return -EIO; // lost the race repeatedly
 }
 
-static int64_t unifs_vfs_write(VNode *node, const void *buf, uint64_t size, uint64_t offset, FileDescriptor *fd)
+static int64_t unifs_vfs_write(VNode *node, const void *buf, uint64_t size, uint64_t offset, File *)
 {
     if (node->is_dir)
-        return -1;
+        return -EISDIR;
     string_view name(static_cast<const char *>(node->fs_data));
 
-    if (offset == 0 && fd) {
-        if (unifs_write(name, buf, size) == UnifsError::Ok)
-            return static_cast<int64_t>(size);
-        return -1;
-    }
-
-    if (fd && is_file_open(name.data()))
-        return -1;
-
     RAMFile *file = find_ram_file(name);
-    uint64_t flags = 0;
     if (!file) {
         auto *boot = find_boot_entry(name);
-        if (boot) {
-            // COW: create RAM file and copy boot data
-            if (unifs_create(name) != UnifsError::Ok)
-                return -1;
-            file = find_ram_file(name);
+        if (!boot)
+            return -ENOENT;
+        // COW: create RAM file and copy boot data
+        if (unifs_create(name) != UnifsError::Ok)
+            return -EIO;
+        file = find_ram_file(name);
 
-            uint8_t *boot_data_copy = nullptr;
-            if (boot->size > 0) {
-                boot_data_copy = static_cast<uint8_t *>(malloc(boot->size));
-                if (!boot_data_copy)
-                    return -1;
-                kstring::memcpy(boot_data_copy, g_fs_start + boot->offset, boot->size);
-            }
-
-            flags = spinlock_acquire_irqsave(&g_ram_lock);
-            file->data = boot_data_copy;
-            file->size = boot->size;
-            file->capacity = boot->size;
-            spinlock_release_irqrestore(&g_ram_lock, flags);
-        } else {
-            if (unifs_append(name, buf, size) == UnifsError::Ok)
-                return static_cast<int64_t>(size);
-            return -1;
+        uint8_t *boot_data_copy = nullptr;
+        if (boot->size > 0) {
+            boot_data_copy = static_cast<uint8_t *>(malloc(boot->size));
+            if (!boot_data_copy)
+                return -ENOMEM;
+            kstring::memcpy(boot_data_copy, g_fs_start + boot->offset, boot->size);
         }
+
+        uint64_t flags = spinlock_acquire_irqsave(&g_ram_lock);
+        file->data = boot_data_copy;
+        file->size = boot->size;
+        file->capacity = boot->size;
+        spinlock_release_irqrestore(&g_ram_lock, flags);
     }
 
-    flags = spinlock_acquire_irqsave(&g_ram_lock);
-    uint64_t new_end = offset + size;
-    if (new_end > MAX_FILE_SIZE) {
+    uint64_t flags = spinlock_acquire_irqsave(&g_ram_lock);
+    // Re-validate under the lock: the lookup above raced a delete/recreate.
+    RAMFile *locked = find_ram_file(name);
+    if (!locked || locked != file) {
         spinlock_release_irqrestore(&g_ram_lock, flags);
-        return -1;
+        return -ENOENT;
     }
+    if (offset > MAX_FILE_SIZE || size > MAX_FILE_SIZE - offset) {
+        spinlock_release_irqrestore(&g_ram_lock, flags);
+        return -ENOSPC;
+    }
+    uint64_t new_end = offset + size;
 
     if (new_end > file->capacity) {
         uint64_t new_cap = (new_end * 2 > MAX_FILE_SIZE) ? MAX_FILE_SIZE : new_end * 2;
         uint8_t *new_data = static_cast<uint8_t *>(malloc(new_cap));
         if (!new_data) {
             spinlock_release_irqrestore(&g_ram_lock, flags);
-            return -1;
+            return -ENOMEM;
         }
 
         if (file->data) {
@@ -491,61 +408,56 @@ static int64_t unifs_vfs_write(VNode *node, const void *buf, uint64_t size, uint
 static int unifs_vfs_truncate(VNode *node, uint64_t size)
 {
     if (node->is_dir)
-        return -1;
+        return -EISDIR;
+    if (size > MAX_FILE_SIZE)
+        return -ENOSPC;
     string_view name(static_cast<const char *>(node->fs_data));
 
     RAMFile *file = find_ram_file(name);
-    uint64_t flags = 0;
     if (!file) {
         auto *boot_entry = find_boot_entry(name);
-        if (boot_entry) {
-            // Copy-on-Write for truncation too
-            if (unifs_create(name) != UnifsError::Ok)
-                return -1;
-            file = find_ram_file(name);
-            if (size > 0) {
-                flags = spinlock_acquire_irqsave(&g_ram_lock);
-                file->data = static_cast<uint8_t *>(malloc(boot_entry->size));
-                if (file->data) {
-                    kstring::memcpy(file->data, g_fs_start + boot_entry->offset, boot_entry->size);
-                    file->size = boot_entry->size;
-                    file->capacity = boot_entry->size;
-                }
-                spinlock_release_irqrestore(&g_ram_lock, flags);
-                if (!file->data)
-                    return -1;
+        if (!boot_entry)
+            return -ENOENT;
+        // Copy-on-Write for truncation too
+        if (unifs_create(name) != UnifsError::Ok)
+            return -EIO;
+        file = find_ram_file(name);
+        if (size > 0 && boot_entry->size > 0) {
+            uint64_t flags = spinlock_acquire_irqsave(&g_ram_lock);
+            file->data = static_cast<uint8_t *>(malloc(boot_entry->size));
+            if (file->data) {
+                kstring::memcpy(file->data, g_fs_start + boot_entry->offset, boot_entry->size);
+                file->size = boot_entry->size;
+                file->capacity = boot_entry->size;
             }
-        } else {
-            return -1;
+            spinlock_release_irqrestore(&g_ram_lock, flags);
+            if (!file->data)
+                return -ENOMEM;
         }
     }
 
-    if (is_file_open(name.data()))
-        return -1;
-
-    flags = spinlock_acquire_irqsave(&g_ram_lock);
-    if (size == 0) {
-        file->size = 0;
-    } else if (size <= file->capacity) {
+    uint64_t flags = spinlock_acquire_irqsave(&g_ram_lock);
+    int result = 0;
+    if (size <= file->capacity) {
         file->size = size;
     } else {
-        // Grow
+        // Grow: the extension reads back as zeros.
         uint8_t *new_data = static_cast<uint8_t *>(malloc(size));
         if (!new_data) {
-            spinlock_release_irqrestore(&g_ram_lock, flags);
-            return -1;
-        }
-        if (file->data) {
+            result = -ENOMEM;
+        } else {
             kstring::memcpy(new_data, file->data, file->size);
+            kstring::zero_memory(new_data + file->size, size - file->size);
             free(file->data);
+            file->data = new_data;
+            file->size = size;
+            file->capacity = size;
         }
-        file->data = new_data;
-        file->size = size;
-        file->capacity = size;
     }
+    file->gen++;
     spinlock_release_irqrestore(&g_ram_lock, flags);
     node->size = size;
-    return 0;
+    return result;
 }
 
 static int unifs_vfs_rename(VNode *old_dir, const char *old_name, VNode *new_dir, const char *new_name)
@@ -562,17 +474,17 @@ static int unifs_vfs_rename(VNode *old_dir, const char *old_name, VNode *new_dir
 
     // Check if source exists
     if (!unifs_file_exists(old_path))
-        return -1;
+        return -ENOENT;
 
     // Check if dest exists - if so, delete it first (atomic rename behavior)
     if (unifs_file_exists(new_path)) {
         if (unifs_delete(new_path) != UnifsError::Ok)
-            return -1;
+            return -EIO;
     }
 
     // Create new entry
     if (unifs_create(new_path) != UnifsError::Ok)
-        return -1;
+        return -EIO;
 
     RAMFile *old_file = find_ram_file(old_path);
     RAMFile *new_file = find_ram_file(new_path);
@@ -612,7 +524,30 @@ static int unifs_vfs_rename(VNode *old_dir, const char *old_name, VNode *new_dir
         }
     }
 
-    return -1;
+    return -EIO;
+}
+
+// VFS ops report -errno; the RAM overlay's own error enum maps onto it.
+static int unifs_errno(UnifsError err)
+{
+    switch (err) {
+        case UnifsError::Exists:
+            return -EEXIST;
+        case UnifsError::Full:
+        case UnifsError::NoMemory:
+            return -ENOSPC;
+        case UnifsError::NameTooLong:
+            return -ENAMETOOLONG;
+        case UnifsError::NotFound:
+            return -ENOENT;
+        case UnifsError::ReadOnly:
+            return -EROFS;
+        case UnifsError::InUse:
+            return -EBUSY;
+        case UnifsError::Ok:
+            return 0;
+    }
+    return -EIO;
 }
 
 static void unifs_vfs_close(VNode *node)
@@ -623,33 +558,39 @@ static void unifs_vfs_close(VNode *node)
     }
 }
 
+static VNode *unifs_vfs_lookup(VNode *dir, const char *name);
+static int unifs_vfs_getdent(VNode *node, uint64_t index, VfsDirent *out);
+static int unifs_vfs_create(VNode *dir, const char *name);
+static int unifs_vfs_mkdir(VNode *dir, const char *name);
+static int unifs_vfs_unlink(VNode *dir, const char *name);
+
 VNodeOps unifs_file_ops = {.read = unifs_vfs_read,
                            .write = unifs_vfs_write,
-                           .readdir = nullptr,
+                           .getdent = nullptr,
+                           .poll = nullptr,
+                           .ioctl = nullptr,
                            .lookup = nullptr,
                            .create = nullptr,
                            .mkdir = nullptr,
                            .unlink = nullptr,
                            .rename = nullptr,
                            .truncate = unifs_vfs_truncate,
+                           .sync = nullptr,
                            .close = unifs_vfs_close};
 
-static VNode *unifs_vfs_lookup(VNode *dir, const char *name);
-static int unifs_vfs_readdir(VNode *node, uint64_t index, char *name_out);
-static int unifs_vfs_create(VNode *dir, const char *name);
-static int unifs_vfs_mkdir(VNode *dir, const char *name);
-static int unifs_vfs_unlink(VNode *dir, const char *name);
-
-static VNodeOps unifs_dir_ops = {.read = nullptr,
-                                 .write = nullptr,
-                                 .readdir = unifs_vfs_readdir,
-                                 .lookup = unifs_vfs_lookup,
-                                 .create = unifs_vfs_create,
-                                 .mkdir = unifs_vfs_mkdir,
-                                 .unlink = unifs_vfs_unlink,
-                                 .rename = unifs_vfs_rename,
-                                 .truncate = nullptr,
-                                 .close = unifs_vfs_close};
+VNodeOps unifs_dir_ops = {.read = nullptr,
+                          .write = nullptr,
+                          .getdent = unifs_vfs_getdent,
+                          .poll = nullptr,
+                          .ioctl = nullptr,
+                          .lookup = unifs_vfs_lookup,
+                          .create = unifs_vfs_create,
+                          .mkdir = unifs_vfs_mkdir,
+                          .unlink = unifs_vfs_unlink,
+                          .rename = unifs_vfs_rename,
+                          .truncate = nullptr,
+                          .sync = nullptr,
+                          .close = unifs_vfs_close};
 
 [[nodiscard]] uint64_t unifs_get_file_count()
 {
@@ -689,6 +630,23 @@ static VNodeOps unifs_dir_ops = {.read = nullptr,
     return "";
 }
 
+// Directory names are implicit (a path prefix), so their inode number is a
+// hash of the prefix; files get a stable number from their table slot.
+static uint64_t unifs_inode_number(string_view name)
+{
+    if (auto *ram = find_ram_file(name))
+        return 0x100 + static_cast<uint64_t>(ram - g_ram_files);
+    if (auto *boot = find_boot_entry(name))
+        return 1 + static_cast<uint64_t>(boot - g_boot_entries);
+
+    uint64_t hash = 0xcbf29ce484222325ULL;
+    for (size_t i = 0; i < name.size(); i++) {
+        hash ^= static_cast<uint8_t>(name[i]);
+        hash *= 0x100000001b3ULL;
+    }
+    return hash | 0x100000000ULL;
+}
+
 static VNode *unifs_vfs_lookup(VNode *dir, const char *name)
 {
     if (!dir->is_dir)
@@ -716,7 +674,8 @@ static VNode *unifs_vfs_lookup(VNode *dir, const char *name)
                 return nullptr;
             kstring::strncpy(name_copy, real_name.data(), real_name.size());
             name_copy[real_name.size()] = '\0';
-            return vfs_create_vnode(0, unifs_get_file_size(p_view), false, &unifs_file_ops, name_copy);
+            return vfs_create_vnode(unifs_inode_number(p_view), unifs_get_file_size(p_view), false, &unifs_file_ops,
+                                    name_copy);
         }
     }
 
@@ -736,16 +695,22 @@ static VNode *unifs_vfs_lookup(VNode *dir, const char *name)
             return nullptr;
         kstring::strncpy(name_copy, real_name.data(), real_name.size());
         name_copy[real_name.size()] = '\0';
-        return vfs_create_vnode(0, 0, true, &unifs_dir_ops, name_copy);
+        VNode *dir_node = vfs_create_vnode(unifs_inode_number(dp_view), 0, true, &unifs_dir_ops, name_copy);
+        if (dir_node)
+            dir_node->nlink = 2;
+        return dir_node;
     }
 
     return nullptr;
 }
 
-static int unifs_vfs_readdir(VNode *node, uint64_t index, char *name_out)
+// Fills entry `index` of the directory named by the node's path prefix.
+// Directories are implicit: an entry whose name continues past this prefix
+// stands for the next path component, reported once.
+static int unifs_vfs_getdent(VNode *node, uint64_t index, VfsDirent *out)
 {
     if (!node->is_dir)
-        return -1;
+        return -ENOTDIR;
 
     const char *prefix = static_cast<const char *>(node->fs_data);
     size_t prefix_len = kstring::strlen(prefix);
@@ -850,48 +815,57 @@ static int unifs_vfs_readdir(VNode *node, uint64_t index, char *name_out)
 
         if (!is_duplicate) {
             if (found_count == index) {
-                kstring::strncpy(name_out, comp, 255);
+                out->ino = unifs_inode_number(entry_full);
+                out->type = slash ? DT_DIR : DT_REG;
+                kstring::strncpy(out->name, comp, sizeof(out->name) - 1);
+                out->name[sizeof(out->name) - 1] = '\0';
                 return 0;
             }
             found_count++;
         }
     }
 
-    return -1;
+    return -ENOENT;
+}
+
+// Every directory op addresses the entry by its full path: the directory's
+// own prefix (fs_data) plus the component name.
+static void unifs_child_path(VNode *dir, const char *name, char *out)
+{
+    const char *prefix = static_cast<const char *>(dir->fs_data);
+    kstring::strncpy(out, prefix ? prefix : "", 255);
+    kstring::strncat(out, name, 255 - kstring::strlen(out));
 }
 
 static int unifs_vfs_create(VNode *dir, const char *name)
 {
-    const char *prefix = static_cast<const char *>(dir->fs_data);
     char path[256];
-    kstring::strncpy(path, prefix ? prefix : "", 255);
-    kstring::strncat(path, name, 255 - kstring::strlen(path));
-    return (unifs_create(path) == UnifsError::Ok) ? 0 : -1;
+    unifs_child_path(dir, name, path);
+    return unifs_errno(unifs_create(path));
 }
 
+// Directories are implicit: a trailing-slash entry marks the name.
 static int unifs_vfs_mkdir(VNode *dir, const char *name)
 {
-    const char *prefix = static_cast<const char *>(dir->fs_data);
     char path[256];
-    kstring::strncpy(path, prefix ? prefix : "", 255);
-    kstring::strncat(path, name, 255 - kstring::strlen(path));
+    unifs_child_path(dir, name, path);
     kstring::strncat(path, "/", 255 - kstring::strlen(path));
-    return (unifs_create(path) == UnifsError::Ok) ? 0 : -1;
+    return unifs_errno(unifs_create(path));
 }
 
 static int unifs_vfs_unlink(VNode *dir, const char *name)
 {
     if (!dir || !name || name[0] == '\0')
-        return -1;
-    const char *prefix = static_cast<const char *>(dir->fs_data);
+        return -ENOENT;
     char path[256];
-    kstring::strncpy(path, prefix ? prefix : "", 255);
-    kstring::strncat(path, name, 255 - kstring::strlen(path));
+    unifs_child_path(dir, name, path);
 
-    if (unifs_delete(path) == UnifsError::Ok)
-        return 0;
-    kstring::strncat(path, "/", 255 - kstring::strlen(path));
-    return (unifs_delete(path) == UnifsError::Ok) ? 0 : -1;
+    UnifsError err = unifs_delete(path);
+    if (err != UnifsError::Ok) {
+        kstring::strncat(path, "/", 255 - kstring::strlen(path));
+        err = unifs_delete(path);
+    }
+    return unifs_errno(err);
 }
 
 VNode *unifs_get_root()

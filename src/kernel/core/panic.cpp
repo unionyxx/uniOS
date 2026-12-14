@@ -153,7 +153,7 @@ static void terminate_user_exception(InterruptFrame *frame, uint64_t cr2, bool h
         }
     }
 
-    process_exit(-sig);
+    process_exit_from_signal(sig);
     hcf();
 }
 

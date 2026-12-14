@@ -46,6 +46,9 @@ void scheduler_wake_for_signal_locked(Process *p);
 uint64_t scheduler_big_lock_irqsave();
 void scheduler_big_unlock_irqrestore(uint64_t flags);
 
+// True when the signal's default disposition terminates the process.
+bool signal_default_fatal(int sig);
+
 // True when a pending signal would take its default-fatal action; blocking
 // loops use this to bail out with -EINTR instead of sleeping through kill.
 bool scheduler_fatal_signal_pending(const Process *p);
@@ -89,6 +92,14 @@ bool scheduler_note_epoll_deadline(struct Process *p, uint64_t deadline_ticks);
 // re-run the caller's scan loop.
 typedef bool (*scheduler_wait_recheck_fn)(void *ctx);
 void scheduler_wait_rechecked(WaitQueue *q, Spinlock *lock, scheduler_wait_recheck_fn recheck, void *ctx);
+
+// Monotonic counter bumped by every pollable object (pipe, socket, tty)
+// after a state change and before its wake. Blocking poll and epoll compare
+// it under g_sched_lock after queueing: a producer whose wake already ran
+// before they queued is visible here, so the check-then-sleep window is
+// closed without per-object registration.
+void scheduler_note_poll_event();
+uint64_t scheduler_poll_generation();
 
 // Wake up to `count` waiters from q (count == 0 wakes all), taking g_sched_lock
 // around the whole traversal so signal-driven queue removals cannot interleave.

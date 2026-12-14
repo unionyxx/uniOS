@@ -16,6 +16,8 @@
 #include <kernel/user_ptr.h>
 #include <libk/kstd.h>
 #include <libk/kstring.h>
+#include <uapi/dirent.h>
+#include <uapi/errno.h>
 #include <uapi/syscalls.h>
 #include <uapi/syscalls_ext.h>
 
@@ -27,7 +29,7 @@ static int test_find_free_fd(Process *p)
     if (!p)
         return -1;
     for (int i = 3; i < MAX_OPEN_FILES; i++) {
-        if (!p->fdtab->fds[i].used)
+        if (!p->fdtab->fds[i].file)
             return i;
     }
     return -1;
@@ -433,20 +435,14 @@ KTEST(extended_syscalls_epoll)
     epfd = sys_epoll_create(10);
     KTEST_EXPECT(epfd >= 3);
 
-    int pipe_id = pipe_create();
-    KTEST_EXPECT(pipe_id >= 0);
-
-    int read_fd = test_find_free_fd(p);
-    KTEST_EXPECT(read_fd >= 0);
-    p->fdtab->fds[read_fd].used = true;
-    p->fdtab->fds[read_fd].vnode = pipe_get_vnode(pipe_id, false);
-    p->fdtab->fds[read_fd].flags = 0;
-
-    int write_fd = test_find_free_fd(p);
-    KTEST_EXPECT(write_fd >= 0);
-    p->fdtab->fds[write_fd].used = true;
-    p->fdtab->fds[write_fd].vnode = pipe_get_vnode(pipe_id, true);
-    p->fdtab->fds[write_fd].flags = 0;
+    int pipe_fds[2] = {-1, -1};
+    KTEST_EXPECT_EQ(pipe_create_fds(pipe_fds, false), 0);
+    if (pipe_fds[1] < 0) {
+        vfs_close(static_cast<int>(epfd));
+        return;
+    }
+    const int read_fd = pipe_fds[0];
+    const int write_fd = pipe_fds[1];
 
     KSTAC();
     user_ev->events = EPOLLIN;
@@ -468,7 +464,7 @@ KTEST(extended_syscalls_epoll)
     res = sys_epoll_wait(static_cast<int>(epfd), user_events, 2, 0);
     KTEST_EXPECT_EQ(res, 0); // pipe empty
 
-    int64_t written = pipe_write(pipe_id, "test", 4);
+    int64_t written = vfs_write(write_fd, "test", 4);
     KTEST_EXPECT_EQ(written, 4);
 
     res = sys_epoll_wait(static_cast<int>(epfd), user_events, 2, 0);
@@ -483,7 +479,7 @@ KTEST(extended_syscalls_epoll)
     KTEST_EXPECT((ev_events & EPOLLIN) != 0);
 
     char buf[4];
-    int64_t read_bytes = pipe_read(pipe_id, buf, 4);
+    int64_t read_bytes = vfs_read(read_fd, buf, 4);
     KTEST_EXPECT_EQ(read_bytes, 4);
 
     res = sys_epoll_wait(static_cast<int>(epfd), user_events, 2, 0);
@@ -505,10 +501,10 @@ KTEST(extended_syscalls_epoll)
 // the pipe so a sleeper in sys_epoll_wait must be woken by a real producer.
 static void epoll_writer_thread(void *arg)
 {
-    int pipe_id = static_cast<int>(reinterpret_cast<uintptr_t>(arg));
+    const int write_fd = static_cast<int>(reinterpret_cast<uintptr_t>(arg));
     for (int i = 0; i < 20; i++)
         scheduler_yield();
-    pipe_write(pipe_id, "WAKE", 4);
+    vfs_write(write_fd, "WAKE", 4);
     while (true)
         scheduler_yield();
 }
@@ -520,7 +516,7 @@ struct EpollBlockFixture
     VMA *vma;
     void *phys;
     int64_t epfd;
-    int pipe_id;
+    int write_fd;
     int read_fd;
     struct epoll_event *user_ev;
     struct epoll_event *user_events;
@@ -548,14 +544,11 @@ static bool epoll_block_fixture_setup(Process *p, EpollBlockFixture &f)
     f.user_events = f.user_ev;
 
     f.epfd = sys_epoll_create(4);
-    f.pipe_id = pipe_create();
-    f.read_fd = test_find_free_fd(p);
-    if (f.epfd < 3 || f.pipe_id < 0 || f.read_fd < 0)
+    int pipe_fds[2] = {-1, -1};
+    if (f.epfd < 3 || pipe_create_fds(pipe_fds, false) != 0)
         return false;
-
-    p->fdtab->fds[f.read_fd].used = true;
-    p->fdtab->fds[f.read_fd].vnode = pipe_get_vnode(f.pipe_id, false);
-    p->fdtab->fds[f.read_fd].flags = 0;
+    f.read_fd = pipe_fds[0];
+    f.write_fd = pipe_fds[1];
 
     KSTAC();
     f.user_ev->events = EPOLLIN;
@@ -568,9 +561,8 @@ static void epoll_block_fixture_teardown(Process *p, EpollBlockFixture &f, uint6
                                          VMA *orig_vma_list)
 {
     vfs_close(f.read_fd);
+    vfs_close(f.write_fd);
     vfs_close(static_cast<int>(f.epfd));
-    pipe_close_write(f.pipe_id);
-    pipe_close_read(f.pipe_id);
     vmm_unmap_page_in(p->page_table, 0x10000000ULL);
     pmm_free_frame(f.phys);
     free(f.vma);
@@ -635,7 +627,7 @@ KTEST(extended_syscalls_epoll_wake)
 
     int64_t thread_pid =
         sys_thread_create(reinterpret_cast<void (*)()>(epoll_writer_thread),
-                          reinterpret_cast<void *>(static_cast<uintptr_t>(f.pipe_id)), stack_top, &mock_frame);
+                          reinterpret_cast<void *>(static_cast<uintptr_t>(f.write_fd)), stack_top, &mock_frame);
     KTEST_EXPECT(thread_pid > 0);
 
     // A writer on another thread must wake the sleeping epoll_wait through
@@ -685,10 +677,6 @@ KTEST(extended_syscalls_epoll_wake)
     epoll_block_fixture_teardown(p, f, orig_page_table, orig_vma_list);
 }
 
-#ifndef SEEK_SET
-#define SEEK_SET 0
-#endif
-
 extern "C" int64_t sys_memfd_create(const char *name, unsigned int flags);
 
 KTEST(extended_syscalls_memfd)
@@ -724,7 +712,7 @@ KTEST(extended_syscalls_memfd)
     frame.arg5 = static_cast<uint64_t>(fd);
 
     uint64_t mmap_res = syscall_handler(SYS_MMAP, 0, 4096, PROT_READ | PROT_WRITE, &frame);
-    KTEST_EXPECT(mmap_res != static_cast<uint64_t>(-1));
+    KTEST_EXPECT(static_cast<int64_t>(mmap_res) > 0);
 
     volatile char *shared_ptr = reinterpret_cast<volatile char *>(mmap_res);
     int shared_initial = 1;
@@ -746,7 +734,7 @@ KTEST(extended_syscalls_memfd)
 
     frame.arg4 = MAP_PRIVATE;
     uint64_t p_mmap_res = syscall_handler(SYS_MMAP, 0, 4096, PROT_READ | PROT_WRITE, &frame);
-    KTEST_EXPECT(p_mmap_res != static_cast<uint64_t>(-1));
+    KTEST_EXPECT(static_cast<int64_t>(p_mmap_res) > 0);
     KTEST_EXPECT(p_mmap_res != mmap_res);
 
     volatile char *private_ptr = reinterpret_cast<volatile char *>(p_mmap_res);
@@ -796,16 +784,20 @@ KTEST(extended_syscalls_fd_transfer)
     int64_t trunc_res = sys_ftruncate(static_cast<int>(fd), 8192);
     KTEST_EXPECT_EQ(trunc_res, 0);
 
-    VNode *node = p->fdtab->fds[fd].vnode;
+    File *file = p->fdtab->fds[fd].file;
+    KTEST_EXPECT(file != nullptr);
+    VNode *node = file ? file->vnode : nullptr;
     KTEST_EXPECT(node != nullptr);
     KTEST_EXPECT_EQ(node->size, 8192ULL);
 
-    // Test fd_transfer (transfer to self as target_pid)
+    // fd_transfer hands the same open file to the target: one object, one
+    // position, two descriptors.
+    const uint64_t refs_before = file ? static_cast<uint64_t>(file->refs) : 0;
     int64_t transferred_fd = sys_fd_transfer(p->pid, static_cast<int>(fd));
     KTEST_EXPECT(transferred_fd >= 3);
     KTEST_EXPECT(transferred_fd != fd);
-    KTEST_EXPECT(p->fdtab->fds[transferred_fd].used);
-    KTEST_EXPECT_EQ(p->fdtab->fds[transferred_fd].vnode, node);
+    KTEST_EXPECT(p->fdtab->fds[transferred_fd].file == file);
+    KTEST_EXPECT_EQ(file->refs, refs_before + 1);
 
     // Clean up both FDs
     int close_res1 = vfs_close(static_cast<int>(fd));
@@ -839,7 +831,7 @@ KTEST(extended_syscalls_vma_split_unmap)
 
     // Map 3 pages
     uint64_t mmap_res = syscall_handler(SYS_MMAP, 0, 12288, PROT_READ | PROT_WRITE, &frame);
-    KTEST_EXPECT(mmap_res != static_cast<uint64_t>(-1));
+    KTEST_EXPECT(static_cast<int64_t>(mmap_res) > 0);
 
     // Write to all 3 pages
     volatile char *ptr = reinterpret_cast<volatile char *>(mmap_res);
@@ -928,10 +920,10 @@ KTEST(extended_syscalls_mmap_offset)
     int64_t munmap_res = syscall_handler(SYS_MUNMAP, mmap_full, 12288, 0, &frame);
     KTEST_EXPECT_EQ(munmap_res, 0);
 
-    // Test unaligned offset (should fail with -1)
+    // Test unaligned offset (should fail with -EINVAL)
     frame.arg6 = 1000; // unaligned
     uint64_t mmap_failed = syscall_handler(SYS_MMAP, 0, 4096, PROT_READ | PROT_WRITE, &frame);
-    KTEST_EXPECT_EQ(mmap_failed, static_cast<uint64_t>(-1));
+    KTEST_EXPECT_EQ(mmap_failed, static_cast<uint64_t>(-EINVAL));
 
     // Map offset-based: starts at offset 4096 (page 1), length 8192 (2 pages)
     frame.arg6 = 4096; // page-aligned offset
@@ -1146,9 +1138,10 @@ KTEST(extended_vfs_page_cache)
     int fd2 = vfs_open("/file2.txt", O_CREAT | O_RDWR);
     int fd3 = vfs_open("/file3.txt", O_CREAT | O_RDWR);
 
-    KTEST_EXPECT(fd1 >= 3);
-    KTEST_EXPECT(fd2 >= 3);
-    KTEST_EXPECT(fd3 >= 3);
+    KTEST_EXPECT(fd1 >= 0);
+    KTEST_EXPECT(fd2 >= 0);
+    KTEST_EXPECT(fd3 >= 0);
+    KTEST_EXPECT(fd1 != fd2 && fd1 != fd3 && fd2 != fd3);
 
     // Allocate buffer
     uint8_t *buf = static_cast<uint8_t *>(malloc(4096));

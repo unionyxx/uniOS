@@ -4,6 +4,7 @@
 #include <kernel/mm/vmm.h>
 #include <kernel/process.h>
 #include <kernel/syscall.h>
+#include <uapi/errno.h>
 #include <uapi/syscalls.h>
 
 // The SYS_MMAP body, extracted from the dispatcher (syscall.cpp) so ktests
@@ -89,7 +90,7 @@ KTEST(mmap_oom_rollback_releases_frames_and_notifies)
     const uint64_t ret = sys_mmap_impl(k_test_len, PROT_READ | PROT_WRITE, 0, -1, 0);
 
     sys_mmap_debug_fail_after(0);
-    KTEST_EXPECT_EQ(ret, static_cast<uint64_t>(-1));
+    KTEST_EXPECT_EQ(ret, static_cast<uint64_t>(-ENOMEM));
     // The rollback removed exactly the VMA it added; nothing else moved.
     KTEST_EXPECT_EQ(leader->vmalist->head, post_prime_head);
     KTEST_EXPECT(vma_find(leader->vmalist->head, prime) == nullptr);

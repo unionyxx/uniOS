@@ -1,4 +1,5 @@
 #pragma once
+#include <kernel/syscall.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <uapi/fs.h>
@@ -6,12 +7,30 @@
 struct VNode;
 struct FileDescriptor;
 
+// One directory-stream entry.
+struct VfsDirent
+{
+    uint64_t ino;
+    uint8_t type; // DT_* (uapi/stat.h)
+    char name[256];
+};
+
 struct VNodeOps
 {
-    int64_t (*read)(struct VNode *node, void *buf, uint64_t size, uint64_t offset, struct FileDescriptor *fd);
-    int64_t (*write)(struct VNode *node, const void *buf, uint64_t size, uint64_t offset, struct FileDescriptor *fd);
-    int (*readdir)(struct VNode *node, uint64_t index, char *name_out);
-    VNode *(*lookup)(struct VNode *dir, const char *name);
+    // Positioned I/O. `offset` is the file position the caller wants
+    // (positioned stores, pread); stream devices ignore it and use their own
+    // queue. `file` carries the open file's status flags (O_NONBLOCK...).
+    int64_t (*read)(struct VNode *node, void *buf, uint64_t size, uint64_t offset, struct File *file);
+    int64_t (*write)(struct VNode *node, const void *buf, uint64_t size, uint64_t offset, struct File *file);
+    // Directory stream: fill entry `index` and return 0, -ENOENT past the end.
+    int (*getdent)(struct VNode *node, uint64_t index, VfsDirent *out);
+    // Readiness: OR the requested EPOLL* bits that hold now into *revents and
+    // return 0. Nodes without poll are always readable and writable.
+    int (*poll)(struct VNode *node, struct File *file, uint32_t events, uint32_t *revents);
+    // Device control. `arg` is a user pointer (validated by the device) or a
+    // plain integer, depending on the request. Returns 0 or -errno.
+    int (*ioctl)(struct VNode *node, struct File *file, uint64_t cmd, uint64_t arg);
+    struct VNode *(*lookup)(struct VNode *dir, const char *name);
     int (*create)(struct VNode *dir, const char *name);
     int (*mkdir)(struct VNode *dir, const char *name);
     int (*unlink)(struct VNode *dir, const char *name);
@@ -26,10 +45,16 @@ struct VNode
     uint64_t inode_id;
     uint64_t size;
     uint32_t uid;  // Owner UID
-    uint16_t mode; // Permissions (Unix-style)
-    bool is_dir;
+    uint32_t gid;  // Owner GID
+    uint32_t mode; // S_IFMT type bits plus 07777 permission bits
+    bool is_dir;   // mirrors S_ISDIR(mode)
     VNodeOps *ops;
     void *fs_data;
+    uint64_t rdev;  // device id for S_IFCHR / S_IFBLK nodes
+    uint64_t nlink; // hard link count
+    int64_t atime;  // seconds since the epoch
+    int64_t mtime;
+    int64_t ctime;
     volatile uint32_t ref_count;
 };
 
@@ -43,36 +68,86 @@ struct Mount
 
 #define VFS_MOUNT_FLAG_STORAGE_GUARDED 0x01u
 
-#define MAX_VFS_FDS 128
-
 extern VNodeOps fat32_file_ops;
+extern VNodeOps fat32_dir_ops;
 extern VNodeOps unifs_file_ops;
+extern VNodeOps unifs_dir_ops;
 
-// VFS API
+// The kernel console device (stdin/stdout/stderr of every new process).
+// Returns the shared console vnode with a reference taken.
+[[nodiscard]] VNode *console_open_vnode();
+
 void vfs_init();
 int vfs_mount(const char *path, VNode *root);
 int vfs_mount_ex(const char *path, VNode *root, uint32_t flags);
-int vfs_open(const char *path, int flags, uint16_t mode = 0644);
-int vfs_close(int fd);
-int64_t vfs_read(int fd, void *buf, uint64_t size);
-int64_t vfs_write(int fd, const void *buf, uint64_t size);
-int vfs_readdir(int fd, char *name_out); // Stateful readdir
-int64_t vfs_seek(int fd, int64_t offset, int whence);
-int vfs_stat(const char *path, VNodeStat *out);
-int vfs_mkdir(const char *path);
-int vfs_unlink(const char *path);
-int vfs_rmdir(const char *path);
-int vfs_rename(const char *oldpath, const char *newpath);
-void vfs_close_vnode(VNode *node);
 void vfs_sync();
 Mount *vfs_get_mounts();
 
-// Path resolution helper
-// vfs_lookup_vnode returns a VNode with ref_count incremented.
-// Caller must call vfs_close_vnode when done.
-VNode *vfs_lookup_vnode(const char *path);
-bool is_file_open(const char *path);
+// Path resolution helper: returns a VNode with ref_count incremented, or
+// null with *err set to the errno. Caller must call vfs_close_vnode.
+[[nodiscard]] VNode *vfs_lookup_vnode_ex(const char *path, int *err);
+[[nodiscard]] VNode *vfs_lookup_vnode(const char *path);
+void vfs_close_vnode(VNode *node);
 void vfs_resolve_relative_path(const char *cwd, const char *path, char *out);
+[[nodiscard]] bool vfs_check_permission(const VNode *node, int mask);
 
 // Helper to create a VNode (filesystem drivers will use this)
-VNode *vfs_create_vnode(uint64_t inode_id, uint64_t size, bool is_dir, VNodeOps *ops, void *fs_data);
+[[nodiscard]] VNode *vfs_create_vnode(uint64_t inode_id, uint64_t size, bool is_dir, VNodeOps *ops, void *fs_data);
+
+// Fill a POSIX stat record from a vnode.
+void vfs_fill_stat(const VNode *node, struct stat *out);
+
+// ---- Open file descriptions and descriptors ------------------------------
+//
+// A File is the open file description shared by every descriptor of one open
+// (dup, fork inheritance). References are counted: descriptors plus in-flight
+// users. The fd helpers below take and drop references on behalf of callers.
+
+[[nodiscard]] File *file_create(VNode *vnode, uint32_t flags); // takes one vnode reference
+void file_ref(File *f);
+void file_release(File *f); // last reference closes the vnode
+
+// Install a reference to `f` into a process at the lowest free slot >=
+// min_fd. Returns the descriptor or -EMFILE. Takes a reference on f.
+int fd_install_in(Process *p, File *f, int min_fd, bool cloexec);
+int fd_install(File *f, int min_fd, bool cloexec); // current process
+// Returns a referenced File for `fd`, or null. Caller calls file_release().
+[[nodiscard]] File *fd_get(int fd);
+// Duplicate oldfd into the lowest free slot >= min_fd (shared open file).
+int fd_dup(int oldfd, int min_fd, bool cloexec);
+int fd_close(int fd); // 0 or -EBADF
+
+// ---- fd-based operations on the current process --------------------------
+// Every failure is -errno. The kernel-internal helpers (sound, kuser, ktests)
+// use these directly; the syscall layer wraps them for user pointers.
+int vfs_open(const char *path, int flags, mode_t mode = 0644);
+int vfs_close(int fd);
+int64_t vfs_read(int fd, void *buf, uint64_t size);
+int64_t vfs_write(int fd, const void *buf, uint64_t size);
+int64_t vfs_seek(int fd, int64_t offset, int whence);
+int vfs_fstat(int fd, struct stat *out);
+
+// File-based operations used by the syscall layer (position + flags live in
+// the File, so every descriptor sharing it observes the same position).
+int64_t vfs_file_read(File *file, void *buf, uint64_t size);
+int64_t vfs_file_write(File *file, const void *buf, uint64_t size);
+int64_t vfs_file_pread(File *file, void *buf, uint64_t size, int64_t offset);
+int64_t vfs_file_pwrite(File *file, const void *buf, uint64_t size, int64_t offset);
+int64_t vfs_file_truncate(File *file, uint64_t size);
+int vfs_file_getdents(File *file, void *buf, size_t size); // bytes or -errno
+int vfs_file_poll(File *file, uint32_t events, uint32_t *revents);
+
+// ---- Path operations ------------------------------------------------------
+int vfs_stat(const char *path, VNodeStat *out);
+int vfs_stat_full(const char *path, struct stat *out);
+int vfs_mkdir(const char *path, mode_t mode);
+int vfs_unlink(const char *path);
+int vfs_rmdir(const char *path);
+int vfs_rename(const char *oldpath, const char *newpath);
+int vfs_chmod(const char *path, mode_t mode);
+int vfs_chown(const char *path, uid_t uid, gid_t gid);
+int vfs_access(const char *path, int mode);
+int vfs_truncate(const char *path, uint64_t length);
+int vfs_utimens(const char *path, const struct timespec *times);
+[[nodiscard]] bool is_file_open(const char *path);
+[[nodiscard]] uint64_t vfs_next_device_id();

@@ -1,6 +1,9 @@
 #include <kernel/process.h>
 
-#define PIPE_BUFFER_SIZE 4096
+// Writes of at most PIPE_BUF bytes are atomic (never split or interleaved).
+#define PIPE_BUF 4096
+// Bytes of buffering per pipe (allocated when the pipe is created).
+#define PIPE_BUFFER_SIZE 65536
 // Shell pipelines with several stages plus GUI/app pipes exhausted the old
 // cap of 8; running out left pipe() failing spuriously under load.
 #define MAX_PIPES 64
@@ -8,7 +11,6 @@
 struct Pipe
 {
     bool in_use;
-    uint8_t buffer[PIPE_BUFFER_SIZE];
     uint64_t read_pos;
     uint64_t write_pos;
     uint64_t count; // Bytes in buffer
@@ -21,17 +23,10 @@ struct Pipe
 struct VNode;
 
 void pipe_init();
-int pipe_create(); // Returns pipe ID, or -1 on error
+int pipe_create(); // Returns pipe ID, or -errno
+// One vnode per end; closing it (its last file) closes that end.
 struct VNode *pipe_get_vnode(int pipe_id, bool is_write);
-int64_t pipe_read(int pipe_id, char *buf, uint64_t count);
-int64_t pipe_write(int pipe_id, const char *buf, uint64_t count);
-void pipe_close_read(int pipe_id);
-void pipe_close_write(int pipe_id);
-
-bool pipe_is_pipe(VNode *node);
-bool pipe_is_ready(VNode *node, uint32_t events, uint32_t *out_occurred);
-// Monotonic count of pipe state changes (data, space, closes). Epoll's
-// queued-sleep recheck compares this locklessly to catch producers whose
-// wake already ran before the sleeper queued.
-uint64_t pipe_state_generation();
+// Creates a pipe and installs both ends in the current process: fds[0] is
+// the read end, fds[1] the write end. Returns 0 or -errno.
+int pipe_create_fds(int fds[2], bool cloexec);
 

@@ -1,7 +1,5 @@
-#include <kernel/cpu.h>
 #include <kernel/debug.h>
 #include <kernel/event.h>
-#include <kernel/fs/pipe.h>
 #include <kernel/fs/vfs.h>
 #include <kernel/mm/heap.h>
 #include <kernel/process.h>
@@ -11,6 +9,7 @@
 #include <kernel/time/timer.h>
 #include <kernel/user_ptr.h>
 #include <libk/kstring.h>
+#include <uapi/errno.h>
 
 #define STAC()                                                                                                         \
     do {                                                                                                               \
@@ -23,6 +22,9 @@
         if (g_cpu_features.has_smap)                                                                                   \
             asm volatile("clac" ::: "memory");                                                                         \
     } while (0)
+
+// One epoll instance per fd. Interest is keyed by descriptor number and
+// always level-triggered: each wait reports the fds that are ready now.
 
 struct EpollItem
 {
@@ -43,7 +45,7 @@ static void epoll_vnode_close(VNode *node)
     if (!node || !node->fs_data)
         return;
 
-    EpollInstance *inst = static_cast<EpollInstance *>(node->fs_data);
+    auto *inst = static_cast<EpollInstance *>(node->fs_data);
     uint64_t flags = spinlock_acquire_irqsave(&inst->lock);
 
     EpollItem *curr = inst->items;
@@ -60,7 +62,9 @@ static void epoll_vnode_close(VNode *node)
 
 static VNodeOps epoll_ops = {.read = nullptr,
                              .write = nullptr,
-                             .readdir = nullptr,
+                             .getdent = nullptr,
+                             .poll = nullptr,
+                             .ioctl = nullptr,
                              .lookup = nullptr,
                              .create = nullptr,
                              .mkdir = nullptr,
@@ -73,72 +77,63 @@ static VNodeOps epoll_ops = {.read = nullptr,
 int64_t sys_epoll_create(int size)
 {
     if (size <= 0)
-        return -22; // EINVAL
+        return -EINVAL; // EINVAL
 
-    Process *p = process_get_current();
-    if (!p)
-        return -1;
-
-    EpollInstance *inst = static_cast<EpollInstance *>(malloc(sizeof(EpollInstance)));
+    auto *inst = static_cast<EpollInstance *>(malloc(sizeof(EpollInstance)));
     if (!inst)
-        return -12; // ENOMEM
+        return -ENOMEM;
 
     spinlock_init(&inst->lock);
     inst->items = nullptr;
 
-    static uint64_t epoll_inode_counter = 0xF0000000;
-    VNode *node = vfs_create_vnode(__sync_fetch_and_add(&epoll_inode_counter, 1), 0, false, &epoll_ops, inst);
+    VNode *node = vfs_create_vnode(vfs_next_device_id(), 0, false, &epoll_ops, inst);
     if (!node) {
         free(inst);
-        return -12; // ENOMEM
+        return -ENOMEM;
     }
 
-    uint64_t flags = spinlock_acquire_irqsave(&p->fdtab->lock);
-    for (int i = 0; i < MAX_OPEN_FILES; i++) {
-        if (!p->fdtab->fds[i].used) {
-            p->fdtab->fds[i].used = true;
-            p->fdtab->fds[i].flags = 0;
-            kstring::zero_memory(p->fdtab->fds[i].reserved, sizeof(p->fdtab->fds[i].reserved));
-            p->fdtab->fds[i].vnode = node;
-            p->fdtab->fds[i].offset = 0;
-            p->fdtab->fds[i].dir_pos = 0;
-            spinlock_release_irqrestore(&p->fdtab->lock, flags);
-            return i;
-        }
+    File *file = file_create(node, O_RDWR); // takes over the node reference
+    if (!file) {
+        vfs_close_vnode(node);
+        return -ENOMEM;
     }
-    spinlock_release_irqrestore(&p->fdtab->lock, flags);
+    const int fd = fd_install(file, 0, false);
+    file_release(file);
+    return fd;
+}
 
-    vfs_close_vnode(node);
-    return -24; // EMFILE
+// Returns a referenced file for `fd` when it is an epoll instance.
+[[nodiscard]] static File *epoll_instance_file(int epfd)
+{
+    File *file = fd_get(epfd);
+    if (file && (!file->vnode || file->vnode->ops != &epoll_ops)) {
+        file_release(file);
+        return nullptr;
+    }
+    return file;
 }
 
 int64_t sys_epoll_ctl(int epfd, int op, int fd, struct epoll_event *event)
 {
-    Process *p = process_get_current();
-    if (!p)
-        return -1;
+    File *ep_file = epoll_instance_file(epfd);
+    if (!ep_file)
+        return -EBADF;
+    auto *inst = static_cast<EpollInstance *>(ep_file->vnode->fs_data);
 
-    uint64_t flags = spinlock_acquire_irqsave(&p->fdtab->lock);
-    if (epfd < 0 || epfd >= MAX_OPEN_FILES || !p->fdtab->fds[epfd].used) {
-        spinlock_release_irqrestore(&p->fdtab->lock, flags);
-        return -9; // EBADF
+    File *target = fd_get(fd);
+    if (!target) {
+        file_release(ep_file);
+        return -EBADF;
     }
-    VNode *ep_vnode = p->fdtab->fds[epfd].vnode;
-    if (!ep_vnode || ep_vnode->ops != &epoll_ops) {
-        spinlock_release_irqrestore(&p->fdtab->lock, flags);
-        return -22; // EINVAL: Not an epoll file descriptor
-    }
-    // Pin the instance's vnode for the whole syscall: a concurrent close of
-    // epfd in another thread must not free the EpollInstance under us.
-    __sync_fetch_and_add(&ep_vnode->ref_count, 1);
-    EpollInstance *inst = static_cast<EpollInstance *>(ep_vnode->fs_data);
+    const bool target_is_epoll = target->vnode && target->vnode->ops == &epoll_ops;
+    file_release(target);
 
-    if (fd < 0 || fd >= MAX_OPEN_FILES || !p->fdtab->fds[fd].used) {
-        spinlock_release_irqrestore(&p->fdtab->lock, flags);
-        vfs_close_vnode(ep_vnode);
-        return -9; // EBADF
+    if (target_is_epoll) {
+        // Nesting epoll instances is not supported: the inner instance has
+        // no readiness of its own to report.
+        file_release(ep_file);
+        return -ELOOP;
     }
-    spinlock_release_irqrestore(&p->fdtab->lock, flags);
 
     struct epoll_event local_event = {0, {0}};
     if (op == EPOLL_CTL_ADD || op == EPOLL_CTL_MOD) {
@@ -146,35 +141,32 @@ int64_t sys_epoll_ctl(int epfd, int op, int fd, struct epoll_event *event)
         // validation a kernel or unmapped address would be an arbitrary
         // kernel read (and an unfaultable kernel-mode #PF on unmapped).
         if (!event || !validate_user_ptr(event, sizeof(struct epoll_event), false)) {
-            vfs_close_vnode(ep_vnode);
-            return -14; // EFAULT
+            file_release(ep_file);
+            return -EFAULT;
         }
-    }
-
-    if (op == EPOLL_CTL_ADD || op == EPOLL_CTL_MOD) {
         STAC();
         local_event = *event;
         CLAC();
     }
 
     uint64_t inst_flags = spinlock_acquire_irqsave(&inst->lock);
-    int64_t result = -22; // EINVAL: Invalid operation
+    int64_t result = -EINVAL;
 
     if (op == EPOLL_CTL_ADD) {
-        result = -17; // EEXIST
+        result = -EEXIST;
         for (EpollItem *curr = inst->items; curr; curr = curr->next) {
             if (curr->fd == fd) {
                 spinlock_release_irqrestore(&inst->lock, inst_flags);
-                vfs_close_vnode(ep_vnode);
+                file_release(ep_file);
                 return result;
             }
         }
 
-        EpollItem *item = static_cast<EpollItem *>(malloc(sizeof(EpollItem)));
+        auto *item = static_cast<EpollItem *>(malloc(sizeof(EpollItem)));
         if (!item) {
             spinlock_release_irqrestore(&inst->lock, inst_flags);
-            vfs_close_vnode(ep_vnode);
-            return -12; // ENOMEM
+            file_release(ep_file);
+            return -ENOMEM;
         }
         item->fd = fd;
         item->events = local_event.events;
@@ -183,7 +175,7 @@ int64_t sys_epoll_ctl(int epfd, int op, int fd, struct epoll_event *event)
         inst->items = item;
         result = 0;
     } else if (op == EPOLL_CTL_MOD) {
-        result = -2; // ENOENT
+        result = -ENOENT;
         for (EpollItem *curr = inst->items; curr; curr = curr->next) {
             if (curr->fd == fd) {
                 curr->events = local_event.events;
@@ -193,13 +185,13 @@ int64_t sys_epoll_ctl(int epfd, int op, int fd, struct epoll_event *event)
             }
         }
     } else if (op == EPOLL_CTL_DEL) {
-        result = -2; // ENOENT
+        result = -ENOENT;
         EpollItem **link = &inst->items;
         while (*link) {
             if ((*link)->fd == fd) {
-                EpollItem *target = *link;
-                *link = target->next;
-                free(target);
+                EpollItem *target_item = *link;
+                *link = target_item->next;
+                free(target_item);
                 result = 0;
                 break;
             }
@@ -208,65 +200,62 @@ int64_t sys_epoll_ctl(int epfd, int op, int fd, struct epoll_event *event)
     }
 
     spinlock_release_irqrestore(&inst->lock, inst_flags);
-    vfs_close_vnode(ep_vnode);
+    file_release(ep_file);
     return result;
+}
+
+// State captured before the park; the recheck below compares it.
+struct EpollRecheckCtx
+{
+    Process *proc;
+    uint64_t poll_gen;
+};
+
+static bool epoll_recheck(void *raw)
+{
+    auto *ctx = static_cast<EpollRecheckCtx *>(raw);
+    if (scheduler_signal_pending(ctx->proc))
+        return true;
+    if (!event_empty(ctx->proc->event_queue))
+        return true;
+    return scheduler_poll_generation() != ctx->poll_gen;
 }
 
 int64_t sys_epoll_wait(int epfd, struct epoll_event *events, int maxevents, int timeout)
 {
     if (maxevents <= 0)
-        return -22; // EINVAL
+        return -EINVAL;
     // The events array is written below through STAC: without this validation
     // a kernel or unmapped address would be an arbitrary kernel write.
-    if (!events || !validate_user_ptr(events, (size_t)maxevents * sizeof(struct epoll_event), true))
-        return -14; // EFAULT
+    if (!events || !validate_user_ptr(events, static_cast<size_t>(maxevents) * sizeof(struct epoll_event), true))
+        return -EFAULT;
 
     Process *current = process_get_current();
     if (!current)
-        return -1;
+        return -EBADF;
 
-    // Validate epfd
-    uint64_t flags = spinlock_acquire_irqsave(&current->fdtab->lock);
-    if (epfd < 0 || epfd >= MAX_OPEN_FILES || !current->fdtab->fds[epfd].used) {
-        spinlock_release_irqrestore(&current->fdtab->lock, flags);
-        return -9; // EBADF
-    }
-    VNode *ep_vnode = current->fdtab->fds[epfd].vnode;
-    if (!ep_vnode || ep_vnode->ops != &epoll_ops) {
-        spinlock_release_irqrestore(&current->fdtab->lock, flags);
-        return -22; // EINVAL
-    }
-    // Pin the instance's vnode for the whole (possibly blocking) syscall: a
-    // concurrent close of epfd in another thread must not free the
-    // EpollInstance while we are queued on it.
-    __sync_fetch_and_add(&ep_vnode->ref_count, 1);
-    EpollInstance *inst = static_cast<EpollInstance *>(ep_vnode->fs_data);
-    spinlock_release_irqrestore(&current->fdtab->lock, flags);
+    File *ep_file = epoll_instance_file(epfd);
+    if (!ep_file)
+        return -EBADF;
+    auto *inst = static_cast<EpollInstance *>(ep_file->vnode->fs_data);
 
     uint64_t start_ticks = timer_get_ticks();
     int num_ready = 0;
 
     while (true) {
         uint64_t inst_flags = spinlock_acquire_irqsave(&inst->lock);
-        uint64_t pipe_gen = pipe_state_generation();
+        const uint64_t poll_gen = scheduler_poll_generation();
         EpollItem *curr = inst->items;
         while (curr && num_ready < maxevents) {
+            File *target = fd_get(curr->fd);
             uint32_t occurred = 0;
-            bool ready = false;
-
-            uint64_t fd_flags = spinlock_acquire_irqsave(&current->fdtab->lock);
-            if (curr->fd >= 0 && curr->fd < MAX_OPEN_FILES && current->fdtab->fds[curr->fd].used) {
-                VNode *vnode = current->fdtab->fds[curr->fd].vnode;
-                if (pipe_is_pipe(vnode)) {
-                    ready = pipe_is_ready(vnode, curr->events, &occurred);
-                } else {
-                    occurred = (EPOLLIN | EPOLLOUT) & curr->events;
-                    ready = (occurred != 0);
-                }
+            if (target) {
+                // A closed descriptor stays registered but is never ready;
+                // the next wait skips it.
+                vfs_file_poll(target, curr->events, &occurred);
+                file_release(target);
             }
-            spinlock_release_irqrestore(&current->fdtab->lock, fd_flags);
-
-            if (ready) {
+            if (occurred != 0) {
                 STAC();
                 events[num_ready].events = occurred;
                 events[num_ready].data = curr->data;
@@ -281,17 +270,18 @@ int64_t sys_epoll_wait(int epfd, struct epoll_event *events, int maxevents, int 
             break;
         }
 
-        // A pending fatal signal must break the block; otherwise a process
-        // parked on a quiet epoll set is effectively unkillable. The signal
-        // itself is delivered on the return-to-user path.
-        if (scheduler_fatal_signal_pending(current)) {
-            num_ready = -4; // -EINTR
+        // A pending signal must break the block: otherwise a process parked
+        // on a quiet epoll set could sleep through a handler (or its own
+        // death) until some unrelated wake. The signal is delivered on the
+        // return-to-user path.
+        if (scheduler_signal_pending(current)) {
+            num_ready = -EINTR;
             break;
         }
 
         if (timeout > 0) {
-            uint64_t ticks_passed = timer_get_ticks() - start_ticks;
-            uint64_t ticks_to_wait = (static_cast<uint64_t>(timeout) * timer_get_frequency()) / 1000;
+            const uint64_t ticks_passed = timer_get_ticks() - start_ticks;
+            const uint64_t ticks_to_wait = (static_cast<uint64_t>(timeout) * timer_get_frequency()) / 1000;
             if (ticks_passed >= ticks_to_wait) {
                 break;
             }
@@ -299,55 +289,34 @@ int64_t sys_epoll_wait(int epfd, struct epoll_event *events, int maxevents, int 
             // deadline in the timed-wait registry so the tick walker wakes
             // us when it expires. The entry is kept until we actually park
             // (the walker re-checks), so arming before the queue push
-            // cannot lose the timeout. A refused registration must fail
-            // the wait: parking without a deadline would sleep past the
-            // timeout on a quiet system with nothing to wake us — the
-            // futex path fails the same way (-ENOMEM).
+            // cannot lose the timeout. A refused registration must fail the
+            // wait: parking without a deadline would sleep past the timeout
+            // on a quiet system with nothing to wake us.
             if (!scheduler_note_epoll_deadline(current, start_ticks + ticks_to_wait)) {
-                num_ready = -12; // -ENOMEM
+                num_ready = -ENOMEM;
                 break;
             }
         }
 
-        // Queued sleep with a lost-wakeup guard: if a producer changed pipe
+        // Queued sleep with a lost-wakeup guard: if a pollable object changed
         // state (or an event arrived) between the scan above and the queue
-        // push, the recheck sees it and we never sleep. Recheck reads are
-        // lockless atomics by design; see scheduler_wait_rechecked(). The
-        // fatal-signal term mirrors sys_futex: a SIGKILL landing between
-        // the loop's own pending check above and this push would otherwise
-        // sleep through its own death until an unrelated wake.
-        struct EpollRecheckCtx
-        {
-            Process *proc;
-            uint64_t pipe_gen;
-        } recheck_ctx = {current, pipe_gen};
-        uint64_t inst_flags2 = spinlock_acquire_irqsave(&inst->lock);
-        scheduler_wait_rechecked(
-            &g_epoll_wait_queue, &inst->lock,
-            [](void *raw) -> bool {
-                EpollRecheckCtx *ctx = static_cast<EpollRecheckCtx *>(raw);
-                if (scheduler_fatal_signal_pending(ctx->proc))
-                    return true;
-                if (!event_empty(ctx->proc->event_queue))
-                    return true;
-                return pipe_state_generation() != ctx->pipe_gen;
-            },
-            &recheck_ctx);
-        // scheduler_wait re-acquires the lock raw before returning, so we must release it raw
-        // so that the next loop iteration's spinlock_acquire_irqsave succeeds.
+        // push, the recheck sees it and we never sleep.
+        EpollRecheckCtx recheck_ctx = {current, poll_gen};
+        const uint64_t wait_flags = spinlock_acquire_irqsave(&inst->lock);
+        scheduler_wait_rechecked(&g_epoll_wait_queue, &inst->lock, epoll_recheck, &recheck_ctx);
+        // scheduler_wait re-acquires the leaf lock before returning, so it
+        // must be released the same way (interrupts still off), and the
+        // caller's interrupt state restored afterwards.
         spinlock_release(&inst->lock);
-        // scheduler_wait leaves this core with interrupts disabled; without
-        // restoring the caller's flags every subsequent iteration (and the
-        // rest of the syscall) would run with IRQs masked.
-        interrupts_restore(inst_flags2);
-        // The wait ended (event, pipe wake, signal or the deadline walker):
+        interrupts_restore(wait_flags);
+        // The wait ended (event, poll wake, signal or the deadline walker):
         // drop this iteration's registration before the loop can re-arm or
-        // exit, mirroring the futex path's clear. A lingering entry makes
-        // the next arm fail and could mark a later, unrelated blocked wait
-        // of this process as a timeout.
+        // exit, mirroring the futex path's clear. A lingering entry makes the
+        // next arm fail and could mark a later, unrelated blocked wait of
+        // this process as a timeout.
         scheduler_clear_wake_deadline(current);
     }
 
-    vfs_close_vnode(ep_vnode);
+    file_release(ep_file);
     return num_ready;
 }

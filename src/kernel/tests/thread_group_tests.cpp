@@ -9,6 +9,7 @@
 #include <kernel/syscall.h>
 #include <kernel/time/timer.h>
 #include <libk/kstring.h>
+#include <uapi/errno.h>
 #include <uapi/syscalls.h>
 #include <uapi/syscalls_ext.h>
 
@@ -206,9 +207,9 @@ KTEST(thread_exit_unmaps_recorded_stack)
 
     // Bounded wait for the thread to die. ktest threads are children of the
     // pid-0 kernel task, so the kernel-zombie reaper (which runs after every
-    // schedule pass) usually wins any waitpid race: read the exit status off
-    // the parent's exec_exit_status instead, which the exit path stamps
-    // before the zombie transition and nobody overwrites in between.
+    // schedule pass) usually wins any waitpid race: read the result off the
+    // parent's exec_exit_value instead, which the exit path stamps before
+    // the zombie transition and nobody overwrites in between.
     bool gone = false;
     for (int i = 0; i < 200 && !gone; i++) {
         scheduler_yield();
@@ -223,7 +224,7 @@ KTEST(thread_exit_unmaps_recorded_stack)
     VMA *remaining = vma_find(leader->vmalist->head, TEST_VADDR);
     KTEST_EXPECT(remaining == nullptr);
 
-    KTEST_EXPECT_EQ(leader->exec_exit_status, 7);
+    KTEST_EXPECT_EQ(leader->exec_exit_value, 7u);
     int32_t wait_status = 0;
     (void)process_waitpid(tid, &wait_status, 0);
 
@@ -1079,7 +1080,7 @@ KTEST(thread_exit_leaves_leader_alive)
     // and the exit status reached the parent stamp.
     KTEST_EXPECT_EQ(leader->fdtab->refs, 2u);
     KTEST_EXPECT(vma_find(leader->vmalist->head, TEST_VADDR) == nullptr);
-    KTEST_EXPECT_EQ(leader->exec_exit_status, 9);
+    KTEST_EXPECT_EQ(leader->exec_exit_value, 9u);
     // Residual gap: the ktest leader is the pid-0 kernel task, immune to
     // signal death, so "the leader survives a real fatal group signal"
     // cannot be asserted in ktest context; Task 6's userspace threadtest
@@ -1302,7 +1303,7 @@ KTEST(thread_create_detached_flag_self_reaps)
     KTEST_EXPECT(tid > 0);
 
     int32_t status = 0;
-    KTEST_EXPECT_EQ(process_waitpid(static_cast<int64_t>(tid), &status, WNOHANG), -1);
+    KTEST_EXPECT_EQ(process_waitpid(static_cast<int64_t>(tid), &status, WNOHANG), -ECHILD);
 
     // Kill it through the group path (the leader's exit signal) and wait
     // for the auto-reap: the process disappears without any waitpid.
@@ -1805,7 +1806,7 @@ static void waitpid_blocker_thread()
 // escape breaks the block instead of re-parking forever. Both exec and
 // exit-group wait for every member's death — an unkillable parked waiter
 // hangs them. Red evidence: pre-fix the blocker only returns once its
-// child actually exits, reaping it (a tid, not -1).
+// child actually exits, reaping it (a tid, not -EINTR).
 KTEST(waitpid_breaks_on_fatal_signal)
 {
     Process *leader = process_get_current();
@@ -1875,5 +1876,5 @@ KTEST(waitpid_breaks_on_fatal_signal)
 
     // Assertions last: failures here leave nothing behind.
     KTEST_EXPECT(returned);
-    KTEST_EXPECT_EQ(g_waitpid_ret, static_cast<int64_t>(-1));
+    KTEST_EXPECT_EQ(g_waitpid_ret, static_cast<int64_t>(-EINTR));
 }

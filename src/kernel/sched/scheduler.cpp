@@ -18,6 +18,7 @@
 #include <kernel/tls.h>
 #include <kernel/user_ptr.h>
 #include <libk/kstring.h>
+#include <uapi/errno.h>
 #include <uapi/syscalls.h>
 #include <uapi/syscalls_ext.h>
 #include <uapi/tcb.h>
@@ -507,92 +508,6 @@ void vma_list_free(VmaList *list)
 {
     if (list)
         aligned_free(list);
-}
-
-FdTable *fd_table_alloc(bool stdio_marks)
-{
-    auto *t = static_cast<FdTable *>(aligned_alloc(64, sizeof(FdTable)));
-    if (!t)
-        return nullptr;
-    kstring::zero_memory(t, sizeof(FdTable));
-    spinlock_init(&t->lock);
-    t->refs = 1;
-    if (stdio_marks) {
-        // Slots 0/1/2 are the stdin/stdout/stderr placeholders handled by
-        // the sys_read/sys_write special cases.
-        t->fds[0].used = true;
-        t->fds[1].used = true;
-        t->fds[2].used = true;
-    }
-    return t;
-}
-
-FdTable *fd_table_copy(FdTable *src)
-{
-    if (!src)
-        return nullptr;
-    auto *t = fd_table_alloc(false);
-    if (!t)
-        return nullptr;
-
-    // irqsave: the table lock is an IRQ-touched leaf, and a raw acquire here
-    // let the resched IPI (and any future IRQ path taking it) preempt
-    // mid-copy.
-    uint64_t flags = spinlock_acquire_irqsave(&src->lock);
-    for (int i = 0; i < MAX_OPEN_FILES; i++) {
-        t->fds[i] = src->fds[i];
-        if (t->fds[i].used && t->fds[i].vnode)
-            __sync_fetch_and_add(&t->fds[i].vnode->ref_count, 1);
-    }
-    spinlock_release_irqrestore(&src->lock, flags);
-    return t;
-}
-
-FdTable *fd_table_share(FdTable *t)
-{
-    if (!t)
-        return nullptr;
-    uint64_t flags = spinlock_acquire_irqsave(&t->lock);
-    t->refs++;
-    spinlock_release_irqrestore(&t->lock, flags);
-    return t;
-}
-
-void fd_table_release(FdTable *t)
-{
-    if (!t)
-        return;
-
-    // A concurrent sys_fd_transfer from another process may still be
-    // installing fds into this table while it dies; detach under the table
-    // lock and drop the vnode references outside of it (fs close can do
-    // real work).
-    VNode *nodes[MAX_OPEN_FILES];
-    int node_count = 0;
-    bool final = false;
-
-    uint64_t flags = spinlock_acquire_irqsave(&t->lock);
-    if (t->refs > 0)
-        t->refs--;
-    final = (t->refs == 0);
-    if (final) {
-        for (int i = 0; i < MAX_OPEN_FILES; i++) {
-            if (!t->fds[i].used)
-                continue;
-            if (t->fds[i].vnode && node_count < MAX_OPEN_FILES)
-                nodes[node_count++] = t->fds[i].vnode;
-            t->fds[i].used = false;
-            t->fds[i].vnode = nullptr;
-        }
-    }
-    spinlock_release_irqrestore(&t->lock, flags);
-
-    if (!final)
-        return;
-
-    for (int i = 0; i < node_count; i++)
-        vfs_close_vnode(nodes[i]);
-    aligned_free(t);
 }
 
 static void process_release_private_fds(Process *proc)
@@ -1132,6 +1047,19 @@ void scheduler_notify_idle_cpus()
         apic_send_resched_ipi_to_others();
 }
 
+// See the declaration in scheduler.h.
+static volatile uint64_t g_poll_generation = 0;
+
+void scheduler_note_poll_event()
+{
+    __atomic_add_fetch(&g_poll_generation, 1, __ATOMIC_RELEASE);
+}
+
+uint64_t scheduler_poll_generation()
+{
+    return __atomic_load_n(&g_poll_generation, __ATOMIC_ACQUIRE);
+}
+
 // Final AP handoff: adopt the per-core idle context and run the idle loop.
 // Must be called ON the new core with the idle task created by the BSP.
 // Never returns. Uses the standard switch_to_task path so the sched-lock
@@ -1376,16 +1304,21 @@ void scheduler_wake_process(Process *p)
 // senders only SET bits, so a late bit just wins on the next check or the
 // queued recheck inside scheduler_wait_rechecked), or already holds
 // g_sched_lock while scanning targets.
+// Signals whose default disposition terminates the process. Until the full
+// default-action table lands this is the historical fatal set plus SIGPIPE,
+// which a write to a reader-less pipe raises.
+bool signal_default_fatal(int sig)
+{
+    return sig == SIGINT || sig == SIGTERM || sig == SIGQUIT || sig == SIGKILL || sig == SIGSEGV || sig == SIGPIPE;
+}
+
 bool scheduler_fatal_signal_pending(const Process *p)
 {
     if (!p)
         return false;
     const uint64_t pending = __atomic_load_n(&p->signals.pending, __ATOMIC_ACQUIRE);
     for (int i = 1; i < 32; i++) {
-        if (!(pending & (1ULL << i)))
-            continue;
-        if (p->signals.handlers[i] == SIG_DFL &&
-            (i == SIGINT || i == SIGTERM || i == SIGQUIT || i == SIGKILL || i == SIGSEGV))
+        if ((pending & (1ULL << i)) && p->signals.handlers[i] == SIG_DFL && signal_default_fatal(i))
             return true;
     }
     return false;
@@ -1581,6 +1514,8 @@ void scheduler_init()
     kproc->stack_base = nullptr;
 
     kproc->priority = 2;
+    kproc->umask = 0022;
+    spinlock_init(&kproc->cwd_lock);
     kproc->fdtab = fd_table_alloc();
     kproc->vmalist = vma_list_alloc();
     if (!kproc->fdtab || !kproc->vmalist)
@@ -1628,7 +1563,11 @@ Process *scheduler_create_task(void (*entry)(), const char *name)
     proc_canary_stamp(proc);
     proc->pid = __atomic_fetch_add(&g_next_pid, 1, __ATOMIC_SEQ_CST);
     proc->leader_pid = proc->pid;
+    proc->pgid = proc->pid;
+    proc->sid = proc->pid;
     proc->uid = current_proc() ? current_proc()->uid : 0;
+    proc->gid = current_proc() ? current_proc()->gid : 0;
+    proc->umask = 0022;
     proc->parent_pid = current_proc() ? current_proc()->pid : 0;
     if (name)
         kstring::strncpy(proc->name, name, 31);
@@ -1638,6 +1577,7 @@ Process *scheduler_create_task(void (*entry)(), const char *name)
     proc->last_run_time = timer_get_ticks();
     proc->cwd[0] = '/';
     proc->cwd[1] = '\0';
+    spinlock_init(&proc->cwd_lock);
     proc->fdtab = fd_table_alloc();
     proc->vmalist = vma_list_alloc();
     if (!proc->fdtab || !proc->vmalist) {
@@ -1719,7 +1659,11 @@ Process *scheduler_create_task_deferred(void (*entry)(), const char *name)
     proc_canary_stamp(proc);
     proc->pid = __atomic_fetch_add(&g_next_pid, 1, __ATOMIC_SEQ_CST);
     proc->leader_pid = proc->pid;
+    proc->pgid = proc->pid;
+    proc->sid = proc->pid;
     proc->uid = current_proc() ? current_proc()->uid : 0;
+    proc->gid = current_proc() ? current_proc()->gid : 0;
+    proc->umask = 0022;
     proc->parent_pid = current_proc() ? current_proc()->pid : 0;
     if (name)
         kstring::strncpy(proc->name, name, 31);
@@ -1729,6 +1673,7 @@ Process *scheduler_create_task_deferred(void (*entry)(), const char *name)
     proc->last_run_time = timer_get_ticks();
     proc->cwd[0] = '/';
     proc->cwd[1] = '\0';
+    spinlock_init(&proc->cwd_lock);
     proc->fdtab = fd_table_alloc();
     proc->vmalist = vma_list_alloc();
     if (!proc->fdtab || !proc->vmalist) {
@@ -2192,15 +2137,25 @@ bool g_ktest_fail_vma_list_alloc = false;
 {
     Process *child = static_cast<Process *>(aligned_alloc(64, sizeof(Process)));
     if (!child)
-        return static_cast<uint64_t>(-1);
+        return static_cast<uint64_t>(-ENOMEM); // allocation failed: no child
     kstring::zero_memory(child, sizeof(Process));
     event_init(child->event_queue);
     proc_canary_stamp(child);
 
     child->pid = __atomic_fetch_add(&g_next_pid, 1, __ATOMIC_SEQ_CST);
     child->leader_pid = child->pid;
+    // A forked child leads its own process group inside the parent's session,
+    // and inherits the parent's identity, umask and working directory.
+    child->pgid = child->pid;
+    child->sid = current_proc()->sid;
     child->parent_pid = current_proc()->pid;
     child->uid = current_proc()->uid;
+    child->gid = current_proc()->gid;
+    child->umask = current_proc()->umask;
+    spinlock_init(&child->cwd_lock);
+    const uint64_t cwd_flags = spinlock_acquire_irqsave(&current_proc()->cwd_lock);
+    kstring::strncpy(child->cwd, current_proc()->cwd, sizeof(child->cwd) - 1);
+    spinlock_release_irqrestore(&current_proc()->cwd_lock, cwd_flags);
     child->state = ProcessState_Ready;
     child->priority = current_proc()->priority;
     child->time_slice = 0;
@@ -2230,11 +2185,8 @@ bool g_ktest_fail_vma_list_alloc = false;
         if (child->vmalist)
             vma_list_free(child->vmalist);
         aligned_free(child);
-        return static_cast<uint64_t>(-1);
+        return static_cast<uint64_t>(-ENOMEM); // allocation failed: no child
     }
-
-    child->cursor_x = current_proc()->cursor_x;
-    child->cursor_y = current_proc()->cursor_y;
 
     // The child is a new leader in a COW'd copy of this space: the COW
     // keeps the same VAs, so the inherited fs_base stays valid and the
@@ -2259,7 +2211,7 @@ bool g_ktest_fail_vma_list_alloc = false;
     if (!child->page_table) {
         process_release_private_fds(child);
         aligned_free(child);
-        return static_cast<uint64_t>(-1);
+        return static_cast<uint64_t>(-ENOMEM); // allocation failed: no child
     }
 
     // The COW downgrade cleared W on the parent's PTEs; other cores running
@@ -2307,7 +2259,7 @@ bool g_ktest_fail_vma_list_alloc = false;
         process_release_private_fds(child);
         vmm_free_address_space(child->page_table);
         aligned_free(child);
-        return static_cast<uint64_t>(-1);
+        return static_cast<uint64_t>(-ENOMEM); // allocation failed: no child
     }
 
     if (!task_kernel_stack_alloc(child)) {
@@ -2316,7 +2268,7 @@ bool g_ktest_fail_vma_list_alloc = false;
             vma_free_all(child->vmalist->head);
         vmm_free_address_space(child->page_table);
         aligned_free(child);
-        return static_cast<uint64_t>(-1);
+        return static_cast<uint64_t>(-ENOMEM); // allocation failed: no child
     }
 
     // The bootstrap writes go through the region VA of the freshly mapped
@@ -2384,12 +2336,18 @@ void process_group_kill_siblings(Process *self)
     interrupts_restore(flags);
 }
 
-[[noreturn]] static void process_exit_common(int32_t status, bool group_kill);
+[[noreturn]] static void process_exit_common(int32_t status, uint64_t value, bool group_kill);
 
-void process_exit(int32_t status)
+void process_exit(int32_t code)
 {
-    // exit() from any thread terminates the whole group.
-    process_exit_common(status, true);
+    // exit() from any thread terminates the whole group; only the low byte
+    // of the code reaches the parent.
+    process_exit_common(static_cast<int32_t>((code & 0xFF) << 8), static_cast<uint64_t>(code & 0xFF), true);
+}
+
+void process_exit_from_signal(int sig)
+{
+    process_exit_common(sig, 0, true);
 }
 
 void sys_thread_exit(int64_t status)
@@ -2411,7 +2369,7 @@ void sys_thread_exit(int64_t status)
     }
     // Same discipline as the stack range above — strictly on the kernel
     // stack, one leaf at a time; a refused unmap leaks loudly rather than
-    // pulling the mapping out from under running code.
+    // pulling memory out from under running code.
     if (self && self->tls_lo != 0 && self->tls_len != 0) {
         if (!munmap_process_range(self, self->tls_lo, self->tls_len)) {
             KLOG(LogModule::Sched, LogLevel::Error, "thread exit: tls unmap refused for pid %llu (%s); mapping leaks",
@@ -2420,11 +2378,12 @@ void sys_thread_exit(int64_t status)
         self->tls_lo = 0;
         self->tls_len = 0;
     }
-    // pthread_exit: this member only, the group stays alive.
-    process_exit_common(static_cast<int32_t>(status), false);
+    // pthread_exit: this member only, the group stays alive. The value is
+    // the thread's result, collected by sys_thread_join.
+    process_exit_common(0, static_cast<uint64_t>(status), false);
 }
 
-[[noreturn]] static void process_exit_common(int32_t status, bool group_kill)
+[[noreturn]] static void process_exit_common(int32_t status, uint64_t value, bool group_kill)
 {
     DEBUG_INFO("Process %d (%s) exiting with status %d on cpu%u", current_proc()->pid, current_proc()->name, status,
                cpu_get_local()->cpu_id);
@@ -2482,6 +2441,7 @@ void sys_thread_exit(int64_t status)
 
     current_proc()->state = ProcessState_Zombie;
     current_proc()->exit_status = status;
+    current_proc()->exit_value = value;
 
     if (current_proc()->children_list) {
         Process *init = nullptr;
@@ -2553,6 +2513,7 @@ void sys_thread_exit(int64_t status)
         }
         parent->exec_done = true;
         parent->exec_exit_status = status;
+        parent->exec_exit_value = value;
     }
 
     vmm_switch_address_space(
@@ -2565,15 +2526,24 @@ void sys_thread_exit(int64_t status)
 
 [[nodiscard]] int64_t process_waitpid(int64_t pid, int32_t *status, int options)
 {
+    return process_waitpid_value(pid, status, options, nullptr);
+}
+
+// Reap a zombie child, or block for one. `pid` names a child, or -1 for any
+// child. Returns the reaped pid, 0 for WNOHANG with nothing to reap, or
+// -errno.
+[[nodiscard]] int64_t process_waitpid_value(int64_t pid, int32_t *status, int options, uint64_t *value)
+{
     const bool nohang = (options & WNOHANG) != 0;
     while (true) {
         const uint64_t flags = interrupts_save_disable();
         spinlock_acquire(&g_sched_lock);
 
+        // Look for a zombie among the caller's children first, so a child
+        // that already exited is reaped without consulting the pid filter.
         Process *target = nullptr;
         Process *prev_sibling = nullptr;
         Process *p = current_proc()->children_list;
-
         while (p) {
             if (p->state == ProcessState_Zombie) {
                 if (pid == -1 || static_cast<uint64_t>(pid) == p->pid) {
@@ -2588,6 +2558,8 @@ void sys_thread_exit(int64_t status)
         if (target) {
             if (status)
                 *status = target->exit_status;
+            if (value)
+                *value = target->exit_value;
             const uint64_t child_pid = target->pid;
 
             if (prev_sibling)
@@ -2614,7 +2586,7 @@ void sys_thread_exit(int64_t status)
                      (unsigned long long)target->pid, target->name);
                 spinlock_release(&g_sched_lock);
                 interrupts_restore(flags);
-                return -1;
+                return -ECHILD;
             }
             proc_list_check_locked("waitpid");
 
@@ -2634,30 +2606,17 @@ void sys_thread_exit(int64_t status)
         }
 
         if (nohang) {
-            if (!current_proc()->children_list) {
-                spinlock_release(&g_sched_lock);
-                interrupts_restore(flags);
-                return -1;
-            }
-            if (pid != -1) {
-                Process *child = nullptr;
-                Process *c = current_proc()->children_list;
-                while (c) {
-                    if (c->pid == static_cast<uint64_t>(pid)) {
-                        child = c;
-                        break;
-                    }
-                    c = c->sibling_next;
-                }
-                if (!child) {
-                    spinlock_release(&g_sched_lock);
-                    interrupts_restore(flags);
-                    return -1;
-                }
-            }
             spinlock_release(&g_sched_lock);
             interrupts_restore(flags);
-            return 0;
+            if (!current_proc()->children_list)
+                return -ECHILD;
+            if (pid == -1)
+                return 0;
+            for (Process *c = current_proc()->children_list; c; c = c->sibling_next) {
+                if (c->pid == static_cast<uint64_t>(pid))
+                    return 0;
+            }
+            return -ECHILD; // no such child
         }
 
         // A pending fatal signal must break the block: a thread parked
@@ -2665,47 +2624,40 @@ void sys_thread_exit(int64_t status)
         // teardown and a sibling's exec group-kill wait (the signal wake
         // would just re-park it). The caller is dying anyway; the return
         // value never reaches user mode.
-        if (scheduler_fatal_signal_pending(current_proc())) {
-            spinlock_release(&g_sched_lock);
-            interrupts_restore(flags);
-            return -1;
-        }
-
-        // A handled signal must also break the block so its handler can run
-        // (the shell's SIGINT handler kills the foreground child this wait
-        // is parked on). -EINTR reaches user mode after signal_check runs
-        // the handler; the caller retries the wait.
+        //
+        // A handled signal breaks it too, so its handler can run (the
+        // shell's SIGINT handler kills the foreground child this wait is
+        // parked on). EINTR reaches user mode after the handler ran; the
+        // caller retries the wait.
         if (scheduler_signal_pending(current_proc())) {
             spinlock_release(&g_sched_lock);
             interrupts_restore(flags);
-            return -4;
+            return -EINTR;
         }
 
         if (pid == -1) {
-            // POSIX: blocking wait for ANY child with no children is ECHILD,
-            // not an unresolvable sleep (nothing would ever wake us).
+            // Blocking wait for ANY child with no children is ECHILD, not an
+            // unresolvable sleep (nothing would ever wake us).
             if (!current_proc()->children_list) {
                 spinlock_release(&g_sched_lock);
                 interrupts_restore(flags);
-                return -1; // ECHILD
+                return -ECHILD;
             }
             current_proc()->state = ProcessState_Waiting;
             current_proc()->wait_for_pid = 0;
         } else {
             Process *child = nullptr;
-            Process *c = current_proc()->children_list;
-            while (c) {
+            for (Process *c = current_proc()->children_list; c; c = c->sibling_next) {
                 if (c->pid == static_cast<uint64_t>(pid)) {
                     child = c;
                     break;
                 }
-                c = c->sibling_next;
             }
 
             if (!child) {
                 spinlock_release(&g_sched_lock);
                 interrupts_restore(flags);
-                return -1;
+                return -ECHILD;
             }
             wait_queue_push(&child->wait_queue, current_proc());
         }
@@ -2713,6 +2665,25 @@ void sys_thread_exit(int64_t status)
         scheduler_schedule_internal();
         interrupts_restore(flags);
     }
+}
+
+int64_t sys_thread_join(uint64_t tid, uint64_t *value_ptr)
+{
+    int32_t status = 0;
+    uint64_t value = 0;
+    const int64_t reaped = process_waitpid_value(static_cast<int64_t>(tid), &status, 0, &value);
+    if (reaped < 0)
+        return reaped;
+    if (value_ptr) {
+        if (!validate_user_ptr(value_ptr, sizeof(uint64_t), true))
+            return -EFAULT;
+        KSTAC();
+        const bool copied = safe_copy_to_user(value_ptr, &value, sizeof(value));
+        KCLAC();
+        if (!copied)
+            return -EFAULT;
+    }
+    return 0;
 }
 
 void scheduler_sleep(uint64_t ticks)
@@ -2791,11 +2762,16 @@ static void thread_create_unwind(Process *thread)
 
     thread->pid = __atomic_fetch_add(&g_next_pid, 1, __ATOMIC_SEQ_CST);
     thread->leader_pid = parent->leader_pid;
+    // Threads live in the creating thread's process group and session.
+    thread->pgid = parent->pgid;
+    thread->sid = parent->sid;
     thread->parent_pid = create_detached ? 0 : parent->pid;
     thread->thread_detached = create_detached;
     thread->user_stack_lo = stack_lo;
     thread->user_stack_size = stack_size;
     thread->uid = parent->uid;
+    thread->gid = parent->gid;
+    thread->umask = parent->umask;
     thread->state = ProcessState_Ready;
     thread->priority = parent->priority;
     thread->time_slice = 0;
@@ -2811,7 +2787,10 @@ static void thread_create_unwind(Process *thread)
 
     thread->cursor_x = parent->cursor_x;
     thread->cursor_y = parent->cursor_y;
+    spinlock_init(&thread->cwd_lock);
+    const uint64_t cwd_flags = spinlock_acquire_irqsave(&parent->cwd_lock);
     kstring::strncpy(thread->cwd, parent->cwd, sizeof(thread->cwd));
+    spinlock_release_irqrestore(&parent->cwd_lock, cwd_flags);
 
     thread->page_table = parent->page_table;
     thread->vmalist = parent->vmalist; // shared live
@@ -2964,6 +2943,34 @@ static void thread_create_unwind(Process *thread)
     scheduler_notify_idle_cpus();
 
     return thread_pid;
+}
+
+int process_set_cwd(Process *self, const char *path)
+{
+    if (!self || !path)
+        return -EINVAL;
+    const size_t len = kstring::strlen(path);
+    if (len >= sizeof(self->cwd))
+        return -ENAMETOOLONG;
+
+    // One pass over the group under the scheduler lock: members cannot
+    // appear or disappear (and be freed) while their cwd is rewritten.
+    const uint64_t flags = interrupts_save_disable();
+    spinlock_acquire(&g_sched_lock);
+    Process *scan = g_proc_list;
+    if (scan) {
+        do {
+            if (scan->leader_pid == self->leader_pid && scan->page_table) {
+                const uint64_t cwd_flags = spinlock_acquire_irqsave(&scan->cwd_lock);
+                kstring::memcpy(scan->cwd, path, len + 1);
+                spinlock_release_irqrestore(&scan->cwd_lock, cwd_flags);
+            }
+            scan = scan->next;
+        } while (scan != g_proc_list);
+    }
+    spinlock_release(&g_sched_lock);
+    interrupts_restore(flags);
+    return 0;
 }
 
 int64_t sys_thread_detach(uint64_t tid)

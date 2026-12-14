@@ -22,13 +22,14 @@ KTEST(media_lseek_syscall)
     if (!p->page_table)
         p->page_table = vmm_get_kernel_pml4();
 
-    // Error paths that never need an open fd.
-    KTEST_EXPECT_EQ(sys_lseek(3, 0, 42), -22);       // -EINVAL: bad whence
-    KTEST_EXPECT_EQ(sys_lseek(-1, 0, SEEK_SET), -9); // -EBADF
+    // A closed descriptor is EBADF whatever the other arguments say.
+    KTEST_EXPECT_EQ(sys_lseek(3, 0, 42), -9); // -EBADF
+    KTEST_EXPECT_EQ(sys_lseek(-1, 0, SEEK_SET), -9);
     KTEST_EXPECT_EQ(sys_lseek(9999, 0, SEEK_CUR), -9);
 
     int64_t fd = sys_memfd_create(nullptr, 0);
     KTEST_EXPECT(fd >= 3);
+    KTEST_EXPECT_EQ(sys_lseek(static_cast<int>(fd), 0, 42), -22); // -EINVAL: bad whence
 
     const char *data = "abcdefgh";
     KTEST_EXPECT_EQ(vfs_write(static_cast<int>(fd), data, 8), 8);

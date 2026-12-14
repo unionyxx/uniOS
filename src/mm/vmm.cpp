@@ -11,7 +11,7 @@
 #include <libk/kstring.h>
 #include <stddef.h>
 
-STATIC_ASSERT(sizeof(FileDescriptor) == 32, "FileDescriptor size mismatch");
+STATIC_ASSERT(sizeof(FileDescriptor) == 16, "FileDescriptor size mismatch");
 STATIC_ASSERT(offsetof(Process, fpu_state) == 64, "Process::fpu_state offset mismatch");
 STATIC_ASSERT(offsetof(Process, pid) == 4160, "Process::pid offset mismatch");
 STATIC_ASSERT(offsetof(Process, sp) == 4216, "Process::sp offset mismatch");

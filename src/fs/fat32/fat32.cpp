@@ -4,6 +4,7 @@
 #include <kernel/mm/heap.h>
 #include <kernel/syscall.h>
 #include <libk/kstring.h>
+#include <uapi/errno.h>
 
 namespace {
 
@@ -985,12 +986,11 @@ static int fat32_vfs_sync(VNode *node)
     return 0;
 }
 
-static int64_t fat32_vfs_read(VNode *node, void *buf, uint64_t size, uint64_t offset, FileDescriptor *fd)
+static int64_t fat32_vfs_read(VNode *node, void *buf, uint64_t size, uint64_t offset, File *)
 {
-    (void)fd;
     auto *node_data = static_cast<FAT32Node *>(node->fs_data);
     if (!node_data)
-        return -1;
+        return -EIO;
     FAT32Filesystem *fs = node_data->fs;
     if (!fs || offset >= node->size || node->inode_id == 0)
         return 0;
@@ -1041,12 +1041,11 @@ static int64_t fat32_vfs_read(VNode *node, void *buf, uint64_t size, uint64_t of
     return (int64_t)bytes_read;
 }
 
-static int64_t fat32_vfs_write(VNode *node, const void *buf, uint64_t size, uint64_t offset, FileDescriptor *fd)
+static int64_t fat32_vfs_write(VNode *node, const void *buf, uint64_t size, uint64_t offset, File *)
 {
-    (void)fd;
     auto *node_data = static_cast<FAT32Node *>(node->fs_data);
     if (!node_data)
-        return -1;
+        return -EIO;
     FAT32Filesystem *fs = node_data->fs;
     if (!fs || size == 0)
         return 0;
@@ -1194,7 +1193,7 @@ static int64_t fat32_vfs_write(VNode *node, const void *buf, uint64_t size, uint
     return (int64_t)bytes_written;
 }
 
-static int fat32_vfs_readdir(VNode *node, uint64_t index, char *name_out);
+static int fat32_vfs_getdent(VNode *node, uint64_t index, VfsDirent *out);
 static VNode *fat32_vfs_lookup(VNode *dir, const char *name);
 static int fat32_vfs_create(VNode *dir, const char *name);
 static int fat32_vfs_mkdir(VNode *dir, const char *name);
@@ -1205,7 +1204,9 @@ static int fat32_vfs_rename(VNode *old_dir, const char *old_name, VNode *new_dir
 
 VNodeOps fat32_file_ops = {.read = fat32_vfs_read,
                            .write = fat32_vfs_write,
-                           .readdir = nullptr,
+                           .getdent = nullptr,
+                           .poll = nullptr,
+                           .ioctl = nullptr,
                            .lookup = nullptr,
                            .create = nullptr,
                            .mkdir = nullptr,
@@ -1215,19 +1216,21 @@ VNodeOps fat32_file_ops = {.read = fat32_vfs_read,
                            .sync = fat32_vfs_sync,
                            .close = fat32_vfs_close};
 
-namespace {
+VNodeOps fat32_dir_ops = {.read = nullptr,
+                          .write = nullptr,
+                          .getdent = fat32_vfs_getdent,
+                          .poll = nullptr,
+                          .ioctl = nullptr,
+                          .lookup = fat32_vfs_lookup,
+                          .create = fat32_vfs_create,
+                          .mkdir = fat32_vfs_mkdir,
+                          .unlink = fat32_vfs_unlink,
+                          .rename = fat32_vfs_rename,
+                          .truncate = nullptr,
+                          .sync = fat32_vfs_sync,
+                          .close = fat32_vfs_close};
 
-static VNodeOps fat32_dir_ops = {.read = nullptr,
-                                 .write = nullptr,
-                                 .readdir = fat32_vfs_readdir,
-                                 .lookup = fat32_vfs_lookup,
-                                 .create = fat32_vfs_create,
-                                 .mkdir = fat32_vfs_mkdir,
-                                 .unlink = fat32_vfs_unlink,
-                                 .rename = fat32_vfs_rename,
-                                 .truncate = nullptr,
-                                 .sync = fat32_vfs_sync,
-                                 .close = fat32_vfs_close};
+namespace {
 
 static VNode *make_vnode_from_record(FAT32Filesystem *fs, uint32_t dir_cluster, const DirRecord &record)
 {
@@ -1238,8 +1241,11 @@ static VNode *make_vnode_from_record(FAT32Filesystem *fs, uint32_t dir_cluster, 
     node_data->dir_cluster = dir_cluster;
     node_data->entry_start_index = record.entry_start_index;
     node_data->entry_count = record.entry_count;
-    return vfs_create_vnode(record.cluster, record.size, record.is_dir,
-                            record.is_dir ? &fat32_dir_ops : &fat32_file_ops, node_data);
+    VNode *node = vfs_create_vnode(record.cluster, record.size, record.is_dir,
+                                   record.is_dir ? &fat32_dir_ops : &fat32_file_ops, node_data);
+    if (node && (record.attr & FAT_ATTR_READ_ONLY) != 0)
+        node->mode = record.is_dir ? (S_IFDIR | 0555) : (S_IFREG | 0444);
+    return node;
 }
 
 static VNode *fat32_vfs_lookup(VNode *dir, const char *name)
@@ -1263,28 +1269,31 @@ static VNode *fat32_vfs_lookup(VNode *dir, const char *name)
     return found ? make_vnode_from_record(dir_data->fs, (uint32_t)dir->inode_id, record) : nullptr;
 }
 
-static int fat32_vfs_readdir(VNode *node, uint64_t index, char *name_out)
+static int fat32_vfs_getdent(VNode *node, uint64_t index, VfsDirent *out)
 {
-    if (!node || !node->is_dir || !name_out)
-        return -1;
+    if (!node || !node->is_dir || !out)
+        return -EINVAL;
     auto *node_data = static_cast<FAT32Node *>(node->fs_data);
     if (!node_data || !node_data->fs)
-        return -1;
+        return -EIO;
 
     const uint64_t fs_flags = spinlock_acquire_irqsave(&node_data->fs->lock);
     DirChain chain;
     if (!dir_chain_load(node_data->fs, (uint32_t)node->inode_id, &chain)) {
         spinlock_release_irqrestore(&node_data->fs->lock, fs_flags);
-        return -1;
+        return -EIO;
     }
 
     uint32_t cursor = 0;
     uint64_t current = 0;
     DirRecord record = {};
-    int result = -1;
+    int result = -ENOENT;
     while (dir_scan_record(&chain, &cursor, &record)) {
         if (current++ == index) {
-            kstring::strncpy(name_out, record.name, 255);
+            out->ino = record.cluster;
+            out->type = record.is_dir ? DT_DIR : DT_REG;
+            kstring::strncpy(out->name, record.name, sizeof(out->name) - 1);
+            out->name[sizeof(out->name) - 1] = '\0';
             result = 0;
             break;
         }

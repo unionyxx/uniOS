@@ -1,26 +1,38 @@
 #pragma once
+#include <stddef.h>
 #include <stdint.h>
+#include <uapi/fcntl.h>
 #include <uapi/fs.h>
+#include <uapi/stat.h>
 #include <uapi/syscalls.h>
 
 constexpr int MAX_OPEN_FILES = 128;
 
 struct VNode;
 struct Process;
+struct VfsDirent;
+
+// Open file description: every descriptor that refers to the same open
+// (dup, fork inheritance, SCM_RIGHTS) shares this object and its position.
+struct File
+{
+    VNode *vnode;
+    uint64_t offset;  // position for read/write on positioned files
+    uint64_t dir_pos; // directory stream cursor
+    uint32_t flags;   // O_* status flags plus the FILE_FLAG_* bits below
+    volatile uint32_t refs;
+};
+
+// Internal status flags kept in File::flags above the O_* bits.
+#define FILE_FLAG_STORAGE_GUARDED (1u << 31)
+#define FILE_FLAG_STORAGE_GUARDED_WRITE (1u << 30)
 
 struct FileDescriptor
 {
-    bool used;
-    uint8_t flags;
-    uint8_t reserved[6];
-    struct VNode *vnode;
-    uint64_t offset;
-    uint64_t dir_pos;
+    File *file;     // null when the slot is free
+    uint32_t flags; // FD_CLOEXEC
+    uint32_t _reserved;
 };
-
-#define FD_FLAG_STORAGE_GUARDED_WRITE 0x01
-#define FD_FLAG_STORAGE_GUARDED 0x02
-#define FD_FLAG_APPEND 0x04
 
 struct SyscallFrame
 {
