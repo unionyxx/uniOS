@@ -18,6 +18,11 @@ static int resolve_context_menu_target_index()
             g_context_menu.target_index = idx;
             return idx;
         }
+        // The target entry is set but no longer resolves: its window was closed
+        // and the array compacted. Do not fall through to the index fallback —
+        // slot target_index now holds an unrelated window, and adopting it would
+        // retarget Close/Minimize/Maximize at the wrong window.
+        return -1;
     }
     if (g_context_menu.target_index >= WM_FIRST_USER_WINDOW && g_context_menu.target_index < g_window_count) {
         const Window &w = g_windows[g_context_menu.target_index];
