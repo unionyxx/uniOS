@@ -78,6 +78,9 @@ endif
 if not kernel_source_paths.contains('src/kernel/fs/console.cpp')
   kernel_source_paths += ['src/kernel/fs/console.cpp']
 endif
+if not kernel_source_paths.contains('src/kernel/tests/exec_stack_tests.cpp')
+  kernel_source_paths += ['src/kernel/tests/exec_stack_tests.cpp']
+endif
 # The framebuffer glyph/blit/scroll path is the boot-log hot loop. It is split
 # into its own archive below so it can be compiled at -O2 even in debug builds,
 # where the rest of the kernel stays -O0 for debuggability.
@@ -270,6 +273,7 @@ libc = static_library(
     'src/usr/libc/errno.c',
     'src/usr/libc/unistd.c',
     'src/usr/libc/dirent.c',
+    'src/usr/libc/start.c',
     'src/usr/libc/stdlib.c',
     'src/usr/libc/string.c',
     'src/usr/libc/stdio.c',
@@ -836,6 +840,7 @@ if qemu.found() and ovmf_code != '' and fs.exists(ovmf_code)
       '--success', 'detach=PASS',
       '--success', 'tls=PASS',
       '--success', 'wavprobe=PASS',
+      '--success', 'exec=PASS',
     ]
     # The boot teardown audit task's verdict line: proves every kernel
     # task created during boot was reaped and freed.
@@ -879,6 +884,7 @@ if qemu.found() and ovmf_code != '' and fs.exists(ovmf_code)
       # per offending stage and recovers; a leak must fail, not hang.
       '--fail', 'idle: interrupts disabled',
       '--fail', 'wavprobe=FAIL',
+      '--fail', 'exec=FAIL',
     ]
   endif
 

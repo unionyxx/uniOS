@@ -4,6 +4,7 @@
 #include <stdarg.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 #include <sys/epoll.h>
 #include <sys/mman.h>
 #include <sys/uio.h>
@@ -14,16 +15,18 @@
 #include <uapi/syscalls.h>
 
 #include "err.h"
+#include "stdio.h"
+#include "stdlib.h"
 #include "syscall.h"
 
-void exit(int status)
+__LIBC_NORETURN void exit(int status)
 {
     syscall1(SYS_EXIT, (uint64_t)status);
     while (1)
         ; // Should never reach here
 }
 
-void _exit(int status)
+__LIBC_NORETURN void _exit(int status)
 {
     exit(status);
 }
@@ -153,7 +156,99 @@ int fork(void)
 
 int exec(const char *path)
 {
-    return ret_int((int64_t)syscall1(SYS_EXEC, (uint64_t)path));
+    // Legacy single-argument exec: the program is named by its path.
+    char *argv[2];
+    argv[0] = (char *)path;
+    argv[1] = NULL;
+    return execv(path, argv);
+}
+
+int execve(const char *path, char *const argv[], char *const envp[])
+{
+    return ret_int((int64_t)syscall3(SYS_EXEC, (uint64_t)path, (uint64_t)argv, (uint64_t)envp));
+}
+
+int execv(const char *path, char *const argv[])
+{
+    return execve(path, argv, environ);
+}
+
+int execvp(const char *file, char *const argv[])
+{
+    if (!file || !*file) {
+        errno = ENOENT;
+        return -1;
+    }
+    if (strchr(file, '/'))
+        return execv(file, argv);
+
+    // Search the PATH directories in order; an empty entry (or a missing
+    // PATH, which defaults to the same list) means the working directory.
+    const char *path = getenv("PATH");
+    if (!path)
+        path = "/bin:/usr/bin";
+    char full[4096];
+    const char *dir = path;
+    int saved_errno = ENOENT;
+    for (;;) {
+        const char *end = strchr(dir, ':');
+        const size_t len = end ? (size_t)(end - dir) : strlen(dir);
+        int written;
+        if (len == 0)
+            written = snprintf(full, sizeof(full), "%s", file);
+        else
+            written = snprintf(full, sizeof(full), "%.*s/%s", (int)len, dir, file);
+        if (written < 0 || (size_t)written >= sizeof(full)) {
+            errno = ENAMETOOLONG;
+            return -1;
+        }
+        execv(full, argv);
+        // Keep looking past a missing or unusable candidate; anything
+        // else (a valid file that is not an executable, no memory...)
+        // is the answer.
+        if (errno != ENOENT && errno != EACCES && errno != ENOTDIR)
+            return -1;
+        if (errno != ENOENT)
+            saved_errno = errno;
+        if (!end)
+            break;
+        dir = end + 1;
+    }
+    errno = saved_errno;
+    return -1;
+}
+
+// execl and execlp build argv from their variable argument list.
+#define EXECL_MAX_ARGS 256
+
+static int execv_list(int use_path, const char *file, const char *arg, va_list ap)
+{
+    char *argv[EXECL_MAX_ARGS + 1];
+    size_t count = 0;
+    for (const char *a = arg; a; a = va_arg(ap, const char *)) {
+        if (count == EXECL_MAX_ARGS) {
+            errno = E2BIG;
+            return -1;
+        }
+        argv[count++] = (char *)a;
+    }
+    argv[count] = NULL;
+    va_end(ap);
+    return use_path ? execvp(file, argv) : execv(file, argv);
+}
+
+int execl(const char *path, const char *arg, ...)
+{
+    va_list ap;
+    va_start(ap, arg);
+    return execv_list(0, path, arg, ap);
+}
+
+int execlp(const char *file, const char *arg, ...)
+{
+    va_list ap;
+    va_start(ap, arg);
+    return execv_list(1, file, arg, ap);
 }
 
 pid_t getpid(void)

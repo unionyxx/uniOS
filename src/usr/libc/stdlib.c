@@ -6,6 +6,7 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <uapi/syscalls.h>
+#include <unistd.h>
 
 #define PAGE_SIZE 4096
 #define ALLOC_ALIGNMENT 16
@@ -398,4 +399,136 @@ int rand(void)
 {
     g_rand_seed = g_rand_seed * 1103515245 + 12345;
     return (int)((g_rand_seed / 65536) % 32768);
+}
+
+// ---- Environment ---------------------------------------------------------------
+
+// environ starts out pointing into the initial stack, where the kernel
+// placed it, which cannot grow or shrink. The first modifying call copies
+// the pointer array onto the heap and appends there.
+static size_t g_env_count;
+static size_t g_env_capacity; // entries the owned array holds, terminator included
+
+static bool env_names(const char *entry, const char *name, size_t name_len)
+{
+    return strncmp(entry, name, name_len) == 0 && entry[name_len] == '=';
+}
+
+char *getenv(const char *name)
+{
+    if (!environ || !name || !*name)
+        return NULL;
+    const size_t name_len = strlen(name);
+    for (char **entry = environ; *entry; entry++) {
+        if (env_names(*entry, name, name_len))
+            return *entry + name_len + 1;
+    }
+    return NULL;
+}
+
+static int env_own(void)
+{
+    if (g_env_capacity != 0)
+        return 0;
+    size_t count = 0;
+    while (environ && environ[count])
+        count++;
+    char **owned = malloc((count + 16) * sizeof(char *));
+    if (!owned)
+        return -1;
+    for (size_t i = 0; i < count; i++)
+        owned[i] = environ[i];
+    owned[count] = NULL;
+    g_env_count = count;
+    g_env_capacity = count + 16;
+    environ = owned;
+    return 0;
+}
+
+static bool env_valid_name(const char *name)
+{
+    return name && *name && !strchr(name, '=');
+}
+
+// A fresh "name=value" string.
+static char *env_join(const char *name, const char *value)
+{
+    const size_t name_len = strlen(name);
+    char *entry = malloc(name_len + 1 + strlen(value) + 1);
+    if (!entry)
+        return NULL;
+    memcpy(entry, name, name_len);
+    entry[name_len] = '=';
+    strcpy(entry + name_len + 1, value);
+    return entry;
+}
+
+int setenv(const char *name, const char *value, int overwrite)
+{
+    if (!env_valid_name(name)) {
+        errno = EINVAL;
+        return -1;
+    }
+
+    // An existing entry is replaced in place, in whichever array holds it.
+    const size_t name_len = strlen(name);
+    for (size_t i = 0; environ && environ[i]; i++) {
+        if (!env_names(environ[i], name, name_len))
+            continue;
+        if (!overwrite)
+            return 0;
+        char *entry = env_join(name, value);
+        if (!entry) {
+            errno = ENOMEM;
+            return -1;
+        }
+        environ[i] = entry;
+        return 0;
+    }
+
+    // A new entry needs room in the owned array.
+    if (env_own() != 0) {
+        errno = ENOMEM;
+        return -1;
+    }
+    if (g_env_count + 1 >= g_env_capacity) {
+        char **grown = realloc(environ, g_env_capacity * 2 * sizeof(char *));
+        if (!grown) {
+            errno = ENOMEM;
+            return -1;
+        }
+        environ = grown;
+        g_env_capacity *= 2;
+    }
+    char *entry = env_join(name, value);
+    if (!entry) {
+        errno = ENOMEM;
+        return -1;
+    }
+    environ[g_env_count++] = entry;
+    environ[g_env_count] = NULL;
+    return 0;
+}
+
+int unsetenv(const char *name)
+{
+    if (!env_valid_name(name)) {
+        errno = EINVAL;
+        return -1;
+    }
+    const size_t name_len = strlen(name);
+    for (size_t i = 0; environ && environ[i]; i++) {
+        if (!env_names(environ[i], name, name_len))
+            continue;
+        if (env_own() != 0) {
+            errno = ENOMEM;
+            return -1;
+        }
+        // The entries after it, terminator included, move down one slot.
+        for (size_t j = i; j < g_env_count; j++)
+            environ[j] = environ[j + 1];
+        g_env_count--;
+        return 0;
+    }
+    return 0; // an unknown name is not an error
 }

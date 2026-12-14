@@ -123,7 +123,8 @@ struct Process
     // path resolution never reads a half-written directory name.
     Spinlock cwd_lock;
     char cwd[256];
-    uint64_t exec_entry;
+    uint64_t exec_entry; // user rip and rsp a kernel-launched task starts at
+    uint64_t exec_sp;
 
     uint32_t time_slice;
     uint64_t last_run_time;

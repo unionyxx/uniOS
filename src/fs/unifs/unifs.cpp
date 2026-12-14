@@ -674,8 +674,14 @@ static VNode *unifs_vfs_lookup(VNode *dir, const char *name)
                 return nullptr;
             kstring::strncpy(name_copy, real_name.data(), real_name.size());
             name_copy[real_name.size()] = '\0';
-            return vfs_create_vnode(unifs_inode_number(p_view), unifs_get_file_size(p_view), false, &unifs_file_ops,
-                                    name_copy);
+            VNode *node = vfs_create_vnode(unifs_inode_number(p_view), unifs_get_file_size(p_view), false,
+                                           &unifs_file_ops, name_copy);
+            // The image records no mode bits, so its files are executable
+            // (a non-program then fails exec with ENOEXEC). A file created
+            // at runtime gets the mode it was created with.
+            if (node)
+                node->mode = S_IFREG | 0755;
+            return node;
         }
     }
 

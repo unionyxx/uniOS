@@ -1243,8 +1243,12 @@ static VNode *make_vnode_from_record(FAT32Filesystem *fs, uint32_t dir_cluster, 
     node_data->entry_count = record.entry_count;
     VNode *node = vfs_create_vnode(record.cluster, record.size, record.is_dir,
                                    record.is_dir ? &fat32_dir_ops : &fat32_file_ops, node_data);
-    if (node && (record.attr & FAT_ATTR_READ_ONLY) != 0)
-        node->mode = record.is_dir ? (S_IFDIR | 0555) : (S_IFREG | 0444);
+    // FAT has no mode bits: everything is executable, and the read-only
+    // attribute clears the write bits.
+    if (node) {
+        const uint32_t type = record.is_dir ? S_IFDIR : S_IFREG;
+        node->mode = type | ((record.attr & FAT_ATTR_READ_ONLY) != 0 ? 0555 : 0755);
+    }
     return node;
 }
 

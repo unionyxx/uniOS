@@ -1,3 +1,4 @@
+#include <kernel/cpu.h>
 #include <kernel/debug.h>
 #include <kernel/elf.h>
 #include <kernel/mm/heap.h>
@@ -6,10 +7,12 @@
 #include <kernel/mm/vmm.h>
 #include <kernel/panic.h>
 #include <kernel/process.h>
+#include <kernel/time/timekeeping.h>
 #include <kernel/tls.h>
 #include <libk/kstring.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <uapi/auxv.h>
 
 static constexpr uint64_t k_user_stack_top = 0x0000700000000000ULL;
 static constexpr uint64_t k_page_size = 0x1000ULL;
@@ -424,7 +427,7 @@ static void rollback_loaded_page(uint64_t *target_pml4, uint64_t vaddr, uint64_t
     return ehdr->e_entry;
 }
 
-[[nodiscard]] uint64_t elf_load_user(const uint8_t *data, uint64_t size, Process *proc)
+[[nodiscard]] uint64_t elf_load_user(const uint8_t *data, uint64_t size, Process *proc, ElfImageInfo *info)
 {
     if (!elf_validate(data, size))
         return 0;
@@ -458,8 +461,12 @@ static void rollback_loaded_page(uint64_t *target_pml4, uint64_t vaddr, uint64_t
         }
     }
 
-    constexpr int USER_STACK_PAGES = 8; // 32 KB default stack
-    const uint64_t stack_base = k_user_stack_top - (USER_STACK_PAGES * k_page_size);
+    // The main stack is demand paged: the VMA reserves the whole range and
+    // the page fault handler supplies zeroed pages as the program grows
+    // into it. exec writes the initial argv/envp/auxv block into the top
+    // pages. Anything below the VMA is unmapped, so an overflow faults
+    // instead of running into a neighbouring mapping.
+    const uint64_t stack_base = k_user_stack_top - USER_STACK_SIZE;
     if (proc) {
         if (!vma_add(&proc->vmalist->head, stack_base, k_user_stack_top, PTE_PRESENT | PTE_USER | PTE_WRITABLE | PTE_NX,
                      VMAType::Stack)) {
@@ -468,33 +475,182 @@ static void rollback_loaded_page(uint64_t *target_pml4, uint64_t vaddr, uint64_t
         }
     }
 
-    for (int i = 0; i < USER_STACK_PAGES; i++) {
-        void *frame = pmm_alloc_frame();
-        if (!frame) {
-            for (int j = 0; j < i; j++) {
-                const uint64_t vaddr = stack_base + static_cast<uint64_t>(j) * k_page_size;
-                const uint64_t phys = target_pml4 ? vmm_virt_to_phys_in(target_pml4, vaddr) : 0;
-                rollback_loaded_page(target_pml4, vaddr, phys);
+    if (info) {
+        info->entry = ehdr->e_entry;
+        info->phentsize = ehdr->e_phentsize;
+        info->phnum = ehdr->e_phnum;
+        // The headers are file bytes, so they sit inside whichever segment
+        // maps the file range they occupy, at the matching address.
+        info->phdr_vaddr = 0;
+        const uint64_t phdr_end = ehdr->e_phoff + static_cast<uint64_t>(ehdr->e_phnum) * sizeof(Elf64_Phdr);
+        for (uint16_t i = 0; i < ehdr->e_phnum; i++) {
+            const bool covers = ehdr->e_phoff >= phdr[i].p_offset && phdr_end <= phdr[i].p_offset + phdr[i].p_filesz;
+            if (phdr[i].p_type == PT_LOAD && covers) {
+                info->phdr_vaddr = phdr[i].p_vaddr + (ehdr->e_phoff - phdr[i].p_offset);
+                break;
             }
-            return 0;
         }
-
-        const uint64_t vaddr = stack_base + static_cast<uint64_t>(i) * k_page_size;
-        const uint64_t frame_phys = reinterpret_cast<uint64_t>(frame);
-        const bool mapped =
-            target_pml4
-                ? vmm_map_page_in(target_pml4, vaddr, frame_phys, PTE_PRESENT | PTE_WRITABLE | PTE_USER | PTE_NX).ok()
-                : vmm_map_page(vaddr, frame_phys, PTE_PRESENT | PTE_WRITABLE | PTE_USER | PTE_NX).ok();
-        if (!mapped) {
-            pmm_free_frame(frame);
-            for (int j = 0; j < i; j++) {
-                const uint64_t old_vaddr = stack_base + static_cast<uint64_t>(j) * k_page_size;
-                const uint64_t phys = target_pml4 ? vmm_virt_to_phys_in(target_pml4, old_vaddr) : 0;
-                rollback_loaded_page(target_pml4, old_vaddr, phys);
-            }
-            return 0;
-        }
-        kstring::zero_memory(reinterpret_cast<void *>(vmm_phys_to_virt(frame_phys)), k_page_size);
     }
     return ehdr->e_entry;
+}
+
+[[nodiscard]] static size_t count_strings(const char *const *vec)
+{
+    size_t count = 0;
+    if (vec) {
+        while (vec[count])
+            count++;
+    }
+    return count;
+}
+
+// 16 bytes for the stack canary seed (AT_RANDOM): rdrand when the CPU has
+// it, otherwise a time and pid mixed counter. Only differing between
+// processes matters here.
+static void exec_random_bytes(uint8_t out[16])
+{
+    const Process *self = process_get_current();
+    uint64_t mix = timekeeping_monotonic_ns() ^ (static_cast<uint64_t>(self ? self->pid : 0) << 48);
+    for (size_t i = 0; i < 16; i += sizeof(uint64_t)) {
+        uint64_t value = 0;
+        if (g_cpu_features.has_rdrand) {
+            uint8_t ok = 0;
+            asm volatile("rdrand %0; setc %1" : "=r"(value), "=qm"(ok));
+            if (!ok)
+                value = 0;
+        }
+        if (value == 0) {
+            // splitmix64 finalizer
+            mix += 0x9E3779B97F4A7C15ULL;
+            value = (mix ^ (mix >> 30)) * 0xBF58476D1CE4E5B9ULL;
+            value = (value ^ (value >> 27)) * 0x94D049BB133111EBULL;
+            value ^= value >> 31;
+        }
+        kstring::memcpy(out + i, &value, sizeof(value));
+    }
+}
+
+[[nodiscard]] uint64_t elf_setup_stack(Process *proc, const ElfImageInfo &info, const char *const argv[],
+                                       const char *const envp[], const char *execfn)
+{
+    static constexpr char k_platform[] = "x86_64";
+    constexpr size_t aux_entries = 17; // (type, value) pairs before AT_NULL
+    constexpr uint64_t pointer_size = sizeof(uint64_t);
+    constexpr uint64_t random_bytes = 16;
+
+    const size_t argc = count_strings(argv);
+    const size_t envc = count_strings(envp);
+    const char *slash = kstring::strrchr(execfn, '/');
+    const char *execfn_base = slash ? slash + 1 : execfn; // AT_EXECFN is the bare name
+
+    // From the stack pointer up: argc, the argv and envp arrays, the
+    // auxiliary vector, padding, then the strings (arguments lowest, the
+    // canary bytes highest). Sizes first, so the block is filled in one go.
+    size_t string_bytes = argc + envc; // the terminators
+    for (size_t i = 0; i < argc; i++)
+        string_bytes += kstring::strlen(argv[i]);
+    for (size_t i = 0; i < envc; i++)
+        string_bytes += kstring::strlen(envp[i]);
+    string_bytes += sizeof(k_platform) + kstring::strlen(execfn_base) + 1 + random_bytes;
+
+    const size_t pointer_bytes = (argc + envc + 2) * pointer_size;
+    const size_t aux_bytes = (aux_entries + 1) * 2 * pointer_size;
+    const size_t total = pointer_size + pointer_bytes + aux_bytes + string_bytes;
+
+    auto *block = static_cast<uint8_t *>(malloc(total));
+    if (!block)
+        return 0;
+    kstring::zero_memory(block, total);
+
+    // Aligning the pointer down leaves 0..15 padding bytes between the
+    // auxiliary vector and the strings.
+    const uint64_t sp = (k_user_stack_top - total) & ~static_cast<uint64_t>(15);
+    uint64_t *argv_out = reinterpret_cast<uint64_t *>(block + pointer_size);
+    uint64_t *envp_out = reinterpret_cast<uint64_t *>(block + pointer_size + (argc + 1) * pointer_size);
+    uint64_t *aux = reinterpret_cast<uint64_t *>(block + pointer_size + pointer_bytes);
+    size_t str = total - string_bytes; // write cursor in the string area
+
+    // One pass, in address order: arguments, environment, platform, name.
+    *reinterpret_cast<uint64_t *>(block) = argc;
+    for (size_t i = 0; i < argc; i++) {
+        argv_out[i] = sp + str;
+        const size_t len = kstring::strlen(argv[i]) + 1;
+        kstring::memcpy(block + str, argv[i], len);
+        str += len;
+    }
+    for (size_t i = 0; i < envc; i++) {
+        envp_out[i] = sp + str;
+        const size_t len = kstring::strlen(envp[i]) + 1;
+        kstring::memcpy(block + str, envp[i], len);
+        str += len;
+    }
+    argv_out[argc] = 0;
+    envp_out[envc] = 0;
+
+    const uint64_t platform_addr = sp + str;
+    kstring::memcpy(block + str, k_platform, sizeof(k_platform));
+    str += sizeof(k_platform);
+    const uint64_t execfn_addr = sp + str;
+    kstring::memcpy(block + str, execfn_base, kstring::strlen(execfn_base) + 1);
+    str += kstring::strlen(execfn_base) + 1;
+    const uint64_t random_addr = sp + str;
+    exec_random_bytes(block + str);
+
+    const uint64_t uid = proc->uid;
+    const uint64_t gid = proc->gid;
+    const uint64_t pairs[aux_entries][2] = {
+        {AT_PHDR, info.phdr_vaddr},
+        {AT_PHENT, info.phentsize},
+        {AT_PHNUM, info.phnum},
+        {AT_PAGESZ, k_page_size},
+        {AT_BASE, 0},
+        {AT_FLAGS, 0},
+        {AT_ENTRY, info.entry},
+        {AT_UID, uid},
+        {AT_EUID, uid},
+        {AT_GID, gid},
+        {AT_EGID, gid},
+        {AT_SECURE, 0},
+        {AT_RANDOM, random_addr},
+        {AT_HWCAP, 0},
+        {AT_CLKTCK, 100},
+        {AT_PLATFORM, platform_addr},
+        {AT_EXECFN, execfn_addr},
+    };
+    kstring::memcpy(aux, pairs, sizeof(pairs));
+    aux[aux_entries * 2] = AT_NULL;
+
+    // Map the pages the block covers. The loader's address space is not
+    // current and not published, so no locking and no TLB work is needed;
+    // the bytes go through the direct map.
+    const uint64_t page_flags = PTE_PRESENT | PTE_USER | PTE_WRITABLE | PTE_NX;
+    const uint64_t first_page = sp & ~(k_page_size - 1);
+    uint64_t mapped_upto = first_page;
+    bool mapped = true;
+    for (uint64_t vaddr = first_page; vaddr < k_user_stack_top; vaddr += k_page_size) {
+        void *frame = pmm_alloc_frame();
+        if (frame && vmm_map_page_in(proc->page_table, vaddr, reinterpret_cast<uint64_t>(frame), page_flags).ok()) {
+            mapped_upto += k_page_size;
+            continue;
+        }
+        if (frame)
+            pmm_free_frame(frame);
+        mapped = false;
+        break;
+    }
+    if (!mapped) {
+        for (uint64_t vaddr = first_page; vaddr < mapped_upto; vaddr += k_page_size) {
+            const uint64_t phys = vmm_virt_to_phys_in(proc->page_table, vaddr) & ~(k_page_size - 1);
+            vmm_unmap_page_in(proc->page_table, vaddr);
+            pmm_free_frame(reinterpret_cast<void *>(phys));
+        }
+        free(block);
+        return 0;
+    }
+
+    const uint64_t dest_phys = vmm_virt_to_phys_in(proc->page_table, first_page) & ~(k_page_size - 1);
+    auto *dest = reinterpret_cast<uint8_t *>(vmm_phys_to_virt(dest_phys)) + (sp & (k_page_size - 1));
+    kstring::memcpy(dest, block, total);
+    free(block);
+    return sp;
 }

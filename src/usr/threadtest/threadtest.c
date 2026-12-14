@@ -1,14 +1,24 @@
-// threadtest.elf - boot-launched userspace pthread self-test (debug builds).
-// The seven scenarios map 1:1 onto the summary line the smoke suite greps, and
+// threadtest.elf - boot-launched userspace self-test (debug builds).
+// The scenarios map 1:1 onto the summary line the smoke suite greps, and
 // that summary is the ONLY log line containing '=': its field tokens are the
 // unambiguous serial markers. Every scenario is deterministic - the timedwait
 // cycles anchor each producer delay to the consumer's announced park instead
 // of relying on scheduling latency.
+//
+// The exec scenario re-executes this binary with an argument vector; the new
+// image checks what it was started with and reports through its exit status.
 
+#include <elf.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/auxv.h>
+#include <sys/wait.h>
 #include <uapi/fs.h>
 #include <uapi/tcb.h>
 
@@ -28,6 +38,9 @@
 #define TLS_INCS 5000
 #define TLS_CANARY 0x1CC0FFEEu
 #define HANDSHAKE_TIMEOUT_MS 2000
+
+#define SELF_PATH "/bin/threadtest.elf"
+#define EXEC_MARKER "UNIOS-exec-check"
 
 /* ---- create: plain return through the exit shim, join collects the return
  * value, and an fd the thread opened stays usable for the leader (the fd
@@ -816,8 +829,161 @@ static bool scenario_wavprobe(void)
     return true;
 }
 
-int main(void)
+/* ---- exec: the process image is replaced with this binary started as
+ * "renamed" with four arguments over a prepared environment. The new image
+ * verifies argv, environ, the auxiliary vector, descriptor survival and the
+ * demand-paged main stack, and encodes the first failure in its exit
+ * status (0 is success). */
+
+/* Touches both ends of a 16 KiB frame at every level: 64 levels dig 1 MiB
+ * into the main stack, far past what an eagerly mapped stack would hold.
+ * The result is the sum of 2 * depth for depth 0..63 (modulo 256), so a
+ * frame that was not really written and read back shows up. */
+static uint8_t stack_probe(int depth)
 {
+    volatile uint8_t pad[16384];
+    pad[0] = (uint8_t)depth;
+    pad[sizeof(pad) - 1] = (uint8_t)depth;
+    const uint8_t both_ends = (uint8_t)(pad[0] + pad[sizeof(pad) - 1]);
+    if (depth == 0)
+        return both_ends;
+    return (uint8_t)(both_ends + stack_probe(depth - 1));
+}
+
+static int exec_image_check(int argc, char **argv)
+{
+    if (argc != 6)
+        return 1;
+    if (strcmp(argv[0], "renamed") != 0 || strcmp(argv[1], "a b") != 0 || strcmp(argv[2], "") != 0 ||
+        strcmp(argv[3], "x'y\"z") != 0 || strcmp(argv[4], "\n") != 0)
+        return 2;
+
+    /* The environment as the parent left it: one entry added, one removed,
+     * one inherited. */
+    if (!getenv(EXEC_MARKER) || strcmp(getenv(EXEC_MARKER), "1") != 0)
+        return 3;
+    if (getenv("UNIOS-exec-removed") != NULL)
+        return 4;
+    const char *kept = getenv("UNIOS-exec-kept");
+    if (!kept || strcmp(kept, "yes") != 0)
+        return 5;
+
+    /* Descriptors survive exec unless close-on-exec. Their numbers travel
+     * in the environment. */
+    const char *keep_text = getenv("UNIOS-exec-keep-fd");
+    const char *drop_text = getenv("UNIOS-exec-drop-fd");
+    if (!keep_text || !drop_text)
+        return 6;
+    if (fcntl(atoi(keep_text), F_GETFD) != 0)
+        return 7;
+    errno = 0;
+    if (fcntl(atoi(drop_text), F_GETFD) != -1 || errno != EBADF)
+        return 8;
+
+    /* The auxiliary vector. */
+    if (getauxval(AT_PAGESZ) != 4096 || getauxval(AT_PHENT) != sizeof(Elf64_Phdr))
+        return 9;
+    unsigned long phnum = getauxval(AT_PHNUM);
+    const Elf64_Phdr *phdrs = (const Elf64_Phdr *)getauxval(AT_PHDR);
+    if (phnum < 2 || phnum > 16 || !phdrs)
+        return 10;
+    bool entry_in_text = false;
+    for (unsigned long i = 0; i < phnum; i++) {
+        switch (phdrs[i].p_type) {
+            case PT_LOAD:
+            case PT_PHDR:
+            case PT_TLS:
+            case PT_NOTE:
+            case PT_GNU_RELRO:
+            case PT_GNU_STACK:
+                break;
+            default:
+                return 11;
+        }
+        unsigned long entry = getauxval(AT_ENTRY);
+        if (phdrs[i].p_type == PT_LOAD && (phdrs[i].p_flags & PF_X) && entry >= phdrs[i].p_vaddr &&
+            entry < phdrs[i].p_vaddr + phdrs[i].p_memsz)
+            entry_in_text = true;
+    }
+    if (!entry_in_text || getauxval(AT_EXECFN) == 0 ||
+        strcmp((const char *)getauxval(AT_EXECFN), "threadtest.elf") != 0)
+        return 12;
+    const uint8_t *random_bytes = (const uint8_t *)getauxval(AT_RANDOM);
+    if (!random_bytes)
+        return 13;
+    uint8_t seed = 0;
+    for (size_t i = 0; i < 16; i++)
+        seed |= random_bytes[i];
+    if (seed == 0)
+        return 14;
+
+    return stack_probe(63) == 192 ? 0 : 15;
+}
+
+static bool scenario_exec(void)
+{
+    /* A failed exec leaves the caller running with errno set. */
+    char *args[] = {(char *)"threadtest", NULL};
+    errno = 0;
+    if (execv("/no/such/file", args) != -1 || errno != ENOENT) {
+        LOG_ERROR(LOG_SCOPE, "scenario exec: missing file not reported, errno %d", errno);
+        return false;
+    }
+    errno = 0;
+    if (execv("/bin", args) != -1 || errno != EACCES) {
+        LOG_ERROR(LOG_SCOPE, "scenario exec: directory not refused, errno %d", errno);
+        return false;
+    }
+    errno = 0;
+    if (execv("/etc/system.conf", args) != -1 || errno != ENOEXEC) {
+        LOG_ERROR(LOG_SCOPE, "scenario exec: non-executable file accepted, errno %d", errno);
+        return false;
+    }
+
+    int keep_fd = open("/etc/system.conf", O_RDONLY);
+    int drop_fd = open("/etc/system.conf", O_RDONLY | O_CLOEXEC);
+    if (keep_fd < 0 || drop_fd < 0) {
+        LOG_ERROR(LOG_SCOPE, "scenario exec: could not open test files, errno %d", errno);
+        return false;
+    }
+
+    setenv("UNIOS-exec-kept", "yes", 1);
+    setenv("UNIOS-exec-removed", "1", 1);
+    unsetenv("UNIOS-exec-removed");
+    setenv(EXEC_MARKER, "1", 1);
+    char number[16];
+    snprintf(number, sizeof(number), "%d", keep_fd);
+    setenv("UNIOS-exec-keep-fd", number, 1);
+    snprintf(number, sizeof(number), "%d", drop_fd);
+    setenv("UNIOS-exec-drop-fd", number, 1);
+
+    pid_t pid = fork();
+    if (pid == 0) {
+        execl(SELF_PATH, "renamed", "a b", "", "x'y\"z", "\n", EXEC_MARKER, (char *)NULL);
+        _exit(99);
+    }
+    if (pid < 0) {
+        LOG_ERROR(LOG_SCOPE, "scenario exec: fork failed, errno %d", errno);
+        return false;
+    }
+
+    int status = 0;
+    if (waitpid(pid, &status, 0) != pid || !WIFEXITED(status)) {
+        LOG_ERROR(LOG_SCOPE, "scenario exec: the exec'd image died, status %d", status);
+        return false;
+    }
+    if (WEXITSTATUS(status) != 0) {
+        LOG_ERROR(LOG_SCOPE, "scenario exec: the exec'd image failed check %d", WEXITSTATUS(status));
+        return false;
+    }
+    return true;
+}
+
+int main(int argc, char **argv)
+{
+    if (argc == 6 && strcmp(argv[5], EXEC_MARKER) == 0)
+        return exec_image_check(argc, argv);
+
     const bool create_ok = scenario_create();
     const bool mutex_ok = scenario_mutex();
     const bool cond_ok = scenario_cond();
@@ -825,11 +991,13 @@ int main(void)
     const bool detach_ok = scenario_detach();
     const bool tls_ok = scenario_tls();
     const bool wavprobe_ok = scenario_wavprobe();
+    const bool exec_ok = scenario_exec();
 
-    LOG_INFO(LOG_SCOPE, "thread self-test summary: create=%s mutex=%s cond=%s join=%s detach=%s tls=%s wavprobe=%s",
+    LOG_INFO(LOG_SCOPE,
+             "thread self-test summary: create=%s mutex=%s cond=%s join=%s detach=%s tls=%s wavprobe=%s exec=%s",
              create_ok ? "PASS" : "FAIL", mutex_ok ? "PASS" : "FAIL", cond_ok ? "PASS" : "FAIL",
              join_ok ? "PASS" : "FAIL", detach_ok ? "PASS" : "FAIL", tls_ok ? "PASS" : "FAIL",
-             wavprobe_ok ? "PASS" : "FAIL");
+             wavprobe_ok ? "PASS" : "FAIL", exec_ok ? "PASS" : "FAIL");
 
-    return (create_ok && mutex_ok && cond_ok && join_ok && detach_ok && tls_ok && wavprobe_ok) ? 0 : 1;
+    return (create_ok && mutex_ok && cond_ok && join_ok && detach_ok && tls_ok && wavprobe_ok && exec_ok) ? 0 : 1;
 }

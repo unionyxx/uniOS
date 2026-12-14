@@ -4,7 +4,10 @@ ENTRY(_start)
 
 SECTIONS
 {
-    . = 0x400000;  /* Load at 4MB */
+    /* Load at 4MB. The ELF and program headers are part of the image, so
+     * the first segment maps them: AT_PHDR on the initial stack names a
+     * readable program header table, as in any other static executable. */
+    . = 0x400000 + SIZEOF_HEADERS;
 
     .text : {
         *(.text)

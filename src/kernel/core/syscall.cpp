@@ -1023,8 +1023,8 @@ static void user_task_wrapper()
                reinterpret_cast<void *>(p->page_table));
 
     if (p->exec_entry != 0) {
-        DEBUG_INFO("Entering user mode: rip=0x%lx rsp=0x%lx", p->exec_entry, USER_STACK_TOP);
-        enter_user_mode(p->exec_entry, USER_STACK_TOP);
+        DEBUG_INFO("Entering user mode: rip=0x%lx rsp=0x%lx", p->exec_entry, p->exec_sp);
+        enter_user_mode(p->exec_entry, p->exec_sp);
     }
 
     DEBUG_ERROR("Process %lu fell through to exit(-1)", p->pid);
@@ -1104,55 +1104,184 @@ static bool exec_terminate_thread_group(Process *leader)
     }
 }
 
-[[nodiscard]] static int64_t do_exec(const char *path, SyscallFrame *frame)
+// A user vector of string pointers (argv or envp) copied into kernel
+// memory: the pointer array, null-terminated, and one packed block of bytes.
+struct ExecStrings
+{
+    char **vec = nullptr;
+    char *bytes = nullptr;
+    size_t count = 0;
+
+    ~ExecStrings()
+    {
+        free(vec);
+        free(bytes);
+    }
+};
+
+// Limits on one exec vector.
+constexpr size_t EXEC_MAX_STRINGS = 4096;
+constexpr size_t EXEC_MAX_BYTES = 128 * 1024;
+
+// Returns 0, or -errno: EFAULT for a pointer that is not readable user
+// memory, E2BIG past either limit.
+[[nodiscard]] static int64_t copy_exec_strings(const char *const *user_vec, ExecStrings *out)
+{
+    if (!user_vec)
+        return 0; // no vector is an empty one
+
+    // Pass 1 sizes the copy, so nothing is allocated for an invalid or
+    // oversized vector. The pointers are read again in pass 2: user memory
+    // may change in between, and every length is re-checked there.
+    size_t count = 0;
+    size_t bytes = 0;
+    for (;;) {
+        const char *str = nullptr;
+        STAC();
+        const bool ok = safe_copy_from_user(&str, user_vec + count, sizeof(str));
+        CLAC();
+        if (!ok)
+            return -EFAULT;
+        if (!str)
+            break;
+        if (count == EXEC_MAX_STRINGS)
+            return -E2BIG;
+        const size_t len = validate_user_string(str, EXEC_MAX_BYTES + 1);
+        if (len == static_cast<size_t>(-1))
+            return validate_user_ptr(str, 1, false) ? -E2BIG : -EFAULT;
+        bytes += len + 1;
+        if (bytes > EXEC_MAX_BYTES)
+            return -E2BIG;
+        count++;
+    }
+
+    out->vec = static_cast<char **>(malloc((count + 1) * sizeof(char *)));
+    out->bytes = static_cast<char *>(malloc(bytes ? bytes : 1));
+    if (!out->vec || !out->bytes)
+        return -ENOMEM;
+
+    char *cursor = out->bytes;
+    for (size_t i = 0; i < count; i++) {
+        const char *str = nullptr;
+        STAC();
+        const bool ok = safe_copy_from_user(&str, user_vec + i, sizeof(str));
+        CLAC();
+        if (!str || !ok)
+            return -EFAULT;
+        const size_t len = validate_user_string(str, EXEC_MAX_BYTES + 1);
+        if (len == static_cast<size_t>(-1))
+            return -EFAULT; // replaced by a bad or oversized string since pass 1
+        STAC();
+        const bool copied = safe_copy_from_user(cursor, str, len + 1);
+        CLAC();
+        if (!copied)
+            return -EFAULT;
+        out->vec[i] = cursor;
+        cursor += len + 1;
+    }
+    out->vec[count] = nullptr;
+    out->count = count;
+    return 0;
+}
+
+// Releases a loader that never took over an address space (every failure
+// before the exec's point of no return).
+static void exec_free_loader(Process *loader_proc)
+{
+    if (loader_proc->vmalist) {
+        if (loader_proc->vmalist->head)
+            vma_free_all(loader_proc->vmalist->head);
+        vma_list_free(loader_proc->vmalist);
+    }
+    vmm_free_address_space(loader_proc->page_table);
+    aligned_free(loader_proc);
+}
+
+// Reads the executable at `resolved` into a kernel buffer. Returns 0 with
+// the image in *image and its size in *size, or -errno.
+[[nodiscard]] static int64_t exec_read_image(const char *resolved, kstd::unique_ptr<uint8_t[]> *image, uint64_t *size)
+{
+    int lookup_err = 0;
+    VNode *node = vfs_lookup_vnode_ex(resolved, &lookup_err);
+    if (!node)
+        return -lookup_err;
+
+    // Running a file needs execute permission on it.
+    const uint64_t image_size = node->size;
+    const bool runnable = !node->is_dir && vfs_check_permission(node, 1) && node->ops && node->ops->read;
+    if (!runnable) {
+        vfs_close_vnode(node);
+        return -EACCES;
+    }
+
+    kstd::unique_ptr<uint8_t[]> buffer(static_cast<uint8_t *>(malloc(image_size ? image_size : 1)));
+    if (!buffer) {
+        vfs_close_vnode(node);
+        return -ENOMEM;
+    }
+
+    const int64_t got = node->ops->read(node, buffer.get(), image_size, 0, nullptr);
+    vfs_close_vnode(node);
+    if (got != static_cast<int64_t>(image_size))
+        return -EIO;
+
+    if (!elf_validate(buffer.get(), image_size))
+        return -ENOEXEC;
+
+    image->reset(buffer.release());
+    *size = image_size;
+    return 0;
+}
+
+// Replaces the caller's image with the program at `path`. argv and envp
+// are user arrays of user string pointers; either may be null. Everything
+// that can fail does so before the point of no return with the caller
+// untouched; after it the function only sets up the return to user mode.
+[[nodiscard]] static int64_t do_execve(const char *path, const char *const *user_argv, const char *const *user_envp,
+                                       SyscallFrame *frame)
 {
     Process *p = process_get_current();
     if (!p)
-        return -1;
+        return -EPERM;
 
     char k_path[512];
-    if (!copy_string_from_user(path, k_path, 511)) {
-        return -1;
-    }
+    if (!copy_string_from_user(path, k_path, sizeof(k_path) - 1))
+        return -EFAULT;
 
+    ExecStrings argv, envp;
+    int64_t err = copy_exec_strings(user_argv, &argv);
+    if (err < 0)
+        return err;
+    err = copy_exec_strings(user_envp, &envp);
+    if (err < 0)
+        return err;
+
+    // Resolve against the working directory under its lock: another thread
+    // of the group may be rewriting it.
+    char cwd[256];
+    {
+        const uint64_t cwd_flags = spinlock_acquire_irqsave(&p->cwd_lock);
+        kstring::memcpy(cwd, p->cwd, sizeof(cwd));
+        cwd[sizeof(cwd) - 1] = '\0';
+        spinlock_release_irqrestore(&p->cwd_lock, cwd_flags);
+    }
     char resolved[512];
-    vfs_resolve_relative_path(p->cwd, k_path, resolved);
-    VNode *node = vfs_lookup_vnode(resolved);
-    if (!node) {
-        return -1;
-    }
-    if (node->is_dir) {
-        vfs_close_vnode(node);
-        return -1;
-    }
+    vfs_resolve_relative_path(cwd, k_path, resolved);
 
-    kstd::unique_ptr<uint8_t[]> buffer(static_cast<uint8_t *>(malloc(node->size)));
-    if (!buffer || !node->ops || !node->ops->read) {
-        vfs_close_vnode(node);
-        return -1;
-    }
-
-    if (node->ops->read(node, buffer.get(), node->size, 0, nullptr) != static_cast<int64_t>(node->size)) {
-        vfs_close_vnode(node);
-        return -1;
-    }
-
-    if (!elf_validate(buffer.get(), node->size)) {
-        vfs_close_vnode(node);
-        return -1;
-    }
+    kstd::unique_ptr<uint8_t[]> buffer;
+    uint64_t image_size = 0;
+    err = exec_read_image(resolved, &buffer, &image_size);
+    if (err < 0)
+        return err;
 
     uint64_t *new_pml4 = vmm_create_address_space();
-    if (!new_pml4) {
-        vfs_close_vnode(node);
-        return -1;
-    }
+    if (!new_pml4)
+        return -ENOMEM;
 
-    Process *loader_proc = static_cast<Process *>(aligned_alloc(64, sizeof(Process)));
+    auto *loader_proc = static_cast<Process *>(aligned_alloc(64, sizeof(Process)));
     if (!loader_proc) {
         vmm_free_address_space(new_pml4);
-        vfs_close_vnode(node);
-        return -1;
+        return -ENOMEM;
     }
     kstring::zero_memory(loader_proc, sizeof(Process));
 
@@ -1164,23 +1293,15 @@ static bool exec_terminate_thread_group(Process *leader)
     // the loader its own object, exactly like kernel_exec.
     loader_proc->vmalist = vma_list_alloc();
     if (!loader_proc->vmalist) {
-        vmm_free_address_space(new_pml4);
-        vfs_close_vnode(node);
-        aligned_free(loader_proc);
-        return -1;
+        exec_free_loader(loader_proc);
+        return -ENOMEM;
     }
 
-    const uint64_t image_size = node->size;
-    uint64_t entry = elf_load_user(buffer.get(), image_size, loader_proc);
-    vfs_close_vnode(node);
-
-    if (entry == 0) {
-        if (loader_proc->vmalist->head)
-            vma_free_all(loader_proc->vmalist->head);
-        vma_list_free(loader_proc->vmalist);
-        vmm_free_address_space(new_pml4);
-        aligned_free(loader_proc);
-        return -1;
+    // The image validated, so a load failure is an allocation failure.
+    ElfImageInfo info = {};
+    if (elf_load_user(buffer.get(), image_size, loader_proc, &info) == 0) {
+        exec_free_loader(loader_proc);
+        return -ENOMEM;
     }
 
     // Install the new image's TLS (block + TCB) in the loader's fresh space
@@ -1193,14 +1314,21 @@ static bool exec_terminate_thread_group(Process *leader)
     spinlock_init(&loader_proc->vma_lock);
     loader_proc->vma_lock_ptr = &loader_proc->vma_lock;
     if (!elf_install_tls(loader_proc, buffer.get(), image_size)) {
-        if (loader_proc->vmalist->head)
-            vma_free_all(loader_proc->vmalist->head);
-        vma_list_free(loader_proc->vmalist);
-        vmm_free_address_space(new_pml4);
-        aligned_free(loader_proc);
+        exec_free_loader(loader_proc);
         DEBUG_WARN("exec: pid %lu tls install failed", p->pid);
-        return -1;
+        return -ENOMEM;
     }
+
+    // The initial stack carries argv, envp and the auxiliary vector. A
+    // program started without arguments is named by its path.
+    const char *default_argv[2] = {resolved, nullptr};
+    const char *const *name_vec = argv.vec ? argv.vec : default_argv;
+    const uint64_t sp = elf_setup_stack(loader_proc, info, name_vec, envp.vec, resolved);
+    if (sp == 0) {
+        exec_free_loader(loader_proc);
+        return -ENOMEM;
+    }
+    buffer.reset(); // the image bytes are in the new address space now
 
     // Point of no return for the thread group: POSIX exec terminates all
     // other threads. The members must die BEFORE the swap — a live
@@ -1208,11 +1336,7 @@ static bool exec_terminate_thread_group(Process *leader)
     // faults / cross-process writes into reused frames) and would hold
     // shared VMA/fd references the reaper cannot account for.
     if (!exec_terminate_thread_group(p)) {
-        if (loader_proc->vmalist->head)
-            vma_free_all(loader_proc->vmalist->head);
-        vma_list_free(loader_proc->vmalist);
-        vmm_free_address_space(new_pml4);
-        aligned_free(loader_proc);
+        exec_free_loader(loader_proc);
         // The group lives on (the exec was refused): drop the create gate
         // so the surviving members can spawn threads again.
         {
@@ -1221,7 +1345,7 @@ static bool exec_terminate_thread_group(Process *leader)
             scheduler_big_unlock_irqrestore(gate_flags);
         }
         DEBUG_WARN("exec: pid %lu members never died; refusing to swap address space", p->pid);
-        return -1;
+        return -EAGAIN;
     }
 
     uint64_t *old_pml4 = p->page_table;
@@ -1239,7 +1363,7 @@ static bool exec_terminate_thread_group(Process *leader)
         const uint64_t vma_flags = spinlock_acquire_irqsave(p->vma_lock_ptr);
         p->page_table = new_pml4;
         p->vmalist->head = loader_proc->vmalist->head;
-        p->exec_entry = entry;
+        p->exec_entry = info.entry;
         // The new TLS state rides the same swap: fs_base plus the
         // group-wide template facts later thread creations clone from.
         p->fs_base = loader_proc->fs_base;
@@ -1253,7 +1377,7 @@ static bool exec_terminate_thread_group(Process *leader)
         // forked leader: its own VMA lock (a thread until now borrowed the
         // group leader's, and that leader is dead), its own group id, and
         // no recorded user stack — the old mapping went with the old
-        // address space; the new image gets the fresh USER_STACK_TOP.
+        // address space.
         p->vma_lock_ptr = &p->vma_lock;
         p->leader_pid = p->pid;
         p->user_stack_lo = 0;
@@ -1274,10 +1398,19 @@ static bool exec_terminate_thread_group(Process *leader)
         // between; anything sent after the swap targets the new image and
         // is delivered to it legitimately.
         p->signals.pending = 0;
+        // POSIX exec: a caught signal returns to its default action in the
+        // new image, an ignored one stays ignored.
+        for (int sig = 1; sig < 32; sig++) {
+            if (p->signals.handlers[sig] != SIG_DFL && p->signals.handlers[sig] != SIG_IGN)
+                p->signals.handlers[sig] = SIG_DFL;
+        }
 
         scheduler_sever_dead_group_references(old_pml4);
         scheduler_big_unlock_irqrestore(sched_flags);
     }
+
+    // Descriptors survive exec unless they were marked close-on-exec.
+    fd_close_cloexec(p);
 
     loader_proc->vmalist->head = nullptr;
     vma_list_free(loader_proc->vmalist);
@@ -1287,12 +1420,16 @@ static bool exec_terminate_thread_group(Process *leader)
     if (old_vma_list)
         vma_free_all(old_vma_list);
 
-    kstring::strncpy(p->name, kstring::strrchr(k_path, '/') ? kstring::strrchr(k_path, '/') + 1 : k_path, 31);
+    // The task is named after the program, as a shell would spell it.
+    const char *slash = kstring::strrchr(resolved, '/');
+    kstring::strncpy(p->name, slash ? slash + 1 : resolved, 31);
 
     if (frame) {
-        frame->rip = entry;
-        frame->rsp = USER_STACK_TOP;
+        // The new image starts with every register the frame holds clear.
+        frame->rip = info.entry;
+        frame->rsp = sp;
         frame->rbx = frame->rbp = frame->r12 = frame->r13 = frame->r14 = frame->r15 = 0;
+        frame->arg4 = frame->arg5 = frame->arg6 = 0;
     }
 
     uint64_t new_pml4_phys = reinterpret_cast<uint64_t>(new_pml4) - vmm_get_hhdm_offset();
@@ -1309,71 +1446,53 @@ static bool exec_terminate_thread_group(Process *leader)
     return 0;
 }
 
-[[nodiscard]] int64_t kernel_exec(const char *path)
+// Launches `path` as a new process of the calling (kernel) task: the boot
+// path's way of starting init and the debug self-tests. argv and envp are
+// kernel arrays; a null argv names the program by its path. Returns the
+// child's pid, or -errno.
+[[nodiscard]] int64_t kernel_exec(const char *path, const char *const argv[], const char *const envp[])
 {
     Process *p = process_get_current();
     if (!p) {
         DEBUG_ERROR("kernel_exec: no current process for %s", path ? path : "(null)");
-        return -1;
+        return -EPERM;
     }
 
     char resolved[512];
     vfs_resolve_relative_path(p->cwd, path, resolved);
-    VNode *node = vfs_lookup_vnode(resolved);
-    if (!node) {
-        DEBUG_ERROR("kernel_exec: executable not found: %s", resolved);
-        return -1;
+
+    kstd::unique_ptr<uint8_t[]> buffer;
+    uint64_t file_size = 0;
+    int64_t err = exec_read_image(resolved, &buffer, &file_size);
+    if (err < 0) {
+        DEBUG_ERROR("kernel_exec: cannot load %s (%ld)", resolved, static_cast<long>(-err));
+        return err;
     }
 
-    size_t file_size = node->size;
-    kstd::unique_ptr<uint8_t[]> buffer(static_cast<uint8_t *>(malloc(file_size)));
-    if (!buffer || !node->ops || !node->ops->read) {
-        vfs_close_vnode(node);
-        DEBUG_ERROR("kernel_exec: allocation failed for %s (%lu bytes)", resolved, (uint64_t)file_size);
-        return -1;
-    }
-    if (node->ops->read(node, buffer.get(), file_size, 0, nullptr) != (int64_t)file_size) {
-        vfs_close_vnode(node);
-        DEBUG_ERROR("kernel_exec: read failed for %s", resolved);
-        return -1;
-    }
-    vfs_close_vnode(node);
-
-    uint64_t *new_pml4 = vmm_create_address_space();
-    if (!new_pml4) {
-        DEBUG_ERROR("kernel_exec: address space allocation failed for %s", resolved);
-        return -1;
-    }
-
-    Process *loader_proc = static_cast<Process *>(aligned_alloc(64, sizeof(Process)));
+    auto *loader_proc = static_cast<Process *>(aligned_alloc(64, sizeof(Process)));
     if (!loader_proc) {
-        vmm_free_address_space(new_pml4);
         DEBUG_ERROR("kernel_exec: loader process allocation failed for %s", resolved);
-        return -1;
+        return -ENOMEM;
     }
     kstring::zero_memory(loader_proc, sizeof(Process));
-    loader_proc->page_table = new_pml4;
+    loader_proc->page_table = vmm_create_address_space();
     loader_proc->vmalist = vma_list_alloc();
-    if (!loader_proc->vmalist) {
-        vmm_free_address_space(new_pml4);
-        aligned_free(loader_proc);
-        DEBUG_ERROR("kernel_exec: vma list allocation failed for %s", resolved);
-        return -1;
+    if (!loader_proc->page_table || !loader_proc->vmalist) {
+        exec_free_loader(loader_proc);
+        DEBUG_ERROR("kernel_exec: address space allocation failed for %s", resolved);
+        return -ENOMEM;
     }
     loader_proc->uid = p->uid;
+    loader_proc->gid = p->gid;
     loader_proc->parent_pid = p->pid;
     spinlock_init(&loader_proc->vma_lock);
     loader_proc->vma_lock_ptr = &loader_proc->vma_lock;
 
-    uint64_t entry = elf_load_user(buffer.get(), file_size, loader_proc);
-    if (entry == 0) {
-        if (loader_proc->vmalist->head)
-            vma_free_all(loader_proc->vmalist->head);
-        vma_list_free(loader_proc->vmalist);
-        vmm_free_address_space(new_pml4);
-        aligned_free(loader_proc);
+    ElfImageInfo info = {};
+    if (elf_load_user(buffer.get(), file_size, loader_proc, &info) == 0) {
+        exec_free_loader(loader_proc);
         DEBUG_ERROR("kernel_exec: elf_load_user failed for %s", resolved);
-        return -1;
+        return -ENOMEM;
     }
 
     // Install the image's TLS before the task exists: a failure here
@@ -1381,13 +1500,17 @@ static bool exec_terminate_thread_group(Process *leader)
     // tear down. The loader is a throwaway with pid 0, so the TCB's tid is
     // patched to the child's pid below, before the child can ever run.
     if (!elf_install_tls(loader_proc, buffer.get(), file_size)) {
-        if (loader_proc->vmalist->head)
-            vma_free_all(loader_proc->vmalist->head);
-        vma_list_free(loader_proc->vmalist);
-        vmm_free_address_space(new_pml4);
-        aligned_free(loader_proc);
+        exec_free_loader(loader_proc);
         DEBUG_ERROR("kernel_exec: tls install failed for %s", resolved);
-        return -1;
+        return -ENOMEM;
+    }
+
+    const char *default_argv[2] = {path, nullptr};
+    const uint64_t sp = elf_setup_stack(loader_proc, info, argv ? argv : default_argv, envp, resolved);
+    if (sp == 0) {
+        exec_free_loader(loader_proc);
+        DEBUG_ERROR("kernel_exec: initial stack allocation failed for %s", resolved);
+        return -ENOMEM;
     }
 
     // Deferred creation: fill address-space fields BEFORE the task becomes
@@ -1396,21 +1519,15 @@ static bool exec_terminate_thread_group(Process *leader)
     // active (observed as a supervisor-only 2MiB fault at the ELF entry).
     Process *child = scheduler_create_task_deferred(user_task_wrapper, path);
     if (!child) {
-        if (loader_proc->vmalist->head)
-            vma_free_all(loader_proc->vmalist->head);
-        vma_list_free(loader_proc->vmalist);
-        vmm_free_address_space(new_pml4);
-        aligned_free(loader_proc);
+        exec_free_loader(loader_proc);
         DEBUG_ERROR("kernel_exec: scheduler_create_task failed for %s", resolved);
-        return -1;
+        return -ENOMEM;
     }
 
-    child->page_table = new_pml4;
+    child->page_table = loader_proc->page_table;
     child->vmalist->head = loader_proc->vmalist->head;
-    loader_proc->vmalist->head = nullptr;
-    vma_list_free(loader_proc->vmalist);
-    loader_proc->vmalist = nullptr;
-    child->exec_entry = entry;
+    child->exec_entry = info.entry;
+    child->exec_sp = sp;
 
     // The TLS state rides the handoff with the address space. The TCB was
     // written with the throwaway loader's pid; fix tid in place through
@@ -1422,7 +1539,7 @@ static bool exec_terminate_thread_group(Process *leader)
     child->tls_template_filesz = loader_proc->tls_template_filesz;
     child->tls_align = loader_proc->tls_align;
     if (child->fs_base != 0) {
-        const uint64_t tcb_phys = vmm_virt_to_phys_in(new_pml4, child->fs_base);
+        const uint64_t tcb_phys = vmm_virt_to_phys_in(child->page_table, child->fs_base);
         if (tcb_phys != 0)
             reinterpret_cast<UniTcb *>(vmm_phys_to_virt(tcb_phys))->tid = child->pid;
     }
@@ -1431,8 +1548,11 @@ static bool exec_terminate_thread_group(Process *leader)
     // the moment it is queued.
     const int64_t child_pid = static_cast<int64_t>(child->pid);
 
-    scheduler_enqueue_task(child);
+    loader_proc->vmalist->head = nullptr;
+    vma_list_free(loader_proc->vmalist);
     aligned_free(loader_proc);
+
+    scheduler_enqueue_task(child);
     DEBUG_SUCCESS("kernel_exec: launched %s as pid %lu", resolved, static_cast<uint64_t>(child_pid));
     return child_pid;
 }
@@ -2952,7 +3072,9 @@ extern "C" uint64_t syscall_handler(uint64_t syscall_num, uint64_t arg1, uint64_
             return 0;
         }
         case SYS_EXEC:
-            return static_cast<uint64_t>(do_exec(reinterpret_cast<const char *>(arg1), frame));
+            return static_cast<uint64_t>(do_execve(reinterpret_cast<const char *>(arg1),
+                                                   reinterpret_cast<const char *const *>(arg2),
+                                                   reinterpret_cast<const char *const *>(arg3), frame));
         case SYS_WAIT4: {
             if (arg2 != 0 && !validate_user_ptr(reinterpret_cast<void *>(arg2), sizeof(int32_t), true))
                 return static_cast<uint64_t>(-EFAULT);

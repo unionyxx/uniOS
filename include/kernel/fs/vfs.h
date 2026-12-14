@@ -116,6 +116,8 @@ int fd_install(File *f, int min_fd, bool cloexec); // current process
 // Duplicate oldfd into the lowest free slot >= min_fd (shared open file).
 int fd_dup(int oldfd, int min_fd, bool cloexec);
 int fd_close(int fd); // 0 or -EBADF
+// exec: close every descriptor of `p` that is marked FD_CLOEXEC.
+void fd_close_cloexec(Process *p);
 
 // ---- fd-based operations on the current process --------------------------
 // Every failure is -errno. The kernel-internal helpers (sound, kuser, ktests)

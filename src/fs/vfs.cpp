@@ -1045,6 +1045,29 @@ int fd_close(int fd)
     return 0;
 }
 
+void fd_close_cloexec(Process *p)
+{
+    if (!p || !p->fdtab)
+        return;
+
+    // Detach under the table lock and release the files outside it (a
+    // close can do real work through the vnode's close op).
+    File *files[MAX_OPEN_FILES];
+    int count = 0;
+    uint64_t flags = spinlock_acquire_irqsave(&p->fdtab->lock);
+    for (int i = 0; i < MAX_OPEN_FILES; i++) {
+        if (p->fdtab->fds[i].file && (p->fdtab->fds[i].flags & FD_CLOEXEC)) {
+            files[count++] = p->fdtab->fds[i].file;
+            p->fdtab->fds[i].file = nullptr;
+            p->fdtab->fds[i].flags = 0;
+        }
+    }
+    spinlock_release_irqrestore(&p->fdtab->lock, flags);
+
+    for (int i = 0; i < count; i++)
+        file_release(files[i]);
+}
+
 // ---- File reads and writes ------------------------------------------------
 
 [[nodiscard]] static int64_t pc_read_file(VNode *vn, uint8_t *dest, uint64_t size, uint64_t offset)

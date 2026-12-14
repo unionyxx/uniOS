@@ -57,7 +57,11 @@ void signal_send_locked(Process *p, int sig);
 
 [[nodiscard]] int64_t sys_socket_state(uint64_t handle);
 
-[[nodiscard]] int64_t kernel_exec(const char *path);
+// Start `path` as a new process of the calling task. argv and envp are
+// kernel arrays of kernel strings (a null argv names the program by its
+// path). Returns the child's pid, or -errno.
+[[nodiscard]] int64_t kernel_exec(const char *path, const char *const argv[] = nullptr,
+                                  const char *const envp[] = nullptr);
 [[nodiscard]] bool is_file_open(const char *filename);
 void shm_cleanup_process(struct Process *proc);
 // Virtual address of shm slot `id` (the fixed-offset SHM area base).

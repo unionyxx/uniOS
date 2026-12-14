@@ -6,16 +6,33 @@
 #include <uapi/fcntl.h>
 #include <uapi/stat.h>
 
+// A function that never returns, in C and in C++.
+#ifdef __cplusplus
+#define __LIBC_NORETURN [[noreturn]]
+#else
+#define __LIBC_NORETURN _Noreturn
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
 
 /* ---- Processes ---------------------------------------------------------- */
 
-void exit(int status);
-void _exit(int status);
+__LIBC_NORETURN void exit(int status);
+__LIBC_NORETURN void _exit(int status);
 pid_t fork(void);
-int exec(const char *path);
+
+/* exec replaces the process image. The new program starts with argv, and
+ * with envp (execve) or the caller's environ. On failure they return -1
+ * and set errno. */
+int exec(const char *path); // legacy: the program is named by its path
+extern char **environ;
+int execve(const char *path, char *const argv[], char *const envp[]);
+int execv(const char *path, char *const argv[]);
+int execvp(const char *file, char *const argv[]);
+int execl(const char *path, const char *arg, ...);
+int execlp(const char *file, const char *arg, ...);
 pid_t getpid(void);
 pid_t gettid(void);
 pid_t getppid(void);
