@@ -13,8 +13,6 @@
 #include "../libgui/gui_canvas_utils.h"
 
 bool g_menu_open = false;
-static Surface g_blur_surface = {};
-static int g_last_blur_shm_id = -1;
 
 static constexpr uint32_t TRANSPARENT_BG = 0x00000000u;
 static int g_logo_btn_x = 0, g_logo_btn_w = 0;
@@ -50,56 +48,6 @@ static void reap_exited_children()
     int status = 0;
     while (waitpid_nohang(-1, &status) > 0) {
     }
-}
-
-static bool ensure_blur_surface(Registry *registry, uint32_t screen_w)
-{
-    auto reset_blur_surface = []() {
-        if (g_blur_surface.buffer && gui_shm_id_is_valid(g_last_blur_shm_id))
-            syscall1(SYS_SHM_UNMAP, (uint64_t)g_last_blur_shm_id);
-        g_blur_surface = {};
-        g_last_blur_shm_id = -1;
-    };
-
-    if (!registry || !gui_shm_id_is_valid(registry->mb_blur_shm_id) || registry->mb_blur_generation == 0) {
-        reset_blur_surface();
-        return false;
-    }
-
-    uint32_t target_h = (uint32_t)gui_menubar_h();
-    bool needs_remap = !g_blur_surface.buffer || g_last_blur_shm_id != registry->mb_blur_shm_id ||
-                       g_blur_surface.width != screen_w || g_blur_surface.height != target_h ||
-                       g_blur_surface.pitch != screen_w * 4u;
-    if (!needs_remap) {
-        return true;
-    }
-
-    if (g_blur_surface.buffer && gui_shm_id_is_valid(g_last_blur_shm_id)) {
-        syscall1(SYS_SHM_UNMAP, (uint64_t)g_last_blur_shm_id);
-        g_blur_surface = {};
-        g_last_blur_shm_id = -1;
-    }
-
-    uint64_t required_bytes = (uint64_t)screen_w * (uint64_t)target_h * 4u;
-    uint64_t shm_bytes = syscall1(SYS_SHM_INFO, (uint64_t)registry->mb_blur_shm_id);
-    if (shm_bytes == (uint64_t)-1 || shm_bytes < required_bytes) {
-        reset_blur_surface();
-        return false;
-    }
-
-    uint64_t map = syscall1(SYS_SHM_MAP, (uint64_t)registry->mb_blur_shm_id);
-    if (map == 0 || map == (uint64_t)-1) {
-        reset_blur_surface();
-        return false;
-    }
-
-    g_blur_surface.buffer = (uint32_t *)map;
-    g_blur_surface.width = screen_w;
-    g_blur_surface.height = target_h;
-    g_blur_surface.pitch = screen_w * 4u;
-    g_blur_surface.owns_buffer = false;
-    g_last_blur_shm_id = registry->mb_blur_shm_id;
-    return true;
 }
 
 static constexpr int LOGO_W = 56;
@@ -176,12 +124,9 @@ static inline int menubar_text_shadow_outset_x()
     return gui_scaled_metric(3);
 }
 
-static inline uint32_t menubar_text_shadow_color(bool is_light, uint8_t alpha)
+static inline uint32_t menubar_text_shadow_color(uint8_t alpha)
 {
-    uint32_t scaled_alpha = is_light ? ((uint32_t)alpha * 2u + 2u) / 3u : (uint32_t)alpha;
-    if (scaled_alpha > 255u)
-        scaled_alpha = 255u;
-    return scaled_alpha << 24;
+    return (uint32_t)alpha << 24;
 }
 
 struct MenubarTextShadowPass
@@ -191,34 +136,39 @@ struct MenubarTextShadowPass
     uint8_t alpha;
 };
 
+// A light drop shadow below the glyphs, not a halo: the menubar is
+// transparent, so a dense multi-directional outline would read as black
+// fringing around every letter.
 static constexpr MenubarTextShadowPass k_menubar_text_shadow_passes[] = {
-    {-1, 1, 8}, {0, 1, 12}, {1, 1, 8}, {-1, 2, 7}, {0, 2, 10}, {1, 2, 7},
-    {-2, 3, 4}, {-1, 3, 5}, {0, 3, 6}, {1, 3, 5},  {2, 3, 4},  {0, 4, 3},
+    {-1, 1, 6},
+    {0, 1, 8},
+    {1, 1, 6},
+    {0, 2, 4},
 };
 
 static void draw_menubar_text_shadow(Surface *canvas, const GuiFont *font, int32_t x, int32_t y, const char *text,
                                      bool is_light)
 {
-    if (!canvas || !font || !text || text[0] == '\0')
+    if (!canvas || !font || !text || text[0] == '\0' || is_light)
         return;
 
     for (size_t i = 0; i < sizeof(k_menubar_text_shadow_passes) / sizeof(k_menubar_text_shadow_passes[0]); i++) {
         const MenubarTextShadowPass &pass = k_menubar_text_shadow_passes[i];
         gui_draw_text(canvas, font, x + menubar_scaled_offset(pass.dx), y + menubar_scaled_offset(pass.dy), text,
-                      menubar_text_shadow_color(is_light, pass.alpha), TRANSPARENT_BG);
+                      menubar_text_shadow_color(pass.alpha), TRANSPARENT_BG);
     }
 }
 
 static void draw_menubar_text_shadow_clipped(Surface *canvas, const GuiFont *font, int32_t x, int32_t y,
                                              int32_t max_width, const char *text, bool is_light)
 {
-    if (!canvas || !font || !text || text[0] == '\0' || max_width <= 0)
+    if (!canvas || !font || !text || text[0] == '\0' || max_width <= 0 || is_light)
         return;
 
     for (size_t i = 0; i < sizeof(k_menubar_text_shadow_passes) / sizeof(k_menubar_text_shadow_passes[0]); i++) {
         const MenubarTextShadowPass &pass = k_menubar_text_shadow_passes[i];
         gui_draw_text_clipped(canvas, font, x + menubar_scaled_offset(pass.dx), y + menubar_scaled_offset(pass.dy),
-                              max_width, text, menubar_text_shadow_color(is_light, pass.alpha), TRANSPARENT_BG);
+                              max_width, text, menubar_text_shadow_color(pass.alpha), TRANSPARENT_BG);
     }
 }
 
@@ -723,24 +673,13 @@ void draw_menubar(Surface *canvas, Registry *reg)
     int bar_h = menubar_h();
     const GuiFont *app_font = gui_font_title();
     const GuiFont *menu_font = gui_font_default();
-    bool blur_ready = ensure_blur_surface(reg, canvas->width);
 
     bool is_light = reg ? (reg->theme_mode == GUI_THEME_LIGHT) : false;
 
-    uint32_t tint_color = is_light ? 0x5CF6F5F4u : 0x5426262Bu;
-    uint32_t divider_color = is_light ? 0x16000000u : 0x14FFFFFFu;
-    uint32_t fallback_color = is_light ? 0xFFF6F5F4u : 0xFF26262Bu;
-    // Shared hover wash for every menubar button (glass surface).
+    // The menubar is a transparent overlay: it draws only its content, so the
+    // wallpaper or the focused window stays visible behind the labels. No
+    // background, no rim. The dock below is the only shell surface using Glass.
     uint32_t hover_fill = is_light ? 0x1E000000u : 0x22FFFFFFu;
-
-    if (blur_ready) {
-        gui_blit_rect(canvas, &g_blur_surface, 0, 0, 0, 0, canvas->width, bar_h);
-    } else {
-        gui_fill_rect(canvas, 0, 0, canvas->width, bar_h, fallback_color);
-    }
-
-    gui_fill_rect_blend(canvas, 0, 0, canvas->width, bar_h, tint_color);
-    gui_fill_rect(canvas, 0, bar_h - 1, canvas->width, 1, divider_color);
 
     int app_text_y = gui_align_text_y(app_font, 0, bar_h);
     int menu_text_y = gui_align_text_y(menu_font, 0, bar_h);
@@ -930,7 +869,6 @@ extern "C" int main(int argc, char **argv)
     int last_focused_slot = -2;
     uint32_t last_focused_state = 0xFFFFFFFFu;
     uint32_t last_settings_generation = registry->settings_generation;
-    uint32_t last_wallpaper_generation = registry->mb_blur_generation;
     bool last_cp_open = registry->cp_open;
     char last_focused_title[64];
     memset(last_focused_title, 0, sizeof(last_focused_title));
@@ -1041,21 +979,14 @@ extern "C" int main(int argc, char **argv)
             hover_changed = true;
             time_changed = true;
         }
-        bool blur_changed = false;
-        if (registry->mb_blur_generation != last_wallpaper_generation) {
-            last_wallpaper_generation = registry->mb_blur_generation;
-            blur_changed = true;
-        }
-
         bool cp_state_changed = (registry->cp_open != last_cp_open);
         if (cp_state_changed) {
             last_cp_open = registry->cp_open;
         }
 
         bool app_menu_state_changed = (g_open_app_menu != last_open_app_menu);
-        if (clicked || theme_changed || blur_changed || time_changed || hover_changed ||
-            g_menu_open != last_menu_open || app_menu_state_changed || focus_changed || cp_state_changed ||
-            model_changed) {
+        if (clicked || theme_changed || time_changed || hover_changed || g_menu_open != last_menu_open ||
+            app_menu_state_changed || focus_changed || cp_state_changed || model_changed) {
             int target_h = (g_menu_open || g_open_app_menu >= 0) ? menu_total_h() : menubar_h();
             if (registry->windows[0].h != target_h) {
                 registry->windows[0].h = target_h;
@@ -1144,7 +1075,7 @@ extern "C" int main(int argc, char **argv)
                     }
                 }
             }
-            if (theme_changed || blur_changed) {
+            if (theme_changed) {
                 dirty = {0, 0, (int)screen_w, target_h};
                 has_dirty = true;
             }
