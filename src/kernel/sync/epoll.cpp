@@ -306,9 +306,19 @@ static Spinlock g_poll_wait_lock = SPINLOCK_INIT;
                 wanted |= EPOLLIN;
             if (fds[i].events & (POLLOUT | POLLWRNORM))
                 wanted |= EPOLLOUT;
-            uint32_t occurred = 0;
-            vfs_file_poll(file, wanted, &occurred);
+            // The file layer speaks epoll bits; poll's differ for OUT, ERR and HUP.
+            uint32_t epoll_revents = 0;
+            vfs_file_poll(file, wanted, &epoll_revents);
             file_release(file);
+            uint32_t occurred = 0;
+            if (epoll_revents & EPOLLIN)
+                occurred |= POLLIN | POLLRDNORM;
+            if (epoll_revents & EPOLLOUT)
+                occurred |= POLLOUT | POLLWRNORM;
+            if (epoll_revents & EPOLLERR)
+                occurred |= POLLERR;
+            if (epoll_revents & EPOLLHUP)
+                occurred |= POLLHUP;
             fds[i].revents = static_cast<short>(occurred);
             if (occurred != 0)
                 ready++;

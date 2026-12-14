@@ -5,7 +5,7 @@
 extern "C" {
 #endif
 
-/* poll(2). The event bits equal the epoll ones of the same name. */
+/* poll(2) event bits (poll's own values; epoll's differ for OUT, ERR and HUP). */
 #define POLLIN 0x0001
 #define POLLPRI 0x0002
 #define POLLOUT 0x0004
