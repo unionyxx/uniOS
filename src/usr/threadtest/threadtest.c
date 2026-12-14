@@ -1115,7 +1115,9 @@ static bool scenario_net(void)
     pfd.fd = fd;
     pfd.events = POLLOUT;
     pfd.revents = 0;
-    if (poll(&pfd, 1, 5000) != 1 || (pfd.revents & POLLOUT) == 0) {
+    /* Connected: writable. Refused: error and hangup. Either way poll
+     * answers within the timeout. */
+    if (poll(&pfd, 1, 5000) != 1 || (pfd.revents & (POLLOUT | POLLERR | POLLHUP)) == 0) {
         LOG_ERROR(LOG_SCOPE, "scenario net: poll revents %d", pfd.revents);
         return false;
     }
