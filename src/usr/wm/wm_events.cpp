@@ -75,10 +75,22 @@ void wm_handle_events(Registry *registry, Event &ev)
                 }
                 continue;
             }
+            if (ev.type == EVT_MOUSE_MOVE && g_index.query_field.dragging) {
+                Rect field = wm_index_query_field_rect();
+                if (widget_field_event(&g_index.query_field, field, &ev) & WIDGET_CHANGED) {
+                    DirtyRect r = index_overlay_bounds();
+                    enqueue_damage_rect(r.x, r.y, r.w, r.h);
+                }
+                continue;
+            }
             if (ev.type == EVT_MOUSE_UP) {
                 g_input.pointer_down = false;
                 g_input.drag_index = -1;
                 g_input.drag_edges = RESIZE_NONE;
+                if (g_index.query_field.dragging) {
+                    Rect field = wm_index_query_field_rect();
+                    widget_field_event(&g_index.query_field, field, &ev);
+                }
                 continue;
             }
         }
@@ -450,11 +462,6 @@ void wm_handle_events(Registry *registry, Event &ev)
             if (g_index.active) {
                 if (ev.key.c == 27) {
                     close_index();
-                } else if (ev.key.c == '\b') {
-                    if (g_index.query_len > 0) {
-                        g_index.query[--g_index.query_len] = '\0';
-                        update_index_search();
-                    }
                 } else if (ev.key.c == '\n') {
                     activate_index_selection(registry);
                 } else if (static_cast<uint8_t>(ev.key.c) == KEY_UP_ARROW) {
@@ -475,12 +482,12 @@ void wm_handle_events(Registry *registry, Event &ev)
                         DirtyRect r = index_overlay_bounds();
                         enqueue_damage_rect(r.x, r.y, r.w, r.h);
                     }
-                } else if (ev.key.c >= 32 && ev.key.c < 127) {
-                    if (g_index.query_len < 63) {
-                        g_index.query[g_index.query_len++] = ev.key.c;
-                        g_index.query[g_index.query_len] = '\0';
+                } else {
+                    // Full editing (caret, selection, clipboard, word ops)
+                    // through the shared field widget.
+                    Rect field = wm_index_query_field_rect();
+                    if (widget_field_event(&g_index.query_field, field, &ev) & WIDGET_CHANGED)
                         update_index_search();
-                    }
                 }
                 continue;
             }

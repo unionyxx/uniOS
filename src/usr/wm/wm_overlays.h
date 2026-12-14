@@ -17,6 +17,8 @@ void open_settings_about(Registry *registry);
 
 // Index launcher.
 DirtyRect index_overlay_bounds();
+// Query text-field rect in screen coordinates (for event routing).
+Rect wm_index_query_field_rect();
 void open_index();
 void close_index();
 void update_index_search();

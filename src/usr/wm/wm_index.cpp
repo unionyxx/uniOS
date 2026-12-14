@@ -195,7 +195,7 @@ void update_index_search()
     int sorted_count = 0;
 
     for (int i = 0; i < index_catalog_count(); i++) {
-        int score = score_index_entry(k_index_catalog[i], g_index.query, g_index.query_len, i);
+        int score = score_index_entry(k_index_catalog[i], g_index.query, (int)g_index.query_field.edit.len, i);
         if (score <= 0)
             continue;
         IndexResult candidate = {};
@@ -236,10 +236,13 @@ void open_index()
         return;
     close_control_center();
     close_context_menu();
+    widget_field_reset(&g_index.query_field); // free any undo snapshot before the reset
     g_index = {};
     g_index.active = true;
     g_index.selected_index = 0;
     g_index.hovered_index = -1;
+    widget_field_init(&g_index.query_field, g_index.query, sizeof(g_index.query));
+    g_index.query_field.focused = true; // typing works immediately
     update_index_search();
 }
 
@@ -250,6 +253,7 @@ void close_index()
     DirtyRect damage = index_damage_bounds();
     g_index.active = false;
     g_index.hovered_index = -1;
+    g_index.query_field.focused = false;
     enqueue_damage_rect(damage.x, damage.y, damage.w, damage.h);
 }
 
@@ -335,6 +339,16 @@ bool handle_index_pointer_down(Registry *registry, int mouse_x, int mouse_y)
         return false;
     if (!point_in_rect(index_overlay_bounds(), mouse_x, mouse_y))
         return false;
+    Rect field = wm_index_query_field_rect();
+    if (widget_contains(field, mouse_x, mouse_y)) {
+        Event ev = {};
+        ev.type = EVT_MOUSE_DOWN;
+        ev.mouse = {mouse_x, mouse_y, 1, 0, 0, 0};
+        widget_field_event(&g_index.query_field, field, &ev);
+        DirtyRect damage = index_damage_bounds();
+        enqueue_damage_rect(damage.x, damage.y, damage.w, damage.h);
+        return true;
+    }
     int hit = index_result_at(mouse_x, mouse_y);
     if (hit >= 0) {
         g_index.selected_index = hit;
@@ -376,6 +390,15 @@ static DirtyRect wm_index_search_bounds()
     return wm_index_search_bounds_in_box(index_overlay_bounds());
 }
 
+Rect wm_index_query_field_rect()
+{
+    DirtyRect search = wm_index_search_bounds();
+    int icon_x = search.x + gui_space_1_5();
+    int text_x = icon_x + gui_glyph_std_size() + gui_space_1();
+    int text_w = search.x + search.w - text_x - gui_space_1();
+    return gui_rect_make(text_x, search.y, text_w, search.h);
+}
+
 static int wm_index_results_start_y_in_box(const DirtyRect &box)
 {
     DirtyRect search = wm_index_search_bounds_in_box(box);
@@ -405,29 +428,26 @@ void draw_index_overlay_clipped(const DirtyRect &clip, const Registry *registry)
     gui_draw_window_frame(&g_backbuffer, box.x, box.y, box.w, box.h, radius, g_gui_style.app_surface);
 
     DirtyRect search = wm_index_search_bounds();
-    const char *query = g_index.query_len > 0 ? g_index.query : "";
     int search_icon_size = gui_glyph_std_size();
     int search_icon_x = search.x + gui_space_1_5();
     int search_icon_y = search.y + (search.h - search_icon_size) / 2;
     gui_draw_glyph(&g_backbuffer, search_icon_x, search_icon_y, search_icon_size, GUI_GLYPH_SEARCH,
                    g_gui_style.text_muted);
-    int search_text_x = search_icon_x + search_icon_size + gui_space_1();
-    int search_text_w = search.x + search.w - search_text_x - gui_space_1();
-    gui_app_draw_text_field(&g_backbuffer, search_text_x, search.y, search_text_w, search.h, query,
-                            g_index.query_len > 0, false);
-    if (g_index.query_len == 0) {
+    Rect field = wm_index_query_field_rect();
+    widget_field_draw(&g_backbuffer, &g_index.query_field, field.x, field.y, field.w, field.h);
+    if (g_index.query_field.edit.len == 0) {
         int placeholder_y = gui_align_text_y(gui_font_default(), search.y, search.h);
-        gui_draw_text_clipped(&g_backbuffer, gui_font_default(), search_text_x + gui_space_1(), placeholder_y,
-                              search_text_w - gui_space_2(), "Search apps, commands, settings", g_gui_style.text_muted,
+        gui_draw_text_clipped(&g_backbuffer, gui_font_default(), field.x + gui_space_1(), placeholder_y,
+                              field.w - gui_space_2(), "Search apps, commands, settings", g_gui_style.text_muted,
                               g_gui_style.app_bg);
     }
 
     int hint_w = gui_measure_text(gui_font_default(), "Enter");
-    int hint_x = search_text_x + search_text_w - hint_w - gui_space_1();
-    if (hint_x > search_text_x + search_text_w / 2) {
+    int hint_x = field.x + field.w - hint_w - gui_space_1();
+    if (hint_x > field.x + field.w / 2) {
         int hint_y = gui_align_text_y(gui_font_default(), search.y, search.h);
         gui_draw_text_clipped(&g_backbuffer, gui_font_default(), hint_x, hint_y,
-                              search_text_x + search_text_w - hint_x - gui_space_1(), "Enter", g_gui_style.text_muted,
+                              field.x + field.w - hint_x - gui_space_1(), "Enter", g_gui_style.text_muted,
                               g_gui_style.app_bg);
     }
 

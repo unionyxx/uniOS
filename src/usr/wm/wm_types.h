@@ -13,6 +13,7 @@
 #include <unistd.h>
 #include <wm/interaction_policy.h>
 
+#include "../libapp/widgets.h"
 #include "../libc/config_utils.h"
 #include "../libc/log.h"
 #include "../libc/syscall.h"
@@ -313,7 +314,7 @@ struct IndexState
 {
     bool active;
     char query[64];
-    int query_len;
+    WidgetField query_field; // bound to query; full system editing map
     IndexResult results[INDEX_MAX_RESULTS];
     int result_count;
     int selected_index;
