@@ -295,6 +295,9 @@ constexpr uint32_t STREAM_RING_SIZE = 2u * 1024u * 1024u;
 // silence padding.
 constexpr uint32_t STREAM_START_THRESHOLD = 32u * 0x8000u;
 constexpr uint32_t STREAM_MAX_WRITE = 4u * 1024u * 1024u;
+// One locked copy span is bounded so a large write never holds the IRQ-off
+// spinlock for a whole ring at once; the loop re-checks state between spans.
+constexpr uint32_t STREAM_WRITE_SPAN = 64u * 1024u;
 
 struct SoundStreamState
 {
@@ -472,7 +475,8 @@ int64_t sound_stream_write(const void *data, uint32_t len)
     const uint64_t dst_bytes = (uint64_t)len / src_frame * dst_frame;
 
     const uint8_t *src = static_cast<const uint8_t *>(data);
-    uint64_t produced = 0;
+    uint64_t produced = 0; // destination bytes queued
+    uint64_t consumed = 0; // source bytes read (half of produced for the upmix)
     while (produced < dst_bytes) {
         // Ownership is re-checked after every wait: a foreign open while we
         // slept on the full ring resets the stream under us.
@@ -493,24 +497,36 @@ int64_t sound_stream_write(const void *data, uint32_t len)
 
         uint64_t remain = dst_bytes - produced;
         uint32_t chunk = remain < space ? static_cast<uint32_t>(remain) : space;
+        if (chunk > STREAM_WRITE_SPAN)
+            chunk = STREAM_WRITE_SPAN;
         chunk -= chunk % dst_frame;
 
         if (src_frame == dst_frame) {
-            stream_push_bytes(src + produced, chunk);
+            stream_push_bytes(src + consumed, chunk);
         } else {
-            // Mono -> stereo upmix for cards that DMA stereo pairs.
-            const int16_t *samples = reinterpret_cast<const int16_t *>(src + produced);
+            // Mono -> stereo upmix for cards that DMA stereo pairs: duplicate
+            // each sample straight into the ring in two contiguous spans
+            // (tail, then wrap) instead of a push call per 4-byte frame.
+            const int16_t *samples = reinterpret_cast<const int16_t *>(src + consumed);
             uint32_t frames = chunk / dst_frame;
-            for (uint32_t i = 0; i < frames; i++) {
-                uint8_t pair[4];
-                pair[0] = static_cast<uint8_t>(samples[i] & 0xFF);
-                pair[1] = static_cast<uint8_t>((samples[i] >> 8) & 0xFF);
-                pair[2] = pair[0];
-                pair[3] = pair[1];
-                stream_push_bytes(pair, sizeof(pair));
+            uint32_t tail_frames = (STREAM_RING_SIZE - g_stream.write_pos) / dst_frame;
+            uint32_t first = frames < tail_frames ? frames : tail_frames;
+            int16_t *dst = reinterpret_cast<int16_t *>(g_stream.ring + g_stream.write_pos);
+            for (uint32_t i = 0; i < first; i++) {
+                dst[(size_t)i * 2] = samples[i];
+                dst[(size_t)i * 2 + 1] = samples[i];
             }
+            dst = reinterpret_cast<int16_t *>(g_stream.ring);
+            for (uint32_t i = first; i < frames; i++) {
+                uint32_t at = (i - first) * 2;
+                dst[at] = samples[i];
+                dst[at + 1] = samples[i];
+            }
+            g_stream.write_pos = (g_stream.write_pos + chunk) % STREAM_RING_SIZE;
+            g_stream.count += chunk;
         }
         produced += chunk;
+        consumed += (uint64_t)(chunk / dst_frame) * src_frame;
     }
 
     spinlock_release_irqrestore(&g_stream.lock, flags);
