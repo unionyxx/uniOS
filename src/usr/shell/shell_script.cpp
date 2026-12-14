@@ -1,3 +1,6 @@
+#include <stdlib.h>
+#include <string.h>
+
 #include "shell_internal.h"
 
 // =============================================================================
@@ -6,67 +9,23 @@
 
 void shell_set_var(const char *name, const char *value)
 {
-    shell_set_var_into(g_current_shell, name, value);
-}
-
-void shell_set_var_into(ShellState *s, const char *name, const char *value)
-{
-    if (!s)
-        return;
-    // Check for existing variable
-    for (int i = 0; i < MAX_VARS; i++) {
-        if (s->vars[i].in_use && strcmp(s->vars[i].name, name) == 0) {
-            strncpy(s->vars[i].value, value, MAX_VAR_VALUE - 1);
-            return;
-        }
-    }
-    // Find empty slot
-    for (int i = 0; i < MAX_VARS; i++) {
-        if (!s->vars[i].in_use) {
-            strncpy(s->vars[i].name, name, MAX_VAR_NAME - 1);
-            strncpy(s->vars[i].value, value, MAX_VAR_VALUE - 1);
-            s->vars[i].in_use = true;
-            return;
-        }
-    }
+    setenv(name, value, 1);
 }
 
 const char *shell_get_var(const char *name)
 {
-    return shell_get_var_from(g_current_shell, name);
-}
-
-const char *shell_get_var_from(ShellState *s, const char *name)
-{
-    if (!s)
-        return nullptr;
     // Special variable: $?
     static char status_buf[16];
     if (strcmp(name, "?") == 0) {
-        itoa(s->last_exit_status, status_buf, 10);
+        itoa(g_current_shell ? g_current_shell->last_exit_status : 0, status_buf, 10);
         return status_buf;
     }
-
-    for (int i = 0; i < MAX_VARS; i++) {
-        if (s->vars[i].in_use && strcmp(s->vars[i].name, name) == 0) {
-            return s->vars[i].value;
-        }
-    }
-    return nullptr;
+    return getenv(name);
 }
 
 void shell_unset_var(const char *name)
 {
-    if (!g_current_shell)
-        return;
-    for (int i = 0; i < MAX_VARS; i++) {
-        if (g_current_shell->vars[i].in_use && strcmp(g_current_shell->vars[i].name, name) == 0) {
-            g_current_shell->vars[i].in_use = false;
-            g_current_shell->vars[i].name[0] = '\0';
-            g_current_shell->vars[i].value[0] = '\0';
-            return;
-        }
-    }
+    unsetenv(name);
 }
 
 void expand_variables(const char *input, char *output, int output_size)

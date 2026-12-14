@@ -15,9 +15,7 @@
 #define MAX_BLOCK_DEPTH 16
 #define MAX_SCRIPT_LINES 256
 #define HISTORY_SIZE 32
-#define MAX_VARS 32
 #define MAX_VAR_NAME 32
-#define MAX_VAR_VALUE 128
 
 enum CmdType
 {
@@ -41,13 +39,6 @@ struct CommandEntry
     CmdHandlerPiped handler_piped;
 };
 
-struct Variable
-{
-    char name[MAX_VAR_NAME];
-    char value[MAX_VAR_VALUE];
-    bool in_use;
-};
-
 struct Alias
 {
     char name[32];
@@ -61,7 +52,6 @@ struct ShellState
     char history[HISTORY_SIZE][256];
     int history_count;
     int history_index;
-    Variable vars[MAX_VARS];
     int last_exit_status;
     Alias aliases[32];
 };
@@ -105,11 +95,16 @@ int get_prompt_len();
 void shell_resolve_path(const char *path, char *out);
 char *read_file_to_buf(const char *path, uint64_t *out_size);
 
+// Shell variables are the environment: every one is inherited by child
+// processes, and $name expands through the same store.
 void shell_set_var(const char *name, const char *value);
-void shell_set_var_into(ShellState *s, const char *name, const char *value);
-const char *shell_get_var(const char *name);
-const char *shell_get_var_from(ShellState *s, const char *name);
+const char *shell_get_var(const char *name); // $name, or $? for the last status
 void shell_unset_var(const char *name);
+
+// Splits a command line into an argument vector for exec: whitespace
+// separates arguments and quotes group one. argv points into `store`;
+// argv[count] is null. Returns the count, or -1 when it does not fit.
+int shell_build_argv(const char *cmd, char *argv[], int max_args, char *store, size_t store_size);
 
 const CommandEntry *shell_get_commands();
 int shell_get_command_count();
@@ -147,6 +142,7 @@ void cmd_write(const char *args);
 void cmd_append(const char *args);
 void cmd_run(const char *filename);
 void cmd_set(const char *args);
+void cmd_export(const char *args);
 void cmd_unset(const char *name);
 void cmd_ping(const char *target);
 void cmd_fetch(const char *args);
@@ -158,7 +154,6 @@ void cmd_source(const char *filename);
 void cmd_time(const char *cmd);
 void cmd_echo(const char *text);
 void cmd_debug(const char *args);
-void cmd_exec(const char *args);
 void cmd_wc(const char *filename, const char *piped_input);
 void cmd_head(const char *args, const char *piped_input);
 void cmd_tail(const char *args, const char *piped_input);

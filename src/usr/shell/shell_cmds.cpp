@@ -4,6 +4,7 @@
 #include <path.h>
 #include <socket.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <uapi/sysinfo.h>
@@ -60,6 +61,26 @@ static const char *parse_token(const char *s, char *out, int out_size)
     }
     out[i] = '\0';
     return skip_spaces(s);
+}
+
+int shell_build_argv(const char *cmd, char *argv[], int max_args, char *store, size_t store_size)
+{
+    int count = 0;
+    size_t used = 0;
+    while (*cmd) {
+        char token[256];
+        cmd = parse_token(cmd, token, sizeof(token));
+        if (token[0] == '\0')
+            break;
+        const size_t len = strlen(token) + 1;
+        if (count == max_args - 1 || used + len > store_size)
+            return -1;
+        memcpy(store + used, token, len);
+        argv[count++] = store + used;
+        used += len;
+    }
+    argv[count] = nullptr;
+    return count;
 }
 
 static bool read_arg2(const char *args, char *a, int a_size, char *b, int b_size, const char **rest)
@@ -465,29 +486,6 @@ void cmd_version()
 void cmd_uname()
 {
     printf("uniOS %s x86_64\n", GIT_COMMIT);
-}
-
-void cmd_exec(const char *args)
-{
-    while (*args == ' ')
-        args++;
-    if (args[0] == '\0')
-        return;
-
-    char res[256];
-    shell_resolve_path(args, res);
-
-    int pid = fork();
-    if (pid == 0) {
-        exec(res);
-        printf("exec: failed to run %s\n", res);
-        exit(-1);
-    } else if (pid > 0) {
-        int status;
-        waitpid(pid, &status, 0);
-    } else {
-        printf("fork failed\n");
-    }
 }
 
 static uint64_t du_path(const char *path, int depth, bool print_each)
@@ -1206,12 +1204,8 @@ void cmd_cpuinfo()
 
 void cmd_env()
 {
-    if (!g_current_shell)
-        return;
-    for (int i = 0; i < MAX_VARS; i++) {
-        if (g_current_shell->vars[i].in_use)
-            printf("%s=%s\n", g_current_shell->vars[i].name, g_current_shell->vars[i].value);
-    }
+    for (char **entry = environ; entry && *entry; entry++)
+        printf("%s\n", *entry);
 }
 
 void cmd_history()
@@ -1234,23 +1228,42 @@ void cmd_set(const char *args)
     const char *eq = strchr(args, '=');
     if (!eq) {
         const char *value = shell_get_var(args);
-        if (value)
+        if (value) {
             printf("%s\n", value);
-        else
-            set_status(1);
+            return;
+        }
+        set_status(1);
         return;
     }
 
-    char name[MAX_VAR_NAME];
-    int len = (int)(eq - args);
-    if (len <= 0 || len >= MAX_VAR_NAME) {
+    char name[256];
+    const size_t len = (size_t)(eq - args);
+    if (len == 0 || len >= sizeof(name)) {
         printf("set: invalid variable name\n");
         set_status(1);
         return;
     }
-    strncpy(name, args, (size_t)len);
+    memcpy(name, args, len);
     name[len] = '\0';
-    shell_set_var(name, eq + 1);
+    if (setenv(name, eq + 1, 1) != 0) {
+        printf("set: %s: %s\n", name, strerror(errno));
+        set_status(1);
+    }
+}
+
+void cmd_export(const char *args)
+{
+    args = skip_spaces(args);
+    if (!args || args[0] == '\0') {
+        cmd_env();
+        return;
+    }
+    if (!strchr(args, '=')) {
+        printf("export: usage: export NAME=value\n");
+        set_status(1);
+        return;
+    }
+    cmd_set(args);
 }
 
 void cmd_unset(const char *name)
@@ -1261,7 +1274,10 @@ void cmd_unset(const char *name)
         set_status(1);
         return;
     }
-    shell_unset_var(name);
+    if (unsetenv(name) != 0) {
+        printf("unset: %s: %s\n", name, strerror(errno));
+        set_status(1);
+    }
 }
 
 void cmd_read(const char *varname)
@@ -1272,7 +1288,7 @@ void cmd_read(const char *varname)
         set_status(1);
         return;
     }
-    char value[MAX_VAR_VALUE];
+    char value[128];
     read_input_visible(value, sizeof(value));
     shell_set_var(varname, value);
 }

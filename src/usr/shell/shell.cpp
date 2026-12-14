@@ -146,8 +146,9 @@ static const CommandEntry commands[] = {
 
     {"run", "run <script>", "run a uniOS shell script", CMD_ARGS, nullptr, cmd_run, nullptr},
     {"source", "source <script>", "run a script in this shell", CMD_ARGS, nullptr, cmd_source, nullptr},
-    {"set", "set [name=value]", "show or set shell variables", CMD_ARGS, nullptr, cmd_set, nullptr},
-    {"unset", "unset <name>", "unset a shell variable", CMD_ARGS, nullptr, cmd_unset, nullptr},
+    {"set", "set [name=value]", "show or set environment variables", CMD_ARGS, nullptr, cmd_set, nullptr},
+    {"export", "export NAME=value", "set an environment variable", CMD_ARGS, nullptr, cmd_export, nullptr},
+    {"unset", "unset <name>", "remove an environment variable", CMD_ARGS, nullptr, cmd_unset, nullptr},
     {"alias", "alias [name=value]", "define or list aliases", CMD_ARGS, nullptr, cmd_alias, nullptr},
     {"unalias", "unalias <name>", "remove an alias definition", CMD_ARGS, nullptr, cmd_unalias, nullptr},
     {"read", "read <name>", "read stdin into a variable", CMD_ARGS, nullptr, cmd_read, nullptr},
@@ -224,27 +225,25 @@ static void shell_set_status(int status)
         g_current_shell->last_exit_status = status;
 }
 
-static bool split_exec_name(const char *cmd, char *name, int name_size)
-{
-    while (*cmd == ' ')
-        cmd++;
-    int i = 0;
-    while (*cmd && *cmd != ' ' && *cmd != '\t' && i < name_size - 1)
-        name[i++] = *cmd++;
-    name[i] = '\0';
-    return i > 0;
-}
+// Limits of the argument vector built for one external command.
+#define MAX_EXEC_ARGS 64
+#define EXEC_ARG_STORE 2048
 
 static bool try_exec_external(const char *trimmed_cmd)
 {
-    char name[128];
-    if (!split_exec_name(trimmed_cmd, name, sizeof(name)))
+    // The first argument names the program; together they are its argv.
+    static char *argv[MAX_EXEC_ARGS];
+    static char arg_store[EXEC_ARG_STORE];
+    const int argc = shell_build_argv(trimmed_cmd, argv, MAX_EXEC_ARGS, arg_store, sizeof(arg_store));
+    if (argc <= 0)
         return false;
+    const char *name = argv[0];
 
     char resolved[256];
     if (strchr(name, '/')) {
         shell_resolve_path(name, resolved);
     } else {
+        // Programs ship as /bin/<name>.elf; a plain /bin/<name> is also found.
         snprintf(resolved, sizeof(resolved), "/bin/%s.elf", name);
         if (!shell_path_exists(resolved, nullptr)) {
             snprintf(resolved, sizeof(resolved), "/bin/%s", name);
@@ -257,9 +256,9 @@ static bool try_exec_external(const char *trimmed_cmd)
 
     int pid = fork();
     if (pid == 0) {
-        exec(resolved);
-        printf("%s: exec failed\n", resolved);
-        exit(126);
+        execv(resolved, argv);
+        printf("%s: %s\n", resolved, strerror(errno));
+        exit(errno == ENOENT ? 127 : 126);
     }
     if (pid < 0) {
         printf("shell: fork failed\n");
