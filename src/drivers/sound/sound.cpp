@@ -586,7 +586,6 @@ bool sound_stream_status(struct sound_status *out)
     uint64_t flags = spinlock_acquire_irqsave(&g_stream.lock);
     const bool open = g_stream.open;
     const bool dma_started = g_stream.dma_started;
-    const bool ended = g_stream.ended;
     const bool pause_latched = g_stream.pause_requested;
     const uint64_t owner = g_stream.owner_leader;
     const uint32_t src_frame = stream_src_frame();
@@ -601,7 +600,9 @@ bool sound_stream_status(struct sound_status *out)
     out->played_bytes = dst_frame ? played_card * src_frame / dst_frame : 0;
     out->queued_bytes = dst_frame ? queued_card * src_frame / dst_frame : 0;
     out->active = open ? 1 : 0;
-    out->playing = (open && dma_started && !ended && sound_is_playing() && !sound_is_paused()) ? 1 : 0;
+    // An ended stream is still playing while the card drains the ring:
+    // "ended" only promises no further writes, it does not stop the card.
+    out->playing = (open && dma_started && sound_is_playing() && !sound_is_paused()) ? 1 : 0;
     // A pause requested before DMA started is real state the caller must
     // see, not a transient to hide: report the latch.
     out->paused = (open && (dma_started ? sound_is_paused() : pause_latched)) ? 1 : 0;
