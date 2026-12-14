@@ -209,8 +209,7 @@ void update_hover_feedback()
                 nhf = i;
                 break;
             }
-            // Interactive headerbar controls keep the normal pointer (no
-            // move-cursor) and never start a frame drag on hover.
+            // Interactive headerbar controls never start a frame drag on hover.
             if (point_in_header_input(w, g_input.mouse_x, g_input.mouse_y))
                 break;
             if (point_in_titlebar(w, g_input.mouse_x, g_input.mouse_y)) {
@@ -248,13 +247,11 @@ void update_cursor_kind()
                        : GUI_CURSOR_RESIZE_D2;
         return h ? GUI_CURSOR_RESIZE_H : (v ? GUI_CURSOR_RESIZE_V : GUI_CURSOR_ARROW);
     };
-    GuiCursorKind n_k = GUI_CURSOR_ARROW;
-    if (g_input.pointer_down && g_input.drag_index >= WM_FIRST_USER_WINDOW)
-        n_k = g_input.drag_edges == RESIZE_NONE ? GUI_CURSOR_MOVE : ck_edges(g_input.drag_edges);
-    else if (g_input.hover_resize_edges != RESIZE_NONE)
-        n_k = ck_edges(g_input.hover_resize_edges);
-    else if (g_input.hover_frame_index >= WM_FIRST_USER_WINDOW && g_input.hover_button < 0)
-        n_k = GUI_CURSOR_MOVE;
+    // As on macOS, the pointer stays the arrow over a window's drag zone and
+    // for the whole move; only the resize grips change its shape.
+    int edges = g_input.pointer_down && g_input.drag_index >= WM_FIRST_USER_WINDOW ? g_input.drag_edges
+                                                                                   : g_input.hover_resize_edges;
+    GuiCursorKind n_k = ck_edges(edges);
     if (!g_input.pointer_down)
         reset_window_snap_state();
     if (n_k != g_input.cursor_kind) {
