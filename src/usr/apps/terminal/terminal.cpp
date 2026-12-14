@@ -1766,7 +1766,7 @@ extern "C" int main(int argc, char **argv)
         close(pipe_from_shell[0]);
         close(pipe_from_shell[1]);
 
-        exec("/bin/shell.elf");
+        execl("/bin/shell.elf", "shell", static_cast<char *>(nullptr));
         printf("terminal: failed to execute /bin/shell.elf\n");
         exit(127);
     }

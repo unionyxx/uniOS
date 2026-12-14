@@ -154,15 +154,6 @@ int fork(void)
     return ret_int((int64_t)syscall1(SYS_FORK, 0));
 }
 
-int exec(const char *path)
-{
-    // Legacy single-argument exec: the program is named by its path.
-    char *argv[2];
-    argv[0] = (char *)path;
-    argv[1] = NULL;
-    return execv(path, argv);
-}
-
 int execve(const char *path, char *const argv[], char *const envp[])
 {
     return ret_int((int64_t)syscall3(SYS_EXEC, (uint64_t)path, (uint64_t)argv, (uint64_t)envp));

@@ -1,4 +1,5 @@
 #include <errno.h>
+#include <stdlib.h>
 #include <sys/wait.h>
 #include <uapi/gui.h>
 #include <uapi/syscalls.h>
@@ -23,8 +24,8 @@ static int spawn_process(const char *label, const char *path)
     LOG_INFO("init", "Spawning %s (%s)", label, path);
     int pid = fork();
     if (pid == 0) {
-        exec(path);
-        exit(1);
+        execl(path, path, static_cast<char *>(nullptr));
+        exit(127);
     }
     if (pid < 0)
         LOG_ERROR("init", "Failed to spawn %s", label);
@@ -101,6 +102,14 @@ extern "C" int main(int argc, char **argv)
     (void)argv;
 
     LOG_INFO("init", "Starting user space");
+
+    // The environment every desktop process inherits. Anything the kernel
+    // passed along (a later init= argument, say) wins.
+    setenv("PATH", "/bin:/usr/bin", 0);
+    setenv("HOME", "/", 0);
+    setenv("USER", "root", 0);
+    setenv("SHELL", "/bin/shell.elf", 0);
+    setenv("TERM", "unios", 0);
 
     int wm_pid = -1;
     int menubar_pid = -1;

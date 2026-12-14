@@ -26,7 +26,6 @@ pid_t fork(void);
 /* exec replaces the process image. The new program starts with argv, and
  * with envp (execve) or the caller's environ. On failure they return -1
  * and set errno. */
-int exec(const char *path); // legacy: the program is named by its path
 extern char **environ;
 int execve(const char *path, char *const argv[], char *const envp[]);
 int execv(const char *path, char *const argv[]);

@@ -917,8 +917,9 @@ extern "C" int main(int argc, char **argv)
                     // second instance before the first window registers.
                     int pid = fork();
                     if (pid == 0) {
-                        exec(k_dock_items[clicked_icon].path);
-                        exit(1);
+                        execl(k_dock_items[clicked_icon].path, k_dock_items[clicked_icon].path,
+                              static_cast<char *>(nullptr));
+                        exit(127);
                     }
                     if (pid > 0)
                         g_launch_pending_ticks[clicked_icon] = get_ticks();
