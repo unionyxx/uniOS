@@ -366,6 +366,18 @@ uint32_t stream_refill(uint8_t *dst, uint32_t len)
     return take;
 }
 
+// Lock held. A stream only accepts writes from the group that opened it:
+// a foreign open resets the stream, and the displaced writer must observe
+// the loss instead of queueing its PCM into someone else's playback.
+// Owner 0 is the kernel's own (ktest/legacy) stream.
+bool stream_write_owner_ok()
+{
+    if (g_stream.owner_leader == 0)
+        return true;
+    Process *p = process_get_current();
+    return p && p->leader_pid == g_stream.owner_leader;
+}
+
 // Lock held. Does not release.
 void stream_reset_locked()
 {
@@ -405,6 +417,11 @@ bool sound_stream_open(uint32_t sample_rate, uint32_t channels, uint32_t bits_pe
     stream_reset_locked();
     spinlock_release_irqrestore(&g_stream.lock, flags);
 
+    // A writer blocked on the displaced stream's full ring must observe the
+    // reset instead of sleeping on: the new stream may never drain (or never
+    // start), and nobody else would ever wake it.
+    scheduler_wake_all(&g_stream.space_wait);
+
     // A fresh stream takes over the card: stop any previous stream or legacy
     // whole-buffer playback first.
     if (was_open || sound_is_playing())
@@ -431,9 +448,9 @@ int64_t sound_stream_write(const void *data, uint32_t len)
         return -22; // -EINVAL
 
     uint64_t flags = spinlock_acquire_irqsave(&g_stream.lock);
-    if (!g_stream.open || !g_stream.ring) {
+    if (!g_stream.open || !g_stream.ring || !stream_write_owner_ok()) {
         spinlock_release_irqrestore(&g_stream.lock, flags);
-        return -32; // -EPIPE: no stream open
+        return -32; // -EPIPE: no stream open, or taken over by another group
     }
 
     const uint32_t src_frame = stream_src_frame();
@@ -447,9 +464,11 @@ int64_t sound_stream_write(const void *data, uint32_t len)
     const uint8_t *src = static_cast<const uint8_t *>(data);
     uint64_t produced = 0;
     while (produced < dst_bytes) {
-        if (!g_stream.open) {
+        // Ownership is re-checked after every wait: a foreign open while we
+        // slept on the full ring resets the stream under us.
+        if (!g_stream.open || !stream_write_owner_ok()) {
             spinlock_release_irqrestore(&g_stream.lock, flags);
-            return -32; // -EPIPE: stream stopped while writing
+            return -32; // -EPIPE: stream stopped or taken over while writing
         }
         if (scheduler_fatal_signal_pending(process_get_current())) {
             spinlock_release_irqrestore(&g_stream.lock, flags);
