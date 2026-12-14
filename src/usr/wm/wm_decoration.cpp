@@ -210,6 +210,18 @@ static void lock_window_decoration_background(Window &w)
     }
 }
 
+// The soft shadow is theme-based, not tint-based, so it does not need the locked
+// background color. It is suppressed only while a window is still launching
+// (tint unlocked and no theme resample in flight), when the buffer is zeroed /
+// progressive and a shadow would be thrown away by the next rebuild. During a
+// theme switch the tint stays unlocked for the resample window, but the window
+// already has content, so the shadow must render immediately instead of waiting
+// for the re-lock.
+static inline bool window_decoration_shadow_enabled(const Window &w)
+{
+    return w.decoration_bg_locked || w.decoration_resample_until != 0;
+}
+
 static uint32_t window_decoration_theme_signature(const Window &w)
 {
     uint32_t sig = 2166136261u;
@@ -218,10 +230,10 @@ static uint32_t window_decoration_theme_signature(const Window &w)
         sig *= 16777619u;
     };
     mix(get_window_app_background(w));
-    // The soft shadow is only drawn once the tint is locked (see
-    // draw_window_decoration_frame); toggling the lock must rebuild even if
-    // the sampled color equals the fallback.
-    mix(w.decoration_bg_locked ? 1u : 0u);
+    // The soft shadow follows window_decoration_shadow_enabled (see
+    // draw_window_decoration_frame); toggling it must rebuild even if the
+    // sampled color equals the fallback.
+    mix(window_decoration_shadow_enabled(w) ? 1u : 0u);
     mix(static_cast<uint32_t>(gui_theme_is_light() ? 1u : 0u));
     mix(g_gui_style.border);
     mix(g_gui_style.border_focus);
@@ -261,12 +273,14 @@ static void draw_window_decoration_frame(Surface *dst, const Window &w, const Di
     int sx = lx, sy = ly, sw = w.w, sh = w.h;
 
     // The soft shadow is the expensive part of the chrome to REBUILD in the
-    // cache: skip it until the client's background tint is locked (during
-    // launch the buffer is still zeroed/progressive, and the shadow would be
-    // thrown away by the rebuild the first opaque frame triggers). The
-    // direct-draw path below (active resize, no cache) re-locks the tint
-    // first, so a live resize keeps its shadow.
-    if (w.decoration_bg_locked)
+    // cache: skip it only while the window is still launching (tint unlocked,
+    // no theme resample), when the buffer is zeroed/progressive and the shadow
+    // would be thrown away by the rebuild the first opaque frame triggers. A
+    // theme switch keeps the tint unlocked for the resample window but the
+    // window already has content, so the shadow renders right away. The
+    // direct-draw path below (active resize, no cache) re-locks the tint first,
+    // so a live resize keeps its shadow.
+    if (window_decoration_shadow_enabled(w))
         gui_draw_panel_shadow_clipped(dst, sx, sy, sw, sh, radius, dst_is_backbuffer ? clip.x : 0,
                                       dst_is_backbuffer ? clip.y : 0, dst_is_backbuffer ? clip.w : 0,
                                       dst_is_backbuffer ? clip.h : 0);
