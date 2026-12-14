@@ -296,8 +296,9 @@ void musicplayer_event(App *app, const Event *ev)
                     // Live scrub: apply the dragged position while
                     // dragging, throttled - every apply restarts the
                     // kernel stream at the offset, and the release applies
-                    // the final position.
-                    if (get_ticks() - st->last_scrub_ticks >= SCRUB_INTERVAL_MS) {
+                    // the final position. Paused playback has no audio to
+                    // scrub: preview now, apply once on release.
+                    if (snap.phase == MEDIA_PLAYER_PLAYING && get_ticks() - st->last_scrub_ticks >= SCRUB_INTERVAL_MS) {
                         st->last_scrub_ticks = get_ticks();
                         media_player_seek(st->player, st->seek.value);
                     }

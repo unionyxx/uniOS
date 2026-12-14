@@ -31,6 +31,7 @@ struct MediaPlayer
     // UI-thread-only: played payload bytes, kept across DONE/STOPPED and
     // held through a seek restart so the display does not snap back.
     uint64_t last_pos;
+    uint64_t last_seek_applied; // last seek offset applied (scrub or release)
 };
 
 // The kernel stream is single and global: another app's stream_open resets
@@ -103,6 +104,7 @@ static void *feeder_thread(void *arg)
         offset = payload_end;
     bool stream_mine = false;
     bool eof_signalled = false;
+    bool first_open = true;
 
 reopen:
     if (sound_stream_open(local.sample_rate, local.channels, local.bits_per_sample) != 0) {
@@ -118,7 +120,12 @@ reopen:
     pthread_mutex_lock(&p->lock);
     p->stream_base = offset;
     pthread_mutex_unlock(&p->lock);
-    LOG_INFO("media", "play: %s (%u Hz, %u ch)", p->path, local.sample_rate, local.channels);
+    // Seek restarts are already logged by the seek branch; repeating the
+    // play line on every scrub step would spam the serial mid-drag.
+    if (first_open) {
+        first_open = false;
+        LOG_INFO("media", "play: %s (%u Hz, %u ch)", p->path, local.sample_rate, local.channels);
+    }
 
     for (;;) {
         pthread_mutex_lock(&p->lock);
@@ -232,6 +239,7 @@ MediaPlayer *media_player_create(void)
     pthread_mutex_init(&p->lock, NULL);
     pthread_cond_init(&p->cv, NULL);
     p->seek_to = PLAYER_SEEK_NONE;
+    p->last_seek_applied = PLAYER_SEEK_NONE;
     struct sound_status status;
     p->card_present = sound_status(&status) == 0 && status.card_present;
     return p;
@@ -295,6 +303,7 @@ void media_player_start(MediaPlayer *p, const char *path, uint64_t start_rel)
     p->error_msg[0] = '\0';
     pthread_mutex_unlock(&p->lock);
     p->last_pos = p->start_offset; // UI-only: the new track starts here
+    p->last_seek_applied = PLAYER_SEEK_NONE;
 
     if (pthread_create(&p->feeder, NULL, feeder_thread, p) == 0) {
         p->feeder_alive = true;
@@ -367,6 +376,7 @@ void media_player_stop(MediaPlayer *p)
     }
     // A stopped player returns to the start of the track.
     p->last_pos = 0;
+    p->last_seek_applied = PLAYER_SEEK_NONE;
     LOG_INFO("media", "%s", "stop");
 }
 
@@ -382,9 +392,16 @@ void media_player_seek(MediaPlayer *p, uint64_t rel_bytes)
     rel_bytes = media_audio_align_to_frame(&p->info, rel_bytes);
     if (rel_bytes > p->info.data_size)
         rel_bytes = p->info.data_size;
-    p->seek_to = p->info.data_start + rel_bytes;
     const bool feeder_live = p->feeder_alive && (p->phase == MEDIA_PLAYER_PLAYING || p->phase == MEDIA_PLAYER_PAUSED);
+    // A live scrub already applied this exact offset: a release on the same
+    // spot must not restart the stream a second time (another audible gap).
+    if (feeder_live && rel_bytes == p->last_seek_applied) {
+        pthread_mutex_unlock(&p->lock);
+        return;
+    }
+    p->seek_to = p->info.data_start + rel_bytes;
     pthread_mutex_unlock(&p->lock);
+    p->last_seek_applied = rel_bytes;
 
     if (!feeder_live) {
         // Finished, stopped or failed: a seek restarts playback at the
@@ -439,6 +456,12 @@ void media_player_position(MediaPlayer *p, uint64_t *rel_bytes, bool *clocking)
             p->last_pos = played;
             clock = status.playing != 0;
         }
+    }
+    if (snap.phase == MEDIA_PLAYER_DONE && snap.info_valid) {
+        // The ring drained fully: show the whole track, not the last polled
+        // position (the final poll can lag the true end by a few ms).
+        played = snap.info.data_size;
+        p->last_pos = played;
     }
     if (snap.info_valid && played > snap.info.data_size)
         played = snap.info.data_size;
