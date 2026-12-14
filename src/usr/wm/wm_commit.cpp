@@ -323,7 +323,7 @@ void wm_commit_windows(Registry *registry)
                     w.y = ny;
                     w.w = nw;
                     w.h = nh;
-                    w.needs_full_redraw = (old.w != nw) || (old.h != nh);
+                    w.needs_full_redraw = w.needs_full_redraw || (old.w != nw) || (old.h != nh);
                     mark_window_transition_damage(old, w);
                     invalidate_window_visibility_cache();
                 }
@@ -426,7 +426,11 @@ void wm_apply_focus_requests()
             g_windows[i].entry->request_focus = false;
             if (g_windows[i].entry->state == WIN_MINIMIZED)
                 restore_window(i, false);
-            focus_window(i, true);
+            int raised = focus_window(i, true);
+            // Raising shifts every window above i down one slot; re-examine slot
+            // i so the window that landed there is not skipped this pass.
+            if (raised != i)
+                i--;
             continue;
         }
         if (is_window_visible(g_windows[i]) && g_windows[i].needs_full_redraw) {
