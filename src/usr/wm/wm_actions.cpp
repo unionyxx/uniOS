@@ -31,8 +31,8 @@ void launch_or_focus_app(Registry *registry, const char *title, const char *path
         return;
     }
     if (fork() == 0) {
-        exec(path);
-        exit(1);
+        execl(path, path, static_cast<char *>(nullptr));
+        exit(127);
     }
 }
 
@@ -54,9 +54,8 @@ void open_settings_about(Registry *registry)
         __sync_add_and_fetch(&e.menu_command_seq, 1u);
         return;
     }
-    gui_open_request_submit("about");
     if (fork() == 0) {
-        exec("/bin/preferences.elf");
-        exit(1);
+        execl("/bin/preferences.elf", "preferences", "about", static_cast<char *>(nullptr));
+        exit(127);
     }
 }

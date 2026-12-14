@@ -2027,24 +2027,28 @@ static void preferences_idle(App *app)
     }
 }
 
+// The first command line argument, if any.
+static const char *g_startup_argument;
+
 // Registry-backed seeding runs once the window exists: widget state mirrors
-// theme/volume/wallpaper, and an "about" open request jumps to that section.
+// theme/volume/wallpaper, and an "about" argument jumps to that section.
 static void preferences_init(App *app)
 {
     PreferencesApp *st = (PreferencesApp *)app_user(app);
     preferences_sync_from_registry(st, gui_registry());
     gui_apply_theme(st->state.theme_mode);
 
-    // The menubar's "About uniOS" entry launches us with an open request that
-    // jumps straight to the About section.
-    char open_path[256];
-    if (gui_open_request_take(open_path, sizeof(open_path)) && strcmp(open_path, "about") == 0)
+    // The menubar's "About uniOS" entry launches us with the argument
+    // "about", which jumps straight to the About section.
+    if (g_startup_argument && strcmp(g_startup_argument, "about") == 0)
         st->state.section = PREF_SECTION_ABOUT;
 }
 
-extern "C" int main()
+extern "C" int main(int argc, char **argv)
 {
     static PreferencesApp st = {};
+    if (argc > 1)
+        g_startup_argument = argv[1];
     st.nav_hover = -1;
     load_preferences_state(&st.state, nullptr);
     widget_field_init(&st.wallpaper, st.state.wallpaper_path, sizeof(st.state.wallpaper_path));

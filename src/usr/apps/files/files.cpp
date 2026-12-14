@@ -1842,14 +1842,10 @@ static void open_in_image_viewer(AppState *state, const FileRow *row)
 {
     if (!state || !row)
         return;
-    if (!gui_open_request_submit(row->path)) {
-        set_status(state, "Open request failed");
-        return;
-    }
     int pid = fork();
     if (pid == 0) {
-        exec("/bin/imageviewer.elf");
-        exit(1);
+        execl("/bin/imageviewer.elf", "imageviewer", row->path, static_cast<char *>(nullptr));
+        exit(127);
     }
     if (pid < 0) {
         set_status(state, "Launch failed");
@@ -1864,14 +1860,10 @@ static void open_in_music_player(AppState *state, const FileRow *row)
 {
     if (!state || !row)
         return;
-    if (!gui_open_request_submit(row->path)) {
-        set_status(state, "Open request failed");
-        return;
-    }
     int pid = fork();
     if (pid == 0) {
-        exec("/bin/musicplayer.elf");
-        exit(1);
+        execl("/bin/musicplayer.elf", "musicplayer", row->path, static_cast<char *>(nullptr));
+        exit(127);
     }
     if (pid < 0) {
         set_status(state, "Launch failed");

@@ -374,11 +374,10 @@ static void launch_about(Registry *reg)
         __sync_add_and_fetch(&entry->menu_command_seq, 1u);
         return;
     }
-    gui_open_request_submit("about");
     int pid = fork();
     if (pid == 0) {
-        exec("/bin/preferences.elf");
-        exit(1);
+        execl("/bin/preferences.elf", "preferences", "about", static_cast<char *>(nullptr));
+        exit(127);
     }
 }
 
@@ -394,8 +393,8 @@ static void launch_preferences(Registry *reg)
     }
     int pid = fork();
     if (pid == 0) {
-        exec("/bin/preferences.elf");
-        exit(1);
+        execl("/bin/preferences.elf", "preferences", static_cast<char *>(nullptr));
+        exit(127);
     }
 }
 

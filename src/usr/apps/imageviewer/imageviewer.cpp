@@ -202,13 +202,14 @@ void imageviewer_menus(App *app)
 
 } // namespace
 
-extern "C" int main()
+extern "C" int main(int argc, char **argv)
 {
     static ViewerState st = {};
-    if (gui_open_request_take(st.open_path, sizeof(st.open_path)))
+    // The file to show is the first argument (the Files app passes it).
+    if (argc > 1) {
+        strncpy(st.open_path, argv[1], sizeof(st.open_path) - 1);
         st.open_path[sizeof(st.open_path) - 1] = '\0';
-    else
-        st.open_path[0] = '\0';
+    }
 
     AppConfig config = {};
     config.title = "Image Viewer";

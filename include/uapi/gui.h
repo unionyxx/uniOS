@@ -222,13 +222,6 @@ typedef struct Registry
     char notify_title[64];
     char notify_message[128];
 
-    // Launcher -> app open request: the launcher writes open_path behind
-    // store fences and bumps open_generation, then fork/execs the viewer.
-    // The launched app takes the path at startup and clears the generation.
-    // Single slot: a second request overwrites a still-pending one.
-    volatile uint32_t open_generation;
-    char open_path[256];
-
     // Time sync status, written through gui_time_sync_publish /
     // gui_time_sync_request below. The daemon publishes time_last_sync_epoch
     // (UTC seconds, 0 = never synced) and bumps time_sync_generation; Settings

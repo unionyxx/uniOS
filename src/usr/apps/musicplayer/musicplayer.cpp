@@ -412,9 +412,10 @@ void musicplayer_menus(App *app)
 
 } // namespace
 
-extern "C" int main()
+extern "C" int main(int argc, char **argv)
 {
     static PlayerState st = {};
+    const char *open_path = argc > 1 ? argv[1] : nullptr; // the file to play
     st.player = media_player_create();
     if (!st.player)
         return 1;
@@ -422,9 +423,7 @@ extern "C" int main()
     if (!media_player_has_card(st.player))
         LOG_INFO("musicplayer", "no audio device detected");
 
-    char open_path[256];
-    if (gui_open_request_take(open_path, sizeof(open_path))) {
-        open_path[sizeof(open_path) - 1] = '\0';
+    if (open_path) {
         LOG_INFO("musicplayer", "open request: %s", open_path);
         media_player_start(st.player, open_path, 0);
     } else {
