@@ -715,6 +715,7 @@ extern "C" [[gnu::target("no-sse")]] void _start(BootInfo *boot_info)
     pci_init();
     display_late_init();
     rtc_init();
+    wallclock_init();
     input_set_screen_size((int32_t)fb->width, (int32_t)fb->height);
     BOOT_LOG("Boot stage: USB host initialization");
     usb_init();
