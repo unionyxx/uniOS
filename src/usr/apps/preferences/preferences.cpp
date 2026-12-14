@@ -1584,10 +1584,13 @@ static void preferences_event(App *app, const Event *ev)
                 break;
             }
             if (st->pointer_speed.dragging) {
-                if (widget_slider_event(&st->pointer_speed, ev, POINTER_SPEED_MAX) & WIDGET_CHANGED) {
+                // Track the value but do not apply it to the kernel yet: the
+                // slider maps absolute pointer position, and changing pointer
+                // speed mid-drag scales the very pointer doing the dragging
+                // (a feedback loop that makes the knob run away). Apply on
+                // release instead.
+                if (widget_slider_event(&st->pointer_speed, ev, POINTER_SPEED_MAX) & WIDGET_CHANGED)
                     state->input_pointer_speed = pointer_speed_to_mult(st->pointer_speed.value);
-                    input_set_pointer_speed(state->input_pointer_speed);
-                }
                 app_invalidate_all(app);
                 break;
             }
@@ -1828,8 +1831,8 @@ static void preferences_event(App *app, const Event *ev)
                 }
                 case PREF_SECTION_DEVICES: {
                     if (widget_slider_event(&st->pointer_speed, ev, POINTER_SPEED_MAX) & WIDGET_CHANGED) {
+                        // Defer the kernel apply to release (see the drag path).
                         state->input_pointer_speed = pointer_speed_to_mult(st->pointer_speed.value);
-                        input_set_pointer_speed(state->input_pointer_speed);
                         app_invalidate_all(app);
                         break;
                     }
@@ -1871,8 +1874,10 @@ static void preferences_event(App *app, const Event *ev)
                 break;
             }
             if (st->pointer_speed.dragging) {
-                if (widget_slider_event(&st->pointer_speed, ev, POINTER_SPEED_MAX) & WIDGET_CLICKED)
+                if (widget_slider_event(&st->pointer_speed, ev, POINTER_SPEED_MAX) & WIDGET_CLICKED) {
+                    input_set_pointer_speed(state->input_pointer_speed);
                     apply_settings(state, registry, "Pointer speed updated", "Pointer speed applied for this session");
+                }
                 app_invalidate_all(app);
                 break;
             }
