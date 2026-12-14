@@ -1,10 +1,9 @@
 #include "ntp.h"
 
+#include <string.h>
+#include <sys/socket.h>
 #include <uapi/syscalls.h>
-
-#include "socket.h"
-#include "string.h"
-#include "unistd.h"
+#include <unistd.h>
 
 #define NTP_PACKET_SIZE 48
 #define NTP_UNIX_OFFSET 2208988800ULL // seconds between 1900 and 1970 epochs
@@ -39,6 +38,12 @@ int ntp_query(const char *server, uint64_t *utc_epoch)
     if (sock < 0)
         return -1;
 
+    // One receive per attempt: it gives up on its own after the timeout.
+    struct timeval timeout;
+    timeout.tv_sec = NTP_TIMEOUT_MS / 1000;
+    timeout.tv_usec = (NTP_TIMEOUT_MS % 1000) * 1000;
+    setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout));
+
     struct sockaddr_in dest;
     memset(&dest, 0, sizeof(dest));
     dest.sin_family = AF_INET;
@@ -61,31 +66,32 @@ int ntp_query(const char *server, uint64_t *utc_epoch)
             break; // send failure means no usable network; retrying cannot help
 
         const uint64_t sent_tick = get_ticks();
-        const uint64_t deadline = sent_tick + NTP_TIMEOUT_MS;
-        while (get_ticks() < deadline) {
-            struct sockaddr_in src;
-            socklen_t src_len = sizeof(src);
-            const int n = recvfrom(sock, reply, sizeof(reply), 0, (struct sockaddr *)&src, &src_len);
-            if (n >= NTP_PACKET_SIZE && (reply[0] & 7u) == 4 && reply[1] >= 1 && reply[1] <= 15 &&
-                ntp_read32(reply + 24) == nonce_sec && ntp_read32(reply + 28) == nonce_frac) {
-                const uint32_t sec = ntp_read32(reply + 40);
-                const uint32_t frac = ntp_read32(reply + 44);
-                // sec 0 is a kiss-o'-death / unsynchronized server: reject.
-                if (sec > NTP_UNIX_OFFSET) {
-                    uint64_t epoch = (uint64_t)sec - NTP_UNIX_OFFSET + (frac >= 0x80000000u ? 1u : 0u);
-                    epoch += (get_ticks() - sent_tick) / 2000u; // half the RTT
-                    if (epoch >= 946684800ULL && epoch < 4102444800ULL) {
-                        closesocket(sock);
-                        *utc_epoch = epoch;
-                        return 0;
-                    }
+        struct sockaddr_in src;
+        socklen_t src_len = sizeof(src);
+        const int n = recvfrom(sock, reply, sizeof(reply), 0, (struct sockaddr *)&src, &src_len);
+        if (n < NTP_PACKET_SIZE)
+            continue; // timed out, interrupted, or a short datagram
+
+        // The nonce came back as the originate timestamp: this answers
+        // this request, not an earlier one.
+        if ((reply[0] & 7u) == 4 && reply[1] >= 1 && reply[1] <= 15 && ntp_read32(reply + 24) == nonce_sec &&
+            ntp_read32(reply + 28) == nonce_frac) {
+            const uint32_t sec = ntp_read32(reply + 40);
+            const uint32_t frac = ntp_read32(reply + 44);
+            // sec 0 is a kiss-o'-death / unsynchronized server: reject.
+            if (sec > NTP_UNIX_OFFSET) {
+                uint64_t epoch = (uint64_t)sec - NTP_UNIX_OFFSET + (frac >= 0x80000000u ? 1u : 0u);
+                epoch += (get_ticks() - sent_tick) / 2000u; // half the RTT
+                if (epoch >= 946684800ULL && epoch < 4102444800ULL) {
+                    close(sock);
+                    *utc_epoch = epoch;
+                    return 0;
                 }
             }
-            sleep_ms(20);
         }
     }
 
-    closesocket(sock);
+    close(sock);
     return -1;
 }
 

@@ -10,6 +10,7 @@
 #include <kernel/user_ptr.h>
 #include <libk/kstring.h>
 #include <uapi/errno.h>
+#include <uapi/poll.h>
 
 #define STAC()                                                                                                         \
     do {                                                                                                               \
@@ -221,6 +222,112 @@ static bool epoll_recheck(void *raw)
     return scheduler_poll_generation() != ctx->poll_gen;
 }
 
+// The leaf lock of every poll wait (poll and epoll share one queue).
+static Spinlock g_poll_wait_lock = SPINLOCK_INIT;
+
+// Parks the caller until something pollable changes (the poll generation
+// moves), an event arrives, a signal is pending, or `deadline_ticks` passes
+// (0: no deadline). `poll_gen` is the generation the caller observed before
+// deciding to wait; the recheck compares against it, so a change between
+// the caller's scan and the park is never slept over. Returns 0 to look
+// again (also after the deadline), -EINTR, or -ENOMEM when the deadline
+// could not be registered.
+[[nodiscard]] static int64_t poll_park(Process *current, uint64_t poll_gen, uint64_t deadline_ticks)
+{
+    if (!event_empty(current->event_queue))
+        return 0;
+    if (scheduler_signal_pending(current))
+        return -EINTR;
+    // The wait queue has no native timeout: register this waiter's deadline
+    // in the timed-wait registry so the tick walker wakes us when it
+    // expires. The entry is kept until we actually park (the walker
+    // re-checks), so arming before the queue push cannot lose the timeout.
+    // A refused registration must fail the wait: parking without a deadline
+    // would sleep past the timeout on a quiet system with nothing to wake us.
+    if (deadline_ticks != 0 && !scheduler_note_epoll_deadline(current, deadline_ticks))
+        return -ENOMEM;
+
+    // Queued sleep with a lost-wakeup guard: if a pollable object changed
+    // state (or an event arrived) between the caller's scan and the queue
+    // push, the recheck sees it and we never sleep.
+    EpollRecheckCtx recheck_ctx = {current, poll_gen};
+    const uint64_t wait_flags = spinlock_acquire_irqsave(&g_poll_wait_lock);
+    scheduler_wait_rechecked(&g_epoll_wait_queue, &g_poll_wait_lock, epoll_recheck, &recheck_ctx);
+    // scheduler_wait re-acquires the leaf lock before returning, so it must
+    // be released the same way (interrupts still off), and the caller's
+    // interrupt state restored afterwards.
+    spinlock_release(&g_poll_wait_lock);
+    interrupts_restore(wait_flags);
+    // The wait ended (event, poll wake, signal or the deadline walker): drop
+    // this registration before the next one can be armed. A lingering entry
+    // makes the next arm fail and could mark a later, unrelated blocked
+    // wait of this process as a timeout.
+    scheduler_clear_wake_deadline(current);
+    return 0;
+}
+
+[[nodiscard]] static uint64_t poll_deadline(int timeout_ms)
+{
+    if (timeout_ms <= 0)
+        return 0;
+    const uint64_t ticks = (static_cast<uint64_t>(timeout_ms) * timer_get_frequency()) / 1000;
+    return timer_get_ticks() + (ticks == 0 ? 1 : ticks);
+}
+
+// poll(2) on kernel memory: fills revents and answers how many descriptors
+// have any, 0 when the timeout passed first, or -errno.
+[[nodiscard]] int64_t poll_fds(struct pollfd *fds, nfds_t nfds, int timeout)
+{
+    Process *current = process_get_current();
+    if (!current)
+        return -EBADF;
+
+    const uint64_t deadline = poll_deadline(timeout);
+    while (true) {
+        // The generation is read before the scan: a change after this point
+        // moves it, and the park's recheck then returns at once.
+        const uint64_t poll_gen = scheduler_poll_generation();
+        int ready = 0;
+        for (nfds_t i = 0; i < nfds; i++) {
+            fds[i].revents = 0;
+            if (fds[i].fd < 0)
+                continue; // negative fds are skipped
+            File *file = fd_get(fds[i].fd);
+            if (!file || !file->vnode) {
+                fds[i].revents = POLLNVAL;
+                ready++;
+                if (file)
+                    file_release(file);
+                continue;
+            }
+            // The normal read/write bands are the in/out events here.
+            uint32_t wanted = 0;
+            if (fds[i].events & (POLLIN | POLLRDNORM))
+                wanted |= EPOLLIN;
+            if (fds[i].events & (POLLOUT | POLLWRNORM))
+                wanted |= EPOLLOUT;
+            uint32_t occurred = 0;
+            vfs_file_poll(file, wanted, &occurred);
+            file_release(file);
+            fds[i].revents = static_cast<short>(occurred);
+            if (occurred != 0)
+                ready++;
+        }
+
+        if (ready != 0 || timeout == 0)
+            return ready;
+        const int64_t parked = poll_park(current, poll_gen, deadline);
+        if (parked != 0)
+            return parked;
+        // A queued event ends the wait with nothing to report, as epoll
+        // does, so the caller can go and process it.
+        if (!event_empty(current->event_queue))
+            return 0;
+        if (deadline != 0 && static_cast<int64_t>(timer_get_ticks() - deadline) >= 0)
+            return 0;
+    }
+}
+
 int64_t sys_epoll_wait(int epfd, struct epoll_event *events, int maxevents, int timeout)
 {
     if (maxevents <= 0)
@@ -239,7 +346,7 @@ int64_t sys_epoll_wait(int epfd, struct epoll_event *events, int maxevents, int 
         return -EBADF;
     auto *inst = static_cast<EpollInstance *>(ep_file->vnode->fs_data);
 
-    uint64_t start_ticks = timer_get_ticks();
+    const uint64_t deadline = poll_deadline(timeout);
     int num_ready = 0;
 
     while (true) {
@@ -266,57 +373,61 @@ int64_t sys_epoll_wait(int epfd, struct epoll_event *events, int maxevents, int 
         }
         spinlock_release_irqrestore(&inst->lock, inst_flags);
 
-        if (num_ready > 0 || timeout == 0 || !event_empty(current->event_queue)) {
+        if (num_ready > 0 || timeout == 0)
             break;
-        }
-
-        // A pending signal must break the block: otherwise a process parked
-        // on a quiet epoll set could sleep through a handler (or its own
-        // death) until some unrelated wake. The signal is delivered on the
-        // return-to-user path.
-        if (scheduler_signal_pending(current)) {
+        // A pending signal breaks the block: it is delivered on the return
+        // to user mode.
+        const int64_t parked = poll_park(current, poll_gen, deadline);
+        if (parked == -EINTR) {
             num_ready = -EINTR;
             break;
         }
-
-        if (timeout > 0) {
-            const uint64_t ticks_passed = timer_get_ticks() - start_ticks;
-            const uint64_t ticks_to_wait = (static_cast<uint64_t>(timeout) * timer_get_frequency()) / 1000;
-            if (ticks_passed >= ticks_to_wait) {
-                break;
-            }
-            // The wait queue has no native timeout: register this waiter's
-            // deadline in the timed-wait registry so the tick walker wakes
-            // us when it expires. The entry is kept until we actually park
-            // (the walker re-checks), so arming before the queue push
-            // cannot lose the timeout. A refused registration must fail the
-            // wait: parking without a deadline would sleep past the timeout
-            // on a quiet system with nothing to wake us.
-            if (!scheduler_note_epoll_deadline(current, start_ticks + ticks_to_wait)) {
-                num_ready = -ENOMEM;
-                break;
-            }
+        if (parked != 0) {
+            num_ready = parked;
+            break;
         }
-
-        // Queued sleep with a lost-wakeup guard: if a pollable object changed
-        // state (or an event arrived) between the scan above and the queue
-        // push, the recheck sees it and we never sleep.
-        EpollRecheckCtx recheck_ctx = {current, poll_gen};
-        const uint64_t wait_flags = spinlock_acquire_irqsave(&inst->lock);
-        scheduler_wait_rechecked(&g_epoll_wait_queue, &inst->lock, epoll_recheck, &recheck_ctx);
-        // scheduler_wait re-acquires the leaf lock before returning, so it
-        // must be released the same way (interrupts still off), and the
-        // caller's interrupt state restored afterwards.
-        spinlock_release(&inst->lock);
-        interrupts_restore(wait_flags);
-        // The wait ended (event, poll wake, signal or the deadline walker):
-        // drop this iteration's registration before the loop can re-arm or
-        // exit, mirroring the futex path's clear. A lingering entry makes the
-        // next arm fail and could mark a later, unrelated blocked wait of
-        // this process as a timeout.
-        scheduler_clear_wake_deadline(current);
+        if (!event_empty(current->event_queue))
+            break;
+        if (deadline != 0 && static_cast<int64_t>(timer_get_ticks() - deadline) >= 0)
+            break;
     }
 
     file_release(ep_file);
     return num_ready;
+}
+
+int64_t sys_poll(struct pollfd *fds, nfds_t nfds, int timeout)
+{
+    if (nfds > 1024)
+        return -EINVAL;
+    const size_t bytes = static_cast<size_t>(nfds) * sizeof(struct pollfd);
+    if (nfds != 0 && !validate_user_ptr(fds, bytes, true))
+        return -EFAULT;
+
+    // The array is bounced, and only the revents come back: a descriptor the
+    // caller closes meanwhile cannot make the kernel write anywhere new.
+    auto *copy = static_cast<struct pollfd *>(malloc(bytes ? bytes : 1));
+    if (!copy)
+        return -ENOMEM;
+    if (nfds != 0) {
+        KSTAC();
+        const bool ok = safe_copy_from_user(copy, fds, bytes);
+        KCLAC();
+        if (!ok) {
+            free(copy);
+            return -EFAULT;
+        }
+    }
+    const int64_t ready = poll_fds(copy, nfds, timeout);
+    if (ready != -ENOMEM && nfds != 0) {
+        KSTAC();
+        for (nfds_t i = 0; i < nfds; i++) {
+            const bool ok = safe_copy_to_user(&fds[i].revents, &copy[i].revents, sizeof(fds[i].revents));
+            if (!ok)
+                break;
+        }
+        KCLAC();
+    }
+    free(copy);
+    return ready;
 }

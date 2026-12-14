@@ -4,6 +4,7 @@
 #include <kernel/net/ipv4.h>
 #include <kernel/net/net.h>
 #include <kernel/net/udp.h>
+#include <kernel/scheduler.h>
 #include <kernel/sync/spinlock.h>
 
 static UdpSocket sockets[UDP_MAX_SOCKETS];
@@ -124,6 +125,7 @@ void udp_receive(const void *data, uint16_t length, uint32_t src_ip, uint32_t ds
             sockets[i].rx_ready = true;
 
             spinlock_release_irqrestore(&udp_table_lock, tbl_flags);
+            scheduler_note_poll_event(); // a datagram is waiting
             return;
         }
     }
@@ -297,6 +299,26 @@ int udp_recvfrom(int sock, void *buffer, uint16_t max_len, uint32_t *src_ip, uin
     sockets[sock].rx_ready = false;
     spinlock_release_irqrestore(&udp_table_lock, flags);
     return len;
+}
+
+bool udp_has_packet(int sock)
+{
+    if (sock < 0 || sock >= UDP_MAX_SOCKETS)
+        return false;
+    uint64_t flags = spinlock_acquire_irqsave(&udp_table_lock);
+    const bool ready = sockets[sock].in_use && sockets[sock].rx_ready;
+    spinlock_release_irqrestore(&udp_table_lock, flags);
+    return ready;
+}
+
+uint16_t udp_local_port(int sock)
+{
+    if (sock < 0 || sock >= UDP_MAX_SOCKETS)
+        return 0;
+    uint64_t flags = spinlock_acquire_irqsave(&udp_table_lock);
+    const uint16_t port = sockets[sock].in_use ? sockets[sock].port : 0;
+    spinlock_release_irqrestore(&udp_table_lock, flags);
+    return port;
 }
 
 void udp_close(int sock)

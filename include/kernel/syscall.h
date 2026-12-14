@@ -59,8 +59,6 @@ void signal_send_locked(Process *p, int sig);
 // Returns false on protected/invalid ranges.
 [[nodiscard]] bool munmap_process_range(Process *p, uint64_t addr, size_t length);
 
-[[nodiscard]] int64_t sys_socket_state(uint64_t handle);
-
 // Start `path` as a new process of the calling task. argv and envp are
 // kernel arrays of kernel strings (a null argv names the program by its
 // path). Returns the child's pid, or -errno.

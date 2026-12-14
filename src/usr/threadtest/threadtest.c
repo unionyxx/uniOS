@@ -11,6 +11,7 @@
 #include <elf.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -18,6 +19,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/auxv.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <uapi/fs.h>
@@ -42,6 +44,10 @@
 
 #define SELF_PATH "/bin/threadtest.elf"
 #define EXEC_MARKER "UNIOS-exec-check"
+
+/* The kernel net self-test's HTTP server on the slirp host. */
+#define NET_TEST_HOST "10.0.2.2"
+#define NET_TEST_PORT 8931
 
 /* ---- create: plain return through the exit shim, join collects the return
  * value, and an fd the thread opened stays usable for the leader (the fd
@@ -1001,6 +1007,195 @@ static bool scenario_exec(void)
     return true;
 }
 
+/* ---- net: sockets as descriptors. Only a boot with a network runs it; the
+ * others report SKIP. The slirp host either answers the test HTTP server's
+ * port or refuses it, and both outcomes are checked all the way. */
+
+static bool g_net_skipped;
+
+static bool wait_for_network(void)
+{
+    NetStatus status;
+    for (uint32_t waited = 0; waited < 10000; waited += 50) {
+        if (net_status(&status) == 0 && status.configured && status.ip != 0)
+            return true;
+        sleep_ms(50);
+    }
+    return false;
+}
+
+static bool scenario_net(void)
+{
+    NetStatus status;
+    if (net_status(&status) != 0 || status.nic == NET_NIC_NONE || !wait_for_network()) {
+        g_net_skipped = true;
+        return true;
+    }
+
+    struct sockaddr_in host;
+    memset(&host, 0, sizeof(host));
+    host.sin_family = AF_INET;
+    host.sin_port = htons(NET_TEST_PORT);
+    host.sin_addr.s_addr = inet_addr(NET_TEST_HOST);
+    char response[512];
+
+    /* A blocking connect either reaches the server and exchanges a
+     * request, or is refused by the host. */
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) {
+        LOG_ERROR(LOG_SCOPE, "scenario net: stream socket failed, errno %d", errno);
+        return false;
+    }
+    if (connect(fd, (struct sockaddr *)&host, sizeof(host)) != 0) {
+        if (errno != ECONNREFUSED) {
+            LOG_ERROR(LOG_SCOPE, "scenario net: connect failed, errno %d", errno);
+            return false;
+        }
+    } else {
+        struct sockaddr_in peer;
+        struct sockaddr_in me;
+        socklen_t peer_len = sizeof(peer);
+        socklen_t me_len = sizeof(me);
+        memset(&peer, 0, sizeof(peer));
+        memset(&me, 0, sizeof(me));
+        if (getpeername(fd, (struct sockaddr *)&peer, &peer_len) != 0 || peer_len != sizeof(peer) ||
+            peer.sin_addr.s_addr != host.sin_addr.s_addr || peer.sin_port != host.sin_port) {
+            LOG_ERROR(LOG_SCOPE, "scenario net: peer address wrong, errno %d", errno);
+            return false;
+        }
+        if (getsockname(fd, (struct sockaddr *)&me, &me_len) != 0 || me_len != sizeof(me) ||
+            me.sin_addr.s_addr != status.ip || me.sin_port == 0) {
+            LOG_ERROR(LOG_SCOPE, "scenario net: local address wrong, errno %d", errno);
+            return false;
+        }
+
+        static const char request[] = "GET /hello.txt HTTP/1.0\r\n\r\n";
+        if (send(fd, request, sizeof(request) - 1, 0) != (ssize_t)(sizeof(request) - 1)) {
+            LOG_ERROR(LOG_SCOPE, "scenario net: send failed, errno %d", errno);
+            return false;
+        }
+        /* recv blocks until data arrives, then answers 0 at the end. */
+        ssize_t total = 0;
+        for (;;) {
+            ssize_t n = recv(fd, response + total, sizeof(response) - 1 - (size_t)total, 0);
+            if (n < 0) {
+                LOG_ERROR(LOG_SCOPE, "scenario net: receive failed, errno %d", errno);
+                return false;
+            }
+            if (n == 0)
+                break;
+            total += n;
+        }
+        response[total] = '\0';
+        if (strncmp(response, "HTTP/1.", 7) != 0 || strstr(response, "200") == NULL) {
+            LOG_ERROR(LOG_SCOPE, "scenario net: unexpected status line, %d bytes", (int)total);
+            return false;
+        }
+        if (shutdown(fd, SHUT_RDWR) != 0) {
+            LOG_ERROR(LOG_SCOPE, "scenario net: shutdown failed, errno %d", errno);
+            return false;
+        }
+    }
+    close(fd);
+
+    /* A non-blocking connect answers EINPROGRESS at once; poll then says
+     * the socket is writable (connected) or in error, and SO_ERROR names
+     * the outcome once. */
+    fd = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0);
+    if (fd < 0) {
+        LOG_ERROR(LOG_SCOPE, "scenario net: nonblocking socket failed, errno %d", errno);
+        return false;
+    }
+    errno = 0;
+    if (connect(fd, (struct sockaddr *)&host, sizeof(host)) != 0 && errno != EINPROGRESS) {
+        LOG_ERROR(LOG_SCOPE, "scenario net: nonblocking connect failed, errno %d", errno);
+        return false;
+    }
+    struct pollfd pfd;
+    pfd.fd = fd;
+    pfd.events = POLLOUT;
+    pfd.revents = 0;
+    if (poll(&pfd, 1, 5000) != 1 || (pfd.revents & POLLOUT) == 0) {
+        LOG_ERROR(LOG_SCOPE, "scenario net: poll revents %d", pfd.revents);
+        return false;
+    }
+    int error = -1;
+    socklen_t option_len = sizeof(error);
+    if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &option_len) != 0 || (error != 0 && error != ECONNREFUSED)) {
+        LOG_ERROR(LOG_SCOPE, "scenario net: pending error %d, errno %d", error, errno);
+        return false;
+    }
+    const int outcome = error;
+    if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &option_len) != 0 || error != 0) {
+        LOG_ERROR(LOG_SCOPE, "scenario net: the pending error was not cleared, now %d", error);
+        return false;
+    }
+    /* Not blocking either way: a connected socket takes a byte, a refused
+     * one reports that it has no connection. */
+    errno = 0;
+    const ssize_t sent = send(fd, "x", 1, MSG_NOSIGNAL);
+    if ((outcome == 0 && sent != 1) || (outcome != 0 && (sent != -1 || errno == EAGAIN))) {
+        LOG_ERROR(LOG_SCOPE, "scenario net: nonblocking send answered %d, errno %d", (int)sent, errno);
+        return false;
+    }
+    close(fd);
+
+    /* A datagram socket: a receive timeout, and close() closing it. */
+    fd = socket(AF_INET, SOCK_DGRAM, 0);
+    if (fd < 0) {
+        LOG_ERROR(LOG_SCOPE, "scenario net: datagram socket failed, errno %d", errno);
+        return false;
+    }
+    struct timeval timeout;
+    timeout.tv_sec = 0;
+    timeout.tv_usec = 100000;
+    if (setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) != 0) {
+        LOG_ERROR(LOG_SCOPE, "scenario net: receive timeout rejected, errno %d", errno);
+        return false;
+    }
+    errno = 0;
+    if (recv(fd, response, sizeof(response), 0) != -1 || errno != EAGAIN) {
+        LOG_ERROR(LOG_SCOPE, "scenario net: the datagram timeout did not fire, errno %d", errno);
+        return false;
+    }
+    /* Nothing listens there: the send still leaves (UDP is connectionless). */
+    struct sockaddr_in discard = host;
+    discard.sin_port = htons(9);
+    if (sendto(fd, "x", 1, 0, (struct sockaddr *)&discard, sizeof(discard)) != 1) {
+        LOG_ERROR(LOG_SCOPE, "scenario net: datagram send failed, errno %d", errno);
+        return false;
+    }
+    close(fd);
+
+    /* A listener: bind, listen, its name, a non-blocking accept with nothing
+     * waiting, and close. */
+    fd = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0);
+    struct sockaddr_in local;
+    memset(&local, 0, sizeof(local));
+    local.sin_family = AF_INET;
+    local.sin_addr.s_addr = status.ip;
+    local.sin_port = 0;
+    socklen_t local_len = sizeof(local);
+    if (fd < 0 || bind(fd, (struct sockaddr *)&local, sizeof(local)) != 0 || listen(fd, 4) != 0 ||
+        getsockname(fd, (struct sockaddr *)&local, &local_len) != 0 || local.sin_port == 0) {
+        LOG_ERROR(LOG_SCOPE, "scenario net: listener setup failed, errno %d", errno);
+        return false;
+    }
+    int accept_flag = 0;
+    socklen_t flag_len = sizeof(accept_flag);
+    if (getsockopt(fd, SOL_SOCKET, SO_ACCEPTCONN, &accept_flag, &flag_len) != 0 || accept_flag != 1) {
+        LOG_ERROR(LOG_SCOPE, "scenario net: the listener does not report accepting, flag %d", accept_flag);
+        return false;
+    }
+    errno = 0;
+    if (accept(fd, NULL, NULL) != -1 || errno != EAGAIN) {
+        LOG_ERROR(LOG_SCOPE, "scenario net: a nonblocking listener did not answer EAGAIN, errno %d", errno);
+        return false;
+    }
+    close(fd);
+    return true;
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 6 && strcmp(argv[5], EXEC_MARKER) == 0)
@@ -1014,12 +1209,15 @@ int main(int argc, char **argv)
     const bool tls_ok = scenario_tls();
     const bool wavprobe_ok = scenario_wavprobe();
     const bool exec_ok = scenario_exec();
+    const bool net_ok = scenario_net();
 
     LOG_INFO(LOG_SCOPE,
-             "thread self-test summary: create=%s mutex=%s cond=%s join=%s detach=%s tls=%s wavprobe=%s exec=%s",
+             "thread self-test summary: create=%s mutex=%s cond=%s join=%s detach=%s tls=%s wavprobe=%s exec=%s net=%s",
              create_ok ? "PASS" : "FAIL", mutex_ok ? "PASS" : "FAIL", cond_ok ? "PASS" : "FAIL",
              join_ok ? "PASS" : "FAIL", detach_ok ? "PASS" : "FAIL", tls_ok ? "PASS" : "FAIL",
-             wavprobe_ok ? "PASS" : "FAIL", exec_ok ? "PASS" : "FAIL");
+             wavprobe_ok ? "PASS" : "FAIL", exec_ok ? "PASS" : "FAIL",
+             net_ok ? (g_net_skipped ? "SKIP" : "PASS") : "FAIL");
 
-    return (create_ok && mutex_ok && cond_ok && join_ok && detach_ok && tls_ok && wavprobe_ok && exec_ok) ? 0 : 1;
+    return (create_ok && mutex_ok && cond_ok && join_ok && detach_ok && tls_ok && wavprobe_ok && exec_ok && net_ok) ? 0
+                                                                                                                    : 1;
 }

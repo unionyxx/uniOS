@@ -162,6 +162,24 @@ static void tcp_socket_reset(TcpSocket *s)
     s->ctrl.pending = false;
     s->want_close = false;
     s->pending_ack = false;
+    s->owned = false;
+    s->dead = TCP_DEAD_NONE;
+}
+
+// The connection ended without its user closing it. A descriptor owns some
+// sockets: those keep their slot, CLOSED, until the descriptor is closed,
+// so the owner can still learn how the connection ended (tcp_dead_reason).
+// Anything else gives the slot back at once.
+static void tcp_socket_terminate(TcpSocket *s, uint8_t reason)
+{
+    const bool owned = s->owned;
+    tcp_socket_reset(s);
+    if (!owned)
+        return;
+    s->in_use = true;
+    s->owned = true;
+    s->dead = reason;
+    scheduler_note_poll_event(); // its descriptor now reports error or hangup
 }
 
 void tcp_init()
@@ -555,7 +573,7 @@ void tcp_receive(const void *data, uint16_t length, uint32_t src_ip, uint32_t ds
         // receive edge, and never let an RST reset a listener — otherwise one
         // spoofed/off-window segment tears down the connection.
         if (sock->state != TCP_LISTEN && seq == sock->ack_num)
-            tcp_socket_reset(sock);
+            tcp_socket_terminate(sock, TCP_DEAD_RESET);
         // Entry state, not sock_flags — see the comment at the sock-lock
         // acquisition above.
         spinlock_release_irqrestore(&sock->lock, global_flags);
@@ -746,6 +764,10 @@ void tcp_receive(const void *data, uint16_t length, uint32_t src_ip, uint32_t ds
 
     spinlock_release_irqrestore(&sock->lock, global_flags);
     (void)dst_ip;
+    // The segment changed what poll() and epoll report for this socket: a
+    // handshake completed, data arrived, the peer closed, or an ack freed
+    // room to send.
+    scheduler_note_poll_event();
 }
 
 int tcp_socket()
@@ -835,10 +857,10 @@ int tcp_accept(int sock)
     return -1;
 }
 
-bool tcp_connect(int sock, uint32_t dst_ip, uint16_t dst_port, bool *refused)
+// The first half of a connect: routes to the peer and sends the SYN. The
+// slot stays allocated on a failure so connect can be retried.
+bool tcp_connect_start(int sock, uint32_t dst_ip, uint16_t dst_port)
 {
-    if (refused)
-        *refused = false;
     if (sock < 0 || sock >= TCP_MAX_SOCKETS || dst_ip == 0 || dst_port == 0) {
         return false;
     }
@@ -859,6 +881,7 @@ bool tcp_connect(int sock, uint32_t dst_ip, uint16_t dst_port, bool *refused)
     }
 
     TcpSocket *s = &sockets[sock];
+    const bool owned = s->owned;
     s->remote_ip = dst_ip;
     s->remote_port = dst_port;
 
@@ -874,8 +897,6 @@ bool tcp_connect(int sock, uint32_t dst_ip, uint16_t dst_port, bool *refused)
         spinlock_release_irqrestore(&s->lock, flags);
         return false;
     }
-    const uint32_t close_seq_at_start = s->close_seq;
-    s->local_port = ephem_port;
     s->seq_num = tcp_generate_isn(net_get_ip(), dst_ip, ephem_port, dst_port);
     // Data space begins after the SYN; the SYN itself rides the control
     // segment until the SYN-ACK acks it.
@@ -893,16 +914,41 @@ bool tcp_connect(int sock, uint32_t dst_ip, uint16_t dst_port, bool *refused)
     s->want_close = false;
     s->ctrl = {true, TCP_FLAG_SYN, s->seq_num, timer_get_ticks(), 0, tcpcc::INITIAL_RTO_MS};
     s->state = TCP_SYN_SENT;
+    s->local_port = ephem_port;
 
     if (!tcp_transmit(s, TCP_FLAG_SYN, s->ctrl.seq_num, 0, nullptr, 0)) {
         tcp_socket_reset(s);
         s->in_use = true; // Keep the slot allocated so connect can be retried.
+        s->owned = owned;
         spinlock_release_irqrestore(&s->lock, flags);
         return false;
     }
+    spinlock_release_irqrestore(&s->lock, flags);
+    return true;
+}
 
-    uint64_t start = timer_get_ticks();
-    uint64_t timeout = (5000 * timer_get_frequency()) / 1000; // 5 seconds
+// The second half: waits for the handshake. On failure *refused (when
+// non-null) says whether the peer reset it (nothing listening) rather than
+// the handshake timing out.
+bool tcp_connect_wait(int sock, bool *refused)
+{
+    if (refused)
+        *refused = false;
+    if (sock < 0 || sock >= TCP_MAX_SOCKETS) {
+        return false;
+    }
+
+    TcpSocket *s = &sockets[sock];
+    uint64_t flags = spinlock_acquire_irqsave(&s->lock);
+    if (!s->in_use) {
+        spinlock_release_irqrestore(&s->lock, flags);
+        return false;
+    }
+    const uint32_t close_seq_at_start = s->close_seq;
+    const bool owned = s->owned;
+
+    const uint64_t start = timer_get_ticks();
+    const uint64_t timeout = (5000 * timer_get_frequency()) / 1000; // 5 seconds
 
     while (s->state == TCP_SYN_SENT && (timer_get_ticks() - start) < timeout) {
         spinlock_release_irqrestore(&s->lock, flags);
@@ -923,13 +969,22 @@ bool tcp_connect(int sock, uint32_t dst_ip, uint16_t dst_port, bool *refused)
         // in_use=true leaked the slot whenever close raced connect).
         const bool closed_by_other_thread = (s->close_seq != close_seq_at_start) || !s->in_use;
         tcp_socket_reset(s);
-        if (!closed_by_other_thread)
+        if (!closed_by_other_thread) {
             s->in_use = true; // Keep the slot allocated so connect can be retried.
+            s->owned = owned;
+        }
         spinlock_release_irqrestore(&s->lock, flags);
         return false;
     }
     spinlock_release_irqrestore(&s->lock, flags);
     return true;
+}
+
+bool tcp_connect(int sock, uint32_t dst_ip, uint16_t dst_port, bool *refused)
+{
+    if (!tcp_connect_start(sock, dst_ip, dst_port))
+        return false;
+    return tcp_connect_wait(sock, refused);
 }
 
 // Buffers data into the send ring and transmits as much as the congestion
@@ -1016,6 +1071,11 @@ void tcp_close(int sock)
     }
 
     TcpSocket *s = &sockets[sock];
+    // The slot is no longer anyone's to report on: whatever ends it later
+    // (the FIN handshake finishing, a timeout) releases it.
+    s->owned = false;
+    const bool was_listening = s->state == TCP_LISTEN;
+    const uint16_t port = s->local_port;
 
     switch (s->state) {
         case TCP_ESTABLISHED:
@@ -1027,6 +1087,122 @@ void tcp_close(int sock)
         default:
             tcp_socket_reset(s);
             break;
+    }
+    spinlock_release_irqrestore(&s->lock, flags);
+
+    if (was_listening) {
+        // A closing listener takes the connections it never handed out
+        // with it; accepted ones belong to their own descriptors.
+        for (int i = 0; i < TCP_MAX_SOCKETS; i++) {
+            if (i == sock)
+                continue;
+            uint64_t i_flags = spinlock_acquire_irqsave(&sockets[i].lock);
+            if (sockets[i].in_use && !sockets[i].owned && sockets[i].local_port == port)
+                tcp_socket_reset(&sockets[i]);
+            spinlock_release_irqrestore(&sockets[i].lock, i_flags);
+        }
+    }
+}
+
+uint16_t tcp_ephemeral_port()
+{
+    return get_ephemeral_port();
+}
+
+void tcp_own(int sock)
+{
+    if (sock < 0 || sock >= TCP_MAX_SOCKETS)
+        return;
+    uint64_t flags = spinlock_acquire_irqsave(&sockets[sock].lock);
+    if (sockets[sock].in_use)
+        sockets[sock].owned = true;
+    spinlock_release_irqrestore(&sockets[sock].lock, flags);
+}
+
+bool tcp_has_data(int sock)
+{
+    if (sock < 0 || sock >= TCP_MAX_SOCKETS)
+        return false;
+    uint64_t flags = spinlock_acquire_irqsave(&sockets[sock].lock);
+    const bool has_data = sockets[sock].in_use && sockets[sock].rx_head != sockets[sock].rx_tail;
+    spinlock_release_irqrestore(&sockets[sock].lock, flags);
+    return has_data;
+}
+
+uint32_t tcp_send_space(int sock)
+{
+    if (sock < 0 || sock >= TCP_MAX_SOCKETS)
+        return 0;
+    uint64_t flags = spinlock_acquire_irqsave(&sockets[sock].lock);
+    const TcpSocket *s = &sockets[sock];
+    const bool connected = s->in_use && (s->state == TCP_ESTABLISHED || s->state == TCP_CLOSE_WAIT);
+    const uint32_t space = connected && !s->want_close ? TCP_TX_BUFFER_SIZE - tx_buffered(s) : 0;
+    spinlock_release_irqrestore(&sockets[sock].lock, flags);
+    return space;
+}
+
+bool tcp_at_eof(int sock)
+{
+    if (sock < 0 || sock >= TCP_MAX_SOCKETS)
+        return false;
+    uint64_t flags = spinlock_acquire_irqsave(&sockets[sock].lock);
+    const TcpSocket *s = &sockets[sock];
+    // The peer's FIN moved the state on past ESTABLISHED on the receiving
+    // side; the stream is at its end once everything before it was read.
+    const bool peer_closed = s->state == TCP_CLOSE_WAIT || s->state == TCP_FIN_WAIT_1 || s->state == TCP_FIN_WAIT_2 ||
+                             s->state == TCP_CLOSING || s->state == TCP_LAST_ACK || s->state == TCP_TIME_WAIT;
+    const bool at_eof = s->in_use && peer_closed && s->rx_head == s->rx_tail;
+    spinlock_release_irqrestore(&sockets[sock].lock, flags);
+    return at_eof;
+}
+
+uint8_t tcp_dead_reason(int sock)
+{
+    if (sock < 0 || sock >= TCP_MAX_SOCKETS)
+        return TCP_DEAD_NONE;
+    uint64_t flags = spinlock_acquire_irqsave(&sockets[sock].lock);
+    const uint8_t reason = sockets[sock].in_use ? sockets[sock].dead : TCP_DEAD_NONE;
+    spinlock_release_irqrestore(&sockets[sock].lock, flags);
+    return reason;
+}
+
+void tcp_get_peer(int sock, uint32_t *ip, uint16_t *port)
+{
+    if (ip)
+        *ip = 0;
+    if (port)
+        *port = 0;
+    if (sock < 0 || sock >= TCP_MAX_SOCKETS)
+        return;
+    uint64_t flags = spinlock_acquire_irqsave(&sockets[sock].lock);
+    if (sockets[sock].in_use) {
+        if (ip)
+            *ip = sockets[sock].remote_ip;
+        if (port)
+            *port = sockets[sock].remote_port;
+    }
+    spinlock_release_irqrestore(&sockets[sock].lock, flags);
+}
+
+uint16_t tcp_local_port(int sock)
+{
+    if (sock < 0 || sock >= TCP_MAX_SOCKETS)
+        return 0;
+    uint64_t flags = spinlock_acquire_irqsave(&sockets[sock].lock);
+    const uint16_t port = sockets[sock].in_use ? sockets[sock].local_port : 0;
+    spinlock_release_irqrestore(&sockets[sock].lock, flags);
+    return port;
+}
+
+void tcp_shutdown_send(int sock)
+{
+    if (sock < 0 || sock >= TCP_MAX_SOCKETS)
+        return;
+    uint64_t flags = spinlock_acquire_irqsave(&sockets[sock].lock);
+    TcpSocket *s = &sockets[sock];
+    if (s->in_use && (s->state == TCP_ESTABLISHED || s->state == TCP_CLOSE_WAIT)) {
+        s->want_close = true;
+        tcp_send_fin_if_drained(s);
     }
     spinlock_release_irqrestore(&s->lock, flags);
 }
@@ -1066,7 +1242,7 @@ void tcp_poll()
 
         // TIME_WAIT expiry: release the socket after a quiet period.
         if (s->state == TCP_TIME_WAIT && now - s->last_activity >= ms_to_ticks(TCP_TIME_WAIT_MS)) {
-            tcp_socket_reset(s);
+            tcp_socket_terminate(s, TCP_DEAD_CLOSED);
             spinlock_release_irqrestore(&s->lock, flags);
             continue;
         }
@@ -1075,7 +1251,7 @@ void tcp_poll()
         if (s->ctrl.pending && now - s->ctrl.sent_time >= ms_to_ticks(s->ctrl.rto_ms)) {
             if (s->ctrl.retries >= TCP_CTRL_MAX_RETRIES) {
                 DEBUG_WARN("tcp: control segment timeout on socket %d, closing", i);
-                tcp_socket_reset(s);
+                tcp_socket_terminate(s, TCP_DEAD_TIMEOUT);
                 spinlock_release_irqrestore(&s->lock, flags);
                 continue;
             }
@@ -1091,7 +1267,7 @@ void tcp_poll()
             if (oldest && now - oldest->sent_time >= ms_to_ticks(s->rtt.rto_ms)) {
                 if (s->rto_retries >= TCP_RTO_MAX_RETRIES) {
                     DEBUG_WARN("tcp: max retries reached for socket %d, closing", i);
-                    tcp_socket_reset(s);
+                    tcp_socket_terminate(s, TCP_DEAD_TIMEOUT);
                     spinlock_release_irqrestore(&s->lock, flags);
                     continue;
                 }

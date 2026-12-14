@@ -18,6 +18,20 @@
 #define SYS_DUP 32
 #define SYS_YIELD 24
 #define SYS_GETPID 39
+
+/* Sockets: Linux x86-64 numbers. A socket is a file descriptor. */
+#define SYS_SOCKET 41
+#define SYS_CONNECT 42
+#define SYS_ACCEPT 43
+#define SYS_SENDTO 44
+#define SYS_RECVFROM 45
+#define SYS_SHUTDOWN 48
+#define SYS_BIND 49
+#define SYS_LISTEN 50
+#define SYS_GETSOCKNAME 51
+#define SYS_GETPEERNAME 52
+#define SYS_SETSOCKOPT 54
+#define SYS_GETSOCKOPT 55
 #define SYS_SETPGID 109
 #define SYS_SETSID 112
 #define SYS_GETPGID 121
@@ -63,19 +77,11 @@
 #define SYS_GETTID 186
 #define SYS_GETDENTS64 217
 
-#define SYS_SOCKET 220
-#define SYS_BIND 221
-#define SYS_SENDTO 222
-#define SYS_RECVFROM 223
 #define SYS_RENAME 224
 #define SYS_RMDIR 225
 #define SYS_GETVOLUMES 226
 #define SYS_STORAGE_GET_MODE 227
 #define SYS_STORAGE_SET_MODE 228
-#define SYS_CONNECT 229
-#define SYS_SEND 230
-#define SYS_RECV 233
-#define SYS_CLOSESOCKET 234
 #define SYS_RESOLVE 235
 #define SYS_GETRANDOM 236
 
@@ -151,7 +157,6 @@
 
 /* Network status (extended: return negative errno). */
 #define SYS_NET_STATUS 293
-#define SYS_SOCKET_STATE 294
 #define SYS_PING 295
 #define SYS_NET_RENEW 296
 

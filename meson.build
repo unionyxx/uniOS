@@ -84,6 +84,9 @@ endif
 if not kernel_source_paths.contains('src/kernel/tests/process_group_tests.cpp')
   kernel_source_paths += ['src/kernel/tests/process_group_tests.cpp']
 endif
+if not kernel_source_paths.contains('src/net/sockfd.cpp')
+  kernel_source_paths += ['src/net/sockfd.cpp']
+endif
 # The framebuffer glyph/blit/scroll path is the boot-log hot loop. It is split
 # into its own archive below so it can be compiled at -O2 even in debug builds,
 # where the rest of the kernel stays -O0 for debuggability.
@@ -276,6 +279,7 @@ libc = static_library(
     'src/usr/libc/errno.c',
     'src/usr/libc/unistd.c',
     'src/usr/libc/dirent.c',
+    'src/usr/libc/netdb.c',
     'src/usr/libc/start.c',
     'src/usr/libc/stdlib.c',
     'src/usr/libc/string.c',
@@ -844,6 +848,9 @@ if qemu.found() and ovmf_code != '' and fs.exists(ovmf_code)
       '--success', 'tls=PASS',
       '--success', 'wavprobe=PASS',
       '--success', 'exec=PASS',
+      # net is PASS on a networked boot and SKIP otherwise; only its failure
+      # is a failure everywhere.
+      '--fail', 'net=FAIL',
     ]
     # The boot teardown audit task's verdict line: proves every kernel
     # task created during boot was reaped and freed.
@@ -966,6 +973,9 @@ if qemu.found() and ovmf_code != '' and fs.exists(ovmf_code)
       'http=PASS',
       '--success',
       'ntp=PASS',
+      # The userspace socket self-test (threadtest) needs the host servers too.
+      '--success',
+      'net=PASS',
       '--fail',
       'arp=FAIL',
       '--fail',

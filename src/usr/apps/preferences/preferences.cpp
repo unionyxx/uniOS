@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <uapi/display.h>
 #include <uapi/event.h>
 #include <uapi/fs.h>
@@ -15,7 +16,6 @@
 #include "../../libc/config_utils.h"
 #include "../../libc/log.h"
 #include "../../libc/ntp.h"
-#include "../../libc/socket.h"
 #include "../../libc/time.h"
 #include "../../libc/unistd.h"
 #include "../../libc/wallpaper_defaults.h"

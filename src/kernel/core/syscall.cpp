@@ -23,6 +23,7 @@
 #include <kernel/net/dns.h>
 #include <kernel/net/icmp.h>
 #include <kernel/net/net.h>
+#include <kernel/net/sockfd.h>
 #include <kernel/net/tcp.h>
 #include <kernel/net/udp.h>
 #include <kernel/panic.h>
@@ -93,54 +94,144 @@ uint64_t g_munmap_debug_oom = 0;
 #define STDOUT_FD 1
 #define STDERR_FD 2
 
-static constexpr int SOCKET_KIND_UDP = 1;
-static constexpr int SOCKET_KIND_TCP = 2;
-static constexpr int SOCKET_KIND_SHIFT = 12;
-static constexpr int SOCKET_INDEX_MASK = (1 << SOCKET_KIND_SHIFT) - 1;
-
-[[nodiscard]] static int socket_make_handle(int kind, int index)
+// A socket address in kernel memory, whatever its family: 128 bytes cover
+// every family's layout.
+struct SockAddrBuffer
 {
-    return (kind << SOCKET_KIND_SHIFT) | index;
+    uint8_t bytes[128];
+};
+
+// Copies a socket address in. Returns its length, or -errno.
+[[nodiscard]] static int64_t copy_sockaddr_in(uint64_t user_addr, uint64_t len, SockAddrBuffer *out)
+{
+    if (len == 0 || len > sizeof(out->bytes))
+        return -EINVAL;
+    if (!validate_user_ptr(reinterpret_cast<const void *>(user_addr), static_cast<size_t>(len), false))
+        return -EFAULT;
+    KSTAC();
+    const bool copied =
+        safe_copy_from_user(out->bytes, reinterpret_cast<const void *>(user_addr), static_cast<size_t>(len));
+    KCLAC();
+    return copied ? static_cast<int64_t>(len) : -EFAULT;
 }
 
-[[nodiscard]] static bool socket_decode_handle(int handle, int *kind, int *index)
+// Reads the caller's value-result address length: the room in the caller's
+// buffer. A null pointer means no address is wanted at all.
+[[nodiscard]] static int64_t copy_socklen_in(uint64_t user_len_ptr, socklen_t *room)
 {
-    if (!kind || !index || handle < 0)
-        return false;
-
-    if (handle < UDP_MAX_SOCKETS) {
-        *kind = SOCKET_KIND_UDP;
-        *index = handle;
-        return true;
-    }
-
-    const int decoded_kind = handle >> SOCKET_KIND_SHIFT;
-    const int decoded_index = handle & SOCKET_INDEX_MASK;
-    if (decoded_kind == SOCKET_KIND_UDP && decoded_index < UDP_MAX_SOCKETS) {
-        *kind = SOCKET_KIND_UDP;
-        *index = decoded_index;
-        return true;
-    }
-    if (decoded_kind == SOCKET_KIND_TCP && decoded_index < TCP_MAX_SOCKETS) {
-        *kind = SOCKET_KIND_TCP;
-        *index = decoded_index;
-        return true;
-    }
-    return false;
+    *room = 0;
+    if (!user_len_ptr)
+        return 0;
+    if (!validate_user_ptr(reinterpret_cast<void *>(user_len_ptr), sizeof(*room), true))
+        return -EFAULT;
+    KSTAC();
+    const bool copied = safe_copy_from_user(room, reinterpret_cast<const void *>(user_len_ptr), sizeof(*room));
+    KCLAC();
+    return copied ? 0 : -EFAULT;
 }
 
-[[nodiscard]] int64_t sys_socket_state(uint64_t handle)
+// Writes an address back: as much of it as the caller's buffer (room bytes)
+// holds, then the address's full size.
+static int64_t copy_sockaddr_out(uint64_t user_addr, uint64_t user_len_ptr, const SockAddrBuffer *addr, socklen_t room,
+                                 socklen_t size)
 {
-    int kind = 0;
-    int sock = -1;
-    if (!socket_decode_handle(static_cast<int>(handle), &kind, &sock))
-        return -9; // -EBADF
-    if (kind == SOCKET_KIND_UDP)
-        return udp_slot_in_use(sock) ? NET_SOCK_UDP_OPEN : -9;
-    if (!tcp_slot_in_use(sock))
-        return -9; // -EBADF
-    // TcpState's enum order matches NET_TCP_* 1:1 (both count up from CLOSED).
-    return tcp_get_state(sock);
+    if (user_len_ptr) {
+        KSTAC();
+        const bool ok = safe_copy_to_user(reinterpret_cast<void *>(user_len_ptr), &size, sizeof(size));
+        KCLAC();
+        if (!ok)
+            return -EFAULT;
+    }
+    const socklen_t copy = room < size ? room : size;
+    if (user_addr && copy != 0) {
+        if (!validate_user_ptr(reinterpret_cast<void *>(user_addr), copy, true))
+            return -EFAULT;
+        KSTAC();
+        const bool ok = safe_copy_to_user(reinterpret_cast<void *>(user_addr), addr->bytes, copy);
+        KCLAC();
+        if (!ok)
+            return -EFAULT;
+    }
+    return 0;
+}
+
+// One send call: the payload crosses the user boundary once, into a bounce
+// buffer, and the stack never reads user memory.
+[[nodiscard]] static int64_t socket_sendto(int fd, uint64_t user_buf, uint64_t len, int flags, uint64_t user_dest,
+                                           uint64_t dest_len)
+{
+    SockAddrBuffer dest = {};
+    const struct sockaddr *dest_ptr = nullptr;
+    if (user_dest) {
+        const int64_t copied = copy_sockaddr_in(user_dest, dest_len, &dest);
+        if (copied < 0)
+            return copied;
+        dest_ptr = reinterpret_cast<const struct sockaddr *>(dest.bytes);
+        dest_len = static_cast<uint64_t>(copied);
+    }
+
+    // The stacks take a 16-bit length; a larger request is a partial send.
+    if (len > 65535)
+        len = 65535;
+    if (len == 0)
+        return sockfd_sendto(fd, "", 0, flags, dest_ptr, static_cast<socklen_t>(dest_len));
+    if (!validate_user_ptr(reinterpret_cast<const void *>(user_buf), static_cast<size_t>(len), false))
+        return -EFAULT;
+
+    auto *bounce = static_cast<uint8_t *>(malloc(static_cast<size_t>(len)));
+    if (!bounce)
+        return -ENOMEM;
+    KSTAC();
+    const bool copied = safe_copy_from_user(bounce, reinterpret_cast<const void *>(user_buf), static_cast<size_t>(len));
+    KCLAC();
+    if (!copied) {
+        free(bounce);
+        return -EFAULT;
+    }
+    const int64_t sent =
+        sockfd_sendto(fd, bounce, static_cast<size_t>(len), flags, dest_ptr, static_cast<socklen_t>(dest_len));
+    free(bounce);
+    return sent;
+}
+
+// One receive call into a bounce buffer, then out to the caller.
+[[nodiscard]] static int64_t socket_recvfrom(int fd, uint64_t user_buf, uint64_t len, int flags, uint64_t user_source,
+                                             uint64_t user_source_len)
+{
+    if (len > 65535)
+        len = 65535;
+    if (!validate_user_ptr(reinterpret_cast<void *>(user_buf), static_cast<size_t>(len ? len : 1), true))
+        return -EFAULT;
+
+    socklen_t room = 0;
+    int64_t r = copy_socklen_in(user_source_len, &room);
+    if (r < 0)
+        return r;
+    const socklen_t caller_room = room;
+    SockAddrBuffer source = {};
+
+    auto *bounce = static_cast<uint8_t *>(malloc(static_cast<size_t>(len ? len : 1)));
+    if (!bounce)
+        return -ENOMEM;
+    r = sockfd_recvfrom(fd, bounce, static_cast<size_t>(len), flags,
+                        user_source ? reinterpret_cast<struct sockaddr *>(source.bytes) : nullptr,
+                        user_source ? &room : nullptr);
+    if (r > 0) {
+        KSTAC();
+        const bool ok = safe_copy_to_user(reinterpret_cast<void *>(user_buf), bounce, static_cast<size_t>(r));
+        KCLAC();
+        if (!ok)
+            r = -EFAULT;
+    }
+    free(bounce);
+    if (r < 0)
+        return r;
+    if (user_source) {
+        const int64_t copied_out = copy_sockaddr_out(user_source, user_source_len, &source, caller_room, room);
+        if (copied_out < 0)
+            return copied_out;
+    }
+    return r; // bytes received
 }
 
 static uint64_t g_random_state = 0x7F4A7C15D39E2B41ULL;
@@ -3436,137 +3527,101 @@ extern "C" uint64_t syscall_handler(uint64_t syscall_num, uint64_t arg1, uint64_
             storage_set_mode(static_cast<uint32_t>(arg1));
             return 0;
         }
-        case SYS_SOCKET: {
-            constexpr uint64_t AF_INET_NUM = 2;
-            constexpr uint64_t SOCK_STREAM_NUM = 1;
-            constexpr uint64_t SOCK_DGRAM_NUM = 2;
-
-            if (arg1 != 0 && arg1 != AF_INET_NUM)
-                return static_cast<uint64_t>(-1);
-
-            if (arg2 == SOCK_STREAM_NUM) {
-                int sock = tcp_socket();
-                return sock >= 0 ? static_cast<uint64_t>(socket_make_handle(SOCKET_KIND_TCP, sock))
-                                 : static_cast<uint64_t>(-1);
-            }
-
-            if (arg2 == 0 || arg2 == SOCK_DGRAM_NUM) {
-                int sock = udp_socket();
-                return sock >= 0 ? static_cast<uint64_t>(socket_make_handle(SOCKET_KIND_UDP, sock))
-                                 : static_cast<uint64_t>(-1);
-            }
-
-            return static_cast<uint64_t>(-1);
-        }
-        case SYS_BIND: {
-            int kind = 0;
-            int sock = -1;
-            if (!socket_decode_handle(static_cast<int>(arg1), &kind, &sock))
-                return static_cast<uint64_t>(-1);
-            bool ok = false;
-            if (kind == SOCKET_KIND_UDP)
-                ok = udp_bind(sock, static_cast<uint16_t>(arg2));
-            else if (kind == SOCKET_KIND_TCP)
-                ok = tcp_bind(sock, static_cast<uint16_t>(arg2));
-            return ok ? 0 : static_cast<uint64_t>(-1);
-        }
-        case SYS_SENDTO: {
-            // arg1: sock, arg2: buf, arg3: len, arg4: dst_ip, arg5: dst_port
-            if (arg3 > UINT16_MAX)
-                return static_cast<uint64_t>(-1);
-            if (!validate_user_ptr(reinterpret_cast<const void *>(arg2), arg3, false))
-                return static_cast<uint64_t>(-1);
-            int kind = 0;
-            int sock = -1;
-            if (!socket_decode_handle(static_cast<int>(arg1), &kind, &sock) || kind != SOCKET_KIND_UDP)
-                return static_cast<uint64_t>(-1);
-            STAC();
-            bool ok = udp_sendto(sock, static_cast<uint32_t>(frame->arg4), static_cast<uint16_t>(frame->arg5),
-                                 reinterpret_cast<const void *>(arg2), static_cast<uint16_t>(arg3));
-            CLAC();
-            return ok ? arg3 : static_cast<uint64_t>(-1);
-        }
-        case SYS_RECVFROM: {
-            // arg1: sock, arg2: buf, arg3: len, arg4: src_ip_ptr, arg5: src_port_ptr
-            if (arg3 > UINT16_MAX)
-                arg3 = UINT16_MAX;
-            if (!validate_user_ptr(reinterpret_cast<void *>(arg2), arg3, true))
-                return static_cast<uint64_t>(-1);
-            int kind = 0;
-            int sock = -1;
-            if (!socket_decode_handle(static_cast<int>(arg1), &kind, &sock) || kind != SOCKET_KIND_UDP)
-                return static_cast<uint64_t>(-1);
-            uint32_t src_ip = 0;
-            uint16_t src_port = 0;
-            int r = udp_recvfrom(sock, reinterpret_cast<void *>(arg2), static_cast<uint16_t>(arg3), &src_ip, &src_port);
-            if (r >= 0) {
-                if (frame->arg4 && validate_user_ptr(reinterpret_cast<void *>(frame->arg4), 4, true)) {
-                    STAC();
-                    *reinterpret_cast<uint32_t *>(frame->arg4) = src_ip;
-                    CLAC();
-                }
-                if (frame->arg5 && validate_user_ptr(reinterpret_cast<void *>(frame->arg5), 2, true)) {
-                    STAC();
-                    *reinterpret_cast<uint16_t *>(frame->arg5) = src_port;
-                    CLAC();
-                }
-            }
-            return static_cast<uint64_t>(r);
-        }
+        case SYS_POLL:
+            return static_cast<uint64_t>(
+                sys_poll(reinterpret_cast<struct pollfd *>(arg1), static_cast<nfds_t>(arg2), static_cast<int>(arg3)));
+        case SYS_SOCKET:
+            return static_cast<uint64_t>(
+                sockfd_create(static_cast<int>(arg1), static_cast<int>(arg2), static_cast<int>(arg3)));
+        case SYS_BIND:
         case SYS_CONNECT: {
-            int kind = 0;
-            int sock = -1;
-            if (!socket_decode_handle(static_cast<int>(arg1), &kind, &sock) || kind != SOCKET_KIND_TCP)
-                return static_cast<uint64_t>(-1);
-            return tcp_connect(sock, static_cast<uint32_t>(arg2), static_cast<uint16_t>(arg3))
-                       ? 0
-                       : static_cast<uint64_t>(-1);
-        }
-        case SYS_SEND: {
-            if (!validate_user_ptr(reinterpret_cast<const void *>(arg2), arg3, false))
-                return static_cast<uint64_t>(-1);
-            int kind = 0;
-            int sock = -1;
-            if (!socket_decode_handle(static_cast<int>(arg1), &kind, &sock) || kind != SOCKET_KIND_TCP)
-                return static_cast<uint64_t>(-1);
-            uint16_t len = arg3 > UINT16_MAX ? UINT16_MAX : static_cast<uint16_t>(arg3);
-            // Copy the payload into a kernel buffer BEFORE tcp_send: its
-            // ring-full path context-switches (net_poll + yield), and a
-            // switch with STAC active leaves the next task running with
-            // SMAP disabled until it returns to user mode.
-            uint8_t *bounce = static_cast<uint8_t *>(malloc(len ? len : 1));
-            if (!bounce)
-                return static_cast<uint64_t>(-1);
-            STAC();
-            kstring::memcpy(bounce, reinterpret_cast<const void *>(arg2), len);
-            CLAC();
-            int r = tcp_send(sock, bounce, len);
-            free(bounce);
+            SockAddrBuffer addr = {};
+            const int64_t copied = copy_sockaddr_in(arg2, arg3, &addr);
+            if (copied < 0)
+                return static_cast<uint64_t>(copied);
+            const auto *sa = reinterpret_cast<const struct sockaddr *>(addr.bytes);
+            const int64_t r = syscall_num == SYS_BIND
+                                  ? sockfd_bind(static_cast<int>(arg1), sa, static_cast<socklen_t>(copied))
+                                  : sockfd_connect(static_cast<int>(arg1), sa, static_cast<socklen_t>(copied));
             return static_cast<uint64_t>(r);
         }
-        case SYS_RECV: {
-            if (!validate_user_ptr(reinterpret_cast<void *>(arg2), arg3, true))
-                return static_cast<uint64_t>(-1);
-            int kind = 0;
-            int sock = -1;
-            if (!socket_decode_handle(static_cast<int>(arg1), &kind, &sock) || kind != SOCKET_KIND_TCP)
-                return static_cast<uint64_t>(-1);
-            uint16_t len = arg3 > UINT16_MAX ? UINT16_MAX : static_cast<uint16_t>(arg3);
-            STAC();
-            int r = tcp_recv(sock, reinterpret_cast<void *>(arg2), len);
-            CLAC();
-            return static_cast<uint64_t>(r);
+        case SYS_LISTEN:
+            return static_cast<uint64_t>(sockfd_listen(static_cast<int>(arg1), static_cast<int>(arg2)));
+        case SYS_ACCEPT:
+        case SYS_GETSOCKNAME:
+        case SYS_GETPEERNAME: {
+            socklen_t room = 0;
+            int64_t r = copy_socklen_in(arg3, &room);
+            if (r < 0)
+                return static_cast<uint64_t>(r);
+            const socklen_t caller_room = room; // room becomes the address's size on the way out
+            SockAddrBuffer addr = {};
+            auto *sa = reinterpret_cast<struct sockaddr *>(addr.bytes);
+            socklen_t *len_ptr = arg2 ? &room : nullptr;
+            const int fd = static_cast<int>(arg1);
+            if (syscall_num == SYS_ACCEPT) {
+                r = sockfd_accept(fd, arg2 ? sa : nullptr, len_ptr, 0);
+            } else if (syscall_num == SYS_GETSOCKNAME) {
+                r = sockfd_getsockname(fd, sa, len_ptr);
+            } else {
+                r = sockfd_getpeername(fd, sa, len_ptr);
+            }
+            if (r < 0)
+                return static_cast<uint64_t>(r);
+            // accept answered a descriptor: the address is all that comes back.
+            const int64_t result = r;
+            r = arg2 ? copy_sockaddr_out(arg2, arg3, &addr, caller_room, room) : 0;
+            return static_cast<uint64_t>(r < 0 ? r : result);
         }
-        case SYS_CLOSESOCKET: {
-            int kind = 0;
-            int sock = -1;
-            if (!socket_decode_handle(static_cast<int>(arg1), &kind, &sock))
-                return static_cast<uint64_t>(-1);
-            if (kind == SOCKET_KIND_UDP)
-                udp_close(sock);
-            else if (kind == SOCKET_KIND_TCP)
-                tcp_close(sock);
-            return 0;
+        case SYS_SENDTO:
+            return static_cast<uint64_t>(socket_sendto(static_cast<int>(arg1), arg2, arg3,
+                                                       static_cast<int>(frame->arg4), frame->arg5, frame->arg6));
+        case SYS_RECVFROM:
+            return static_cast<uint64_t>(socket_recvfrom(static_cast<int>(arg1), arg2, arg3,
+                                                         static_cast<int>(frame->arg4), frame->arg5, frame->arg6));
+        case SYS_SHUTDOWN:
+            return static_cast<uint64_t>(sockfd_shutdown(static_cast<int>(arg1), static_cast<int>(arg2)));
+        case SYS_SETSOCKOPT: {
+            SockAddrBuffer value = {}; // any option value is far smaller than an address
+            const uint64_t len = frame->arg5;
+            if (len > sizeof(value.bytes))
+                return static_cast<uint64_t>(-EINVAL);
+            if (len != 0) {
+                if (!validate_user_ptr(reinterpret_cast<const void *>(frame->arg4), static_cast<size_t>(len), false))
+                    return static_cast<uint64_t>(-EFAULT);
+                STAC();
+                const bool copied = safe_copy_from_user(value.bytes, reinterpret_cast<const void *>(frame->arg4),
+                                                        static_cast<size_t>(len));
+                CLAC();
+                if (!copied)
+                    return static_cast<uint64_t>(-EFAULT);
+            }
+            return static_cast<uint64_t>(sockfd_setsockopt(static_cast<int>(arg1), static_cast<int>(arg2),
+                                                           static_cast<int>(arg3), value.bytes,
+                                                           static_cast<socklen_t>(len)));
+        }
+        case SYS_GETSOCKOPT: {
+            socklen_t len = 0;
+            int64_t r = copy_socklen_in(frame->arg5, &len);
+            if (r < 0)
+                return static_cast<uint64_t>(r);
+            uint8_t value[128] = {};
+            r = sockfd_getsockopt(static_cast<int>(arg1), static_cast<int>(arg2), static_cast<int>(arg3), value, &len);
+            if (r < 0)
+                return static_cast<uint64_t>(r);
+            if (!validate_user_ptr(reinterpret_cast<void *>(frame->arg4), len, true))
+                return static_cast<uint64_t>(-EFAULT);
+            STAC();
+            bool ok = safe_copy_to_user(reinterpret_cast<void *>(frame->arg4), value, len);
+            CLAC();
+            if (frame->arg5) { // the option's real size, as value-result asks
+                if (!validate_user_ptr(reinterpret_cast<void *>(frame->arg5), sizeof(len), true))
+                    return static_cast<uint64_t>(-EFAULT);
+                STAC();
+                ok = safe_copy_to_user(reinterpret_cast<void *>(frame->arg5), &len, sizeof(len)) && ok;
+                CLAC();
+            }
+            return static_cast<uint64_t>(ok ? 0 : -EFAULT);
         }
         case SYS_RESOLVE: {
             char hostname[DNS_MAX_NAME_LEN];
@@ -3834,8 +3889,6 @@ extern "C" uint64_t syscall_handler(uint64_t syscall_num, uint64_t arg1, uint64_
         }
         case SYS_NET_STATUS:
             return static_cast<uint64_t>(sys_net_status(reinterpret_cast<NetStatus *>(arg1)));
-        case SYS_SOCKET_STATE:
-            return static_cast<uint64_t>(sys_socket_state(arg1));
         case SYS_PING:
             return static_cast<uint64_t>(
                 sys_ping(static_cast<uint32_t>(arg1), static_cast<uint32_t>(arg2), reinterpret_cast<uint32_t *>(arg3)));

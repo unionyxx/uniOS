@@ -1,14 +1,17 @@
+#include <kernel/fs/vfs.h>
 #include <kernel/ktest.h>
 #include <kernel/mm/heap.h>
 #include <kernel/mm/pmm.h>
 #include <kernel/mm/vma.h>
 #include <kernel/mm/vmm.h>
 #include <kernel/net/net.h>
+#include <kernel/net/sockfd.h>
 #include <kernel/net/tcp.h>
 #include <kernel/process.h>
 #include <kernel/syscall.h>
 #include <kernel/user_ptr.h>
 #include <libk/kstring.h>
+#include <uapi/errno.h>
 #include <uapi/syscalls_ext.h>
 
 namespace {
@@ -77,30 +80,47 @@ KTEST(net_syscall_status_fills_struct)
     current->vmalist->head = orig_vma_list;
 }
 
-KTEST(net_syscall_socket_state_rejects_bad_handles)
+// A socket is a descriptor: socket calls on any other descriptor answer
+// ENOTSOCK, on a closed one EBADF, and closing the descriptor gives the
+// stack's slot back.
+KTEST(net_socket_is_a_descriptor)
 {
-    // High bits set but neither a UDP nor a TCP kind with a valid index.
-    KTEST_EXPECT_EQ(sys_socket_state(0xFFFF), static_cast<int64_t>(-9)); // -EBADF
-    // TCP kind (2) with an index beyond TCP_MAX_SOCKETS (32).
-    KTEST_EXPECT_EQ(sys_socket_state((2u << 12) | 32u), static_cast<int64_t>(-9));
-    // UDP kind (1) with an index beyond UDP_MAX_SOCKETS.
-    KTEST_EXPECT_EQ(sys_socket_state((1u << 12) | 16u), static_cast<int64_t>(-9));
-}
+    struct sockaddr_in any = {};
+    any.sin_family = AF_INET;
+    auto *any_addr = reinterpret_cast<struct sockaddr *>(&any);
 
-KTEST(net_syscall_socket_state_reports_closed_tcp)
-{
-    const int sock = tcp_socket();
-    KTEST_EXPECT(sock >= 0);
-    if (sock < 0)
+    size_t slots_in_use = 0;
+    for (int i = 0; i < TCP_MAX_SOCKETS; i++)
+        slots_in_use += tcp_slot_in_use(i) ? 1 : 0;
+
+    KTEST_EXPECT_EQ(sockfd_bind(0, any_addr, sizeof(any)), -ENOTSOCK); // fd 0 is the console
+    KTEST_EXPECT_EQ(sockfd_listen(0, 1), -ENOTSOCK);
+    KTEST_EXPECT_EQ(sockfd_recvfrom(9999, nullptr, 0, 0, nullptr, nullptr), -EBADF);
+    KTEST_EXPECT_EQ(sockfd_create(AF_INET6, SOCK_STREAM, 0), -EAFNOSUPPORT);
+    KTEST_EXPECT_EQ(sockfd_create(AF_INET, SOCK_RAW, 0), -ESOCKTNOSUPPORT);
+    KTEST_EXPECT_EQ(sockfd_create(AF_INET, SOCK_STREAM, IPPROTO_UDP), -EPROTONOSUPPORT);
+
+    const int64_t fd = sockfd_create(AF_INET, SOCK_STREAM, 0);
+    KTEST_EXPECT(fd >= 3);
+    if (fd < 0)
         return;
+    KTEST_EXPECT_EQ(sockfd_listen(static_cast<int>(fd), 4), -EINVAL);                   // not bound
+    KTEST_EXPECT_EQ(sockfd_accept(static_cast<int>(fd), nullptr, nullptr, 0), -EINVAL); // not listening
+    KTEST_EXPECT_EQ(sockfd_bind(static_cast<int>(fd), any_addr, sizeof(any) - 1), -EINVAL);
+    KTEST_EXPECT_EQ(sockfd_bind(static_cast<int>(fd), any_addr, sizeof(any)), 0);
+    int type = 0;
+    socklen_t len = sizeof(type);
+    KTEST_EXPECT_EQ(sockfd_getsockopt(static_cast<int>(fd), SOL_SOCKET, SO_TYPE, &type, &len), 0);
+    KTEST_EXPECT_EQ(type, SOCK_STREAM);
+    KTEST_EXPECT_EQ(len, static_cast<socklen_t>(sizeof(type)));
 
-    // SOCKET_KIND_TCP is 2; a fresh slot sits in TCP_CLOSED.
-    const uint64_t handle = (2u << 12) | static_cast<uint64_t>(sock);
-    KTEST_EXPECT_EQ(sys_socket_state(handle), static_cast<int64_t>(NET_TCP_CLOSED));
+    KTEST_EXPECT_EQ(vfs_close(static_cast<int>(fd)), 0);
+    KTEST_EXPECT_EQ(sockfd_listen(static_cast<int>(fd), 4), -EBADF); // closed
 
-    tcp_close(sock);
-    // After close the slot is reset; the handle decodes to an unused slot.
-    KTEST_EXPECT_EQ(sys_socket_state(handle), static_cast<int64_t>(-9));
+    size_t after = 0;
+    for (int i = 0; i < TCP_MAX_SOCKETS; i++)
+        after += tcp_slot_in_use(i) ? 1 : 0;
+    KTEST_EXPECT_EQ(after, slots_in_use);
 }
 
 KTEST(net_syscall_renew_gated_before_init)

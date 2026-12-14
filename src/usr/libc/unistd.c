@@ -1,6 +1,7 @@
 #include "unistd.h"
 
 #include <errno.h>
+#include <poll.h>
 #include <stdarg.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -102,6 +103,11 @@ int fcntl(int fd, int cmd, ...)
         va_end(ap);
     }
     return ret_int((int64_t)syscall3(SYS_FCNTL, (uint64_t)fd, (uint64_t)cmd, arg));
+}
+
+int poll(struct pollfd *fds, nfds_t nfds, int timeout)
+{
+    return ret_int((int64_t)syscall3(SYS_POLL, (uint64_t)fds, (uint64_t)nfds, (uint64_t)(int64_t)timeout));
 }
 
 int pipe(int pipefd[2])

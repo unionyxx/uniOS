@@ -130,6 +130,22 @@ struct TcpSocket
     // Connection tracking
     bool pending_ack;
     uint64_t last_activity;
+
+    // A descriptor owns the slot once tcp_own() was called for it. When the
+    // connection then ends on its own (reset, timeout, TIME_WAIT expiry) the
+    // slot stays allocated, CLOSED, with `dead` set until the descriptor
+    // closes it, so its user can still see how it ended.
+    bool owned;
+    uint8_t dead;
+};
+
+// How a connection ended on its own (TcpSocket.dead).
+enum TcpDeadReason
+{
+    TCP_DEAD_NONE = 0,
+    TCP_DEAD_RESET,   // the peer sent RST
+    TCP_DEAD_TIMEOUT, // retransmissions or the handshake gave up
+    TCP_DEAD_CLOSED,  // a finished close timed out of TIME_WAIT
 };
 
 // TCP functions
@@ -145,9 +161,27 @@ int tcp_accept(int sock);
 // On failure, *refused (when non-null) is set true if the peer reset the
 // handshake (nothing listening), false on timeout or a local error. Lets a
 // caller tell "no server" apart from a stalled network path.
+//
+// The same connect in two halves: tcp_connect_start only sends the SYN
+// (the SYN-ACK then completes the handshake on its own), and
+// tcp_connect_wait blocks for the outcome.
 bool tcp_connect(int sock, uint32_t dst_ip, uint16_t dst_port, bool *refused = nullptr);
+bool tcp_connect_start(int sock, uint32_t dst_ip, uint16_t dst_port);
+bool tcp_connect_wait(int sock, bool *refused = nullptr);
 int tcp_send(int sock, const void *data, uint16_t length);
 int tcp_recv(int sock, void *buffer, uint16_t max_len);
 void tcp_close(int sock);
 TcpState tcp_get_state(int sock);
 bool tcp_slot_in_use(int sock);
+
+// State for a descriptor over the slot (see TcpSocket.owned).
+void tcp_own(int sock);
+uint16_t tcp_ephemeral_port();                             // 0 when none is free
+bool tcp_has_data(int sock);                               // the receive buffer is not empty
+uint32_t tcp_send_space(int sock);                         // room in the send ring; 0 unless connected
+bool tcp_at_eof(int sock);                                 // the peer closed its end and the data is drained
+uint8_t tcp_dead_reason(int sock);                         // TcpDeadReason
+void tcp_get_peer(int sock, uint32_t *ip, uint16_t *port); // as stored: ip in network byte order
+uint16_t tcp_local_port(int sock);
+// Sends the FIN once the buffered data is out; the read side stays usable.
+void tcp_shutdown_send(int sock);

@@ -2,9 +2,9 @@
 #include <errno.h>
 #include <ntp.h>
 #include <path.h>
-#include <socket.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -1698,9 +1698,15 @@ void cmd_fetch(const char *args)
     sa.sin_family = AF_INET;
     sa.sin_port = htons((uint16_t)port);
     sa.sin_addr = addr;
+    // A receive that makes no progress for this long ends the transfer.
+    struct timeval stall;
+    stall.tv_sec = (long)(fetch_stall_ms / 1000);
+    stall.tv_usec = (long)((fetch_stall_ms % 1000) * 1000);
+    setsockopt(sock, SOL_SOCKET, SO_RCVTIMEO, &stall, sizeof(stall));
+
     if (connect(sock, (const struct sockaddr *)&sa, sizeof(sa)) != 0) {
-        printf("fetch: connect to %s:%ld failed\n", host, port);
-        closesocket(sock);
+        printf("fetch: connect to %s:%ld failed: %s\n", host, port, strerror(errno));
+        close(sock);
         set_status(1);
         return;
     }
@@ -1715,15 +1721,15 @@ void cmd_fetch(const char *args)
                                "GET %s HTTP/1.0\r\nHost: %s\r\nUser-Agent: uniOS-fetch/1.0\r\n\r\n", path, host_header);
     if (request_len <= 0 || send(sock, request, (size_t)request_len, 0) != request_len) {
         printf("fetch: send failed\n");
-        closesocket(sock);
+        close(sock);
         set_status(1);
         return;
     }
 
-    uint64_t last_progress = get_ticks();
-
     // Phase 1: accumulate the header block until \r\n\r\n. Body bytes that
-    // arrive in the same read stay in `chunk`/`carry_len` for phase 2.
+    // arrive in the same read stay in `chunk`/`carry_len` for phase 2. recv
+    // blocks until data arrives, answers 0 at the end of the stream and
+    // EAGAIN when nothing came for the stall time.
     char header[2048];
     char chunk[1500];
     size_t header_len = 0;
@@ -1732,33 +1738,21 @@ void cmd_fetch(const char *args)
     while (!header_done) {
         int n = recv(sock, chunk, sizeof(chunk), 0);
         if (n < 0) {
-            printf("fetch: receive error\n");
-            closesocket(sock);
+            printf("fetch: %s before headers\n", strerror(errno));
+            close(sock);
             set_status(1);
             return;
         }
         if (n == 0) {
-            int st = socket_state(sock);
-            if (st == NET_TCP_CLOSED || (st >= NET_TCP_FIN_WAIT_1 && st <= NET_TCP_TIME_WAIT)) {
-                printf("fetch: connection closed before headers\n");
-                closesocket(sock);
-                set_status(1);
-                return;
-            }
-            if (get_ticks() - last_progress > fetch_stall_ms) {
-                printf("fetch: connection stalled before headers\n");
-                closesocket(sock);
-                set_status(1);
-                return;
-            }
-            sleep_ms(20);
-            continue;
+            printf("fetch: connection closed before headers\n");
+            close(sock);
+            set_status(1);
+            return;
         }
-        last_progress = get_ticks();
         for (int i = 0; i < n; i++) {
             if (header_len + 1 >= sizeof(header)) {
                 printf("fetch: response headers too large\n");
-                closesocket(sock);
+                close(sock);
                 set_status(1);
                 return;
             }
@@ -1778,14 +1772,14 @@ void cmd_fetch(const char *args)
     if (header_len < 12 || strncmp(header, "HTTP/1.", 7) != 0 || header[7] < '0' || header[7] > '9' ||
         header[8] != ' ') {
         printf("fetch: malformed status line\n");
-        closesocket(sock);
+        close(sock);
         set_status(1);
         return;
     }
     int http_status = atoi(header + 9);
     if (http_status < 200 || http_status > 299) {
         printf("fetch: HTTP status %d for %s\n", http_status, url);
-        closesocket(sock);
+        close(sock);
         set_status(1);
         return;
     }
@@ -1821,7 +1815,7 @@ void cmd_fetch(const char *args)
     }
     if (chunked) {
         printf("fetch: chunked responses are not supported\n");
-        closesocket(sock);
+        close(sock);
         set_status(1);
         return;
     }
@@ -1861,7 +1855,7 @@ void cmd_fetch(const char *args)
         out_fd = open(out_path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
         if (out_fd < 0) {
             printf("fetch: cannot create '%s'\n", out_path);
-            closesocket(sock);
+            close(sock);
             set_status(1);
             return;
         }
@@ -1870,60 +1864,49 @@ void cmd_fetch(const char *args)
     // Phase 2: stream the body (carry bytes first, then fresh reads).
     uint64_t total = 0;
     uint64_t next_progress = 64 * 1024;
-    bool stalled = false;
+    bool failed = false;
     if (carry_len > 0) {
         if (write(out_fd, chunk, carry_len) != (int)carry_len) {
             printf("fetch: write to '%s' failed\n", to_stdout ? "<stdout>" : out_path);
             if (!to_stdout)
                 close(out_fd);
-            closesocket(sock);
+            close(sock);
             set_status(1);
             return;
         }
         total += carry_len;
-        last_progress = get_ticks();
     }
     for (;;) {
         if (have_length && total >= content_length)
             break;
-        int n = recv(sock, chunk, sizeof(chunk), 0);
+        const int n = recv(sock, chunk, sizeof(chunk), 0);
+        if (n == 0)
+            break; // end of the stream
         if (n < 0) {
-            printf("fetch: receive error\n");
+            printf("fetch: %s (%llu bytes received)\n", strerror(errno), (unsigned long long)total);
+            failed = true;
             break;
         }
-        if (n > 0) {
-            if (write(out_fd, chunk, (size_t)n) != n) {
-                printf("fetch: write to '%s' failed\n", to_stdout ? "<stdout>" : out_path);
-                if (!to_stdout)
-                    close(out_fd);
-                closesocket(sock);
-                set_status(1);
-                return;
-            }
-            total += (uint64_t)n;
-            last_progress = get_ticks();
-            if (total >= next_progress) {
-                printf("fetch: %llu bytes\n", (unsigned long long)total);
-                next_progress += 64 * 1024;
-            }
-            continue;
+        if (write(out_fd, chunk, (size_t)n) != n) {
+            printf("fetch: write to '%s' failed\n", to_stdout ? "<stdout>" : out_path);
+            if (!to_stdout)
+                close(out_fd);
+            close(sock);
+            set_status(1);
+            return;
         }
-        int st = socket_state(sock);
-        if (st == NET_TCP_CLOSED || (st >= NET_TCP_FIN_WAIT_1 && st <= NET_TCP_TIME_WAIT))
-            break;
-        if (get_ticks() - last_progress > fetch_stall_ms) {
-            printf("fetch: connection stalled (%llu bytes received)\n", (unsigned long long)total);
-            stalled = true;
-            break;
+        total += (uint64_t)n;
+        if (total >= next_progress) {
+            printf("fetch: %llu bytes\n", (unsigned long long)total);
+            next_progress += 64 * 1024;
         }
-        sleep_ms(20);
     }
 
-    closesocket(sock);
+    close(sock);
     if (!to_stdout)
         close(out_fd);
 
-    if (stalled) {
+    if (failed) {
         set_status(1);
         return;
     }
