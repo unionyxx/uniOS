@@ -633,6 +633,31 @@ static void wav_pack_header(uint8_t *buf, uint16_t format, uint16_t channels, ui
     wav_put_u32le(buf + 40, data_bytes);
 }
 
+/* Pack a fmt chunk at off (fmt_body may exceed the canonical 16 bytes);
+ * returns the offset just past it. */
+static uint32_t wav_pack_fmt(uint8_t *buf, uint32_t off, uint16_t channels, uint32_t rate, uint16_t fmt_body)
+{
+    wav_put_magic(buf + off, "fmt ");
+    wav_put_u32le(buf + off + 4, fmt_body);
+    wav_put_u16le(buf + off + 8, 1);
+    wav_put_u16le(buf + off + 10, channels);
+    wav_put_u32le(buf + off + 12, rate);
+    wav_put_u32le(buf + off + 16, rate * (uint32_t)channels * 2);
+    wav_put_u16le(buf + off + 20, (uint16_t)(channels * 2));
+    wav_put_u16le(buf + off + 22, 16);
+    if (fmt_body > 16)
+        wav_put_u16le(buf + off + 24, 0); /* cbSize */
+    return off + 8 + fmt_body;
+}
+
+/* Pack a data chunk header at off; returns the payload offset. */
+static uint32_t wav_pack_data(uint8_t *buf, uint32_t off, uint32_t data_bytes)
+{
+    wav_put_magic(buf + off, "data");
+    wav_put_u32le(buf + off + 4, data_bytes);
+    return off + 8;
+}
+
 static bool wavprobe_check_accept(const char *name, const uint8_t *data, size_t size, uint64_t file_size,
                                   const struct media_audio_info *expect)
 {
@@ -729,6 +754,62 @@ static bool scenario_wavprobe(void)
      * uses the file size */
     wav_pack_header(wav, 1, 2, WAV_STEREO_RATE, 16, WAV_PAYLOAD_BYTES);
     if (!wavprobe_check_accept("a 64-byte header window", wav, 64, WAV_FILE_BYTES, &expect))
+        return false;
+
+    /* RIFF chunk walk: writers pad with JUNK/LIST chunks and extend the fmt
+     * body, so fmt must not be assumed at offset 12 nor data right after it. */
+    static uint8_t cw[128 + WAV_PAYLOAD_BYTES];
+    for (uint32_t i = 0; i < sizeof(cw); i++)
+        cw[i] = 0;
+    struct media_audio_info cexpect;
+    uint32_t ds;
+    uint32_t off;
+
+    /* JUNK(8) before fmt */
+    wav_put_magic(cw, "RIFF");
+    wav_put_magic(cw + 8, "WAVE");
+    wav_put_magic(cw + 12, "JUNK");
+    wav_put_u32le(cw + 16, 8);
+    ds = wav_pack_data(cw, wav_pack_fmt(cw, 28, 2, WAV_STEREO_RATE, 16), WAV_PAYLOAD_BYTES);
+    cexpect.sample_rate = WAV_STEREO_RATE;
+    cexpect.channels = 2;
+    cexpect.bits_per_sample = 16;
+    cexpect.data_start = ds;
+    cexpect.data_size = WAV_PAYLOAD_BYTES;
+    if (!wavprobe_check_accept("a JUNK chunk before fmt", cw, ds + WAV_PAYLOAD_BYTES, ds + WAV_PAYLOAD_BYTES, &cexpect))
+        return false;
+
+    /* odd-sized JUNK(5) carries one pad byte before fmt */
+    wav_put_magic(cw + 12, "JUNK");
+    wav_put_u32le(cw + 16, 5);
+    ds = wav_pack_data(cw, wav_pack_fmt(cw, 26, 2, WAV_STEREO_RATE, 16), WAV_PAYLOAD_BYTES);
+    cexpect.data_start = ds;
+    if (!wavprobe_check_accept("an odd-sized JUNK chunk", cw, ds + WAV_PAYLOAD_BYTES, ds + WAV_PAYLOAD_BYTES, &cexpect))
+        return false;
+
+    /* LIST(4) between fmt and data */
+    wav_put_magic(cw + 12, "fmt ");
+    off = wav_pack_fmt(cw, 12, 2, WAV_STEREO_RATE, 16);
+    wav_put_magic(cw + off, "LIST");
+    wav_put_u32le(cw + off + 4, 4);
+    ds = wav_pack_data(cw, off + 12, WAV_PAYLOAD_BYTES);
+    cexpect.data_start = ds;
+    if (!wavprobe_check_accept("a LIST chunk after fmt", cw, ds + WAV_PAYLOAD_BYTES, ds + WAV_PAYLOAD_BYTES, &cexpect))
+        return false;
+
+    /* extended fmt body (18 bytes, cbSize 0) */
+    ds = wav_pack_data(cw, wav_pack_fmt(cw, 12, 1, WAV_MONO_RATE, 18), 1024);
+    cexpect.sample_rate = WAV_MONO_RATE;
+    cexpect.channels = 1;
+    cexpect.data_start = ds;
+    cexpect.data_size = 1024;
+    if (!wavprobe_check_accept("an extended fmt body", cw, ds + 1024, ds + 1024, &cexpect))
+        return false;
+
+    /* no fmt chunk at all: data alone must not probe */
+    wav_put_magic(cw + 12, "data");
+    wav_put_u32le(cw + 16, WAV_PAYLOAD_BYTES);
+    if (!wavprobe_check_reject("a header without fmt", cw, 20 + WAV_PAYLOAD_BYTES, 20 + WAV_PAYLOAD_BYTES))
         return false;
 
     return true;

@@ -3,30 +3,21 @@
 #include "log.h"
 #include "unistd.h"
 
-// Canonical WAV prologue this parser reads: a 12-byte RIFF descriptor, then
-// the fmt chunk at offset 12 whose fields end at offset 36 (audio format at
-// +8, channels +10, sample rate +12, bits per sample +22). The data chunk
-// that follows is located by the scan below, so its position is not fixed.
+// Canonical WAV prologue: a 12-byte RIFF descriptor, then the chunk list.
+// The smallest header this parser accepts is 12 + 8 (fmt chunk header) + 16
+// (fmt body) = 36 bytes; the data chunk is located by the walk below.
 #define WAV_RIFF_BYTES 12
-#define WAV_FMT_AUDIO_FORMAT (WAV_RIFF_BYTES + 8)
-#define WAV_FMT_CHANNELS (WAV_RIFF_BYTES + 10)
-#define WAV_FMT_SAMPLE_RATE (WAV_RIFF_BYTES + 12)
-#define WAV_FMT_BITS (WAV_RIFF_BYTES + 22)
-#define WAV_PROBE_MIN 36
-
-// Same scan window as the retired libc parser: 0xFF bytes from the fmt chunk
-// onward, 8 readable bytes required at each candidate (the "data" magic plus
-// the 32-bit size that follows it).
-#define WAV_SCAN_WINDOW 0xFF
+#define WAV_FMT_BODY_BYTES 16
+#define WAV_PROBE_MIN (WAV_RIFF_BYTES + 8 + WAV_FMT_BODY_BYTES)
 
 static uint16_t rd_u16le(const uint8_t *p)
 {
-    return (uint16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8));
+    return (uint16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8u));
 }
 
 static uint32_t rd_u32le(const uint8_t *p)
 {
-    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8u) | ((uint32_t)p[2] << 16u) | ((uint32_t)p[3] << 24u);
 }
 
 static bool magic_is(const uint8_t *p, const char magic[4])
@@ -54,10 +45,49 @@ bool media_audio_probe(const void *data, size_t size, uint64_t file_size, struct
         return false;
     }
 
-    const uint16_t audio_format = rd_u16le(p + WAV_FMT_AUDIO_FORMAT);
-    const uint16_t channels = rd_u16le(p + WAV_FMT_CHANNELS);
-    const uint32_t sample_rate = rd_u32le(p + WAV_FMT_SAMPLE_RATE);
-    const uint16_t bits_per_sample = rd_u16le(p + WAV_FMT_BITS);
+    // Walk the RIFF chunk list instead of assuming fmt sits at offset 12:
+    // real writers pad with JUNK/LIST chunks before fmt, and data need not
+    // follow fmt immediately. Reads stay inside the header window; chunk
+    // sizes are attacker-controlled, so every step is bounds-checked.
+    bool have_fmt = false;
+    bool have_data = false;
+    uint16_t audio_format = 0;
+    uint16_t channels = 0;
+    uint32_t sample_rate = 0;
+    uint16_t bits_per_sample = 0;
+    uint64_t data_start = 0;
+    uint64_t data_size = 0;
+    uint64_t off = WAV_RIFF_BYTES;
+    while (off + 8 <= size) {
+        const uint8_t *ch = p + off;
+        const uint32_t csz = rd_u32le(ch + 4);
+        if (magic_is(ch, "fmt ")) {
+            if (csz < WAV_FMT_BODY_BYTES || off + 8 + WAV_FMT_BODY_BYTES > size) {
+                LOG_ERROR("media_audio", "fmt: chunk holds %u bytes, the parser must read %u", csz, WAV_FMT_BODY_BYTES);
+                return false;
+            }
+            audio_format = rd_u16le(ch + 8);
+            channels = rd_u16le(ch + 10);
+            sample_rate = rd_u32le(ch + 12);
+            bits_per_sample = rd_u16le(ch + 22);
+            have_fmt = true;
+        } else if (magic_is(ch, "data")) {
+            data_start = off + 8;
+            data_size = csz;
+            have_data = true;
+            break; // the payload runs past the window; nothing after it matters
+        }
+        // Chunks are word-aligned: an odd size carries one pad byte.
+        off += 8 + (uint64_t)csz + (csz & 1);
+    }
+    if (!have_fmt) {
+        LOG_ERROR("media_audio", "fmt: no fmt chunk in the %llu-byte header window", (unsigned long long)size);
+        return false;
+    }
+    if (!have_data) {
+        LOG_ERROR("media_audio", "data: no data chunk in the %llu-byte header window", (unsigned long long)size);
+        return false;
+    }
 
     if (audio_format != 1) {
         LOG_ERROR("media_audio", "audio_format: %u is not PCM", audio_format);
@@ -75,25 +105,6 @@ bool media_audio_probe(const void *data, size_t size, uint64_t file_size, struct
         LOG_ERROR("media_audio", "bits_per_sample: %u is not 16", bits_per_sample);
         return false;
     }
-
-    // Scan reads are bounded by the buffer window, not the file, so a
-    // streaming caller's header window smaller than the file still parses.
-    uint64_t data_off = 0;
-    bool found = false;
-    for (uint32_t i = 0; i < WAV_SCAN_WINDOW && (size_t)(WAV_RIFF_BYTES + i + 8) <= size; i++) {
-        if (magic_is(p + WAV_RIFF_BYTES + i, "data")) {
-            data_off = WAV_RIFF_BYTES + i;
-            found = true;
-            break;
-        }
-    }
-    if (!found) {
-        LOG_ERROR("media_audio", "data: no data chunk in the %u-byte scan window", WAV_SCAN_WINDOW);
-        return false;
-    }
-
-    const uint64_t data_start = data_off + 8;
-    const uint64_t data_size = rd_u32le(p + data_off + 4);
 
     // data_size is attacker-controlled and the payload is not part of the
     // header window, so the bounds check runs against the file size.
