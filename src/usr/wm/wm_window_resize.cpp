@@ -143,7 +143,7 @@ void wm_commit_snapshot_release(Window &w)
 // is overwriting. Backings are viewport-sized, so the snapshot is a full copy.
 void wm_resize_snapshot_capture(Window &w)
 {
-    if (!w.buffer || w.buffer_w <= 0 || w.buffer_h <= 0 || w.buffer_w > 8192) {
+    if (!w.buffer || w.buffer_w <= 0 || w.buffer_h <= 0 || w.buffer_w > 8192 || w.buffer_h > 8192) {
         wm_resize_snapshot_release(w);
         return;
     }

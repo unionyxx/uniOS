@@ -203,9 +203,9 @@ void draw_storage_prompt_overlay_clipped(const DirtyRect &clip)
         for (int x = 0; x < dim.w; x++) {
             uint32_t dst = row[x];
             uint32_t dr = (dst >> 16) & 0xFFu, dg = (dst >> 8) & 0xFFu, db = dst & 0xFFu;
-            uint32_t out_r = (scrim_r + dr * inv_sa) >> 8;
-            uint32_t out_g = (scrim_g + dg * inv_sa) >> 8;
-            uint32_t out_b = (scrim_b + db * inv_sa) >> 8;
+            uint32_t out_r = div255(scrim_r + dr * inv_sa);
+            uint32_t out_g = div255(scrim_g + dg * inv_sa);
+            uint32_t out_b = div255(scrim_b + db * inv_sa);
             row[x] = 0xFF000000u | (out_r << 16) | (out_g << 8) | out_b;
         }
     }

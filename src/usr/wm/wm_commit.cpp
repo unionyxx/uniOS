@@ -147,7 +147,10 @@ void wm_commit_windows(Registry *registry)
             }
             if (w.entry->request_restore) {
                 w.entry->request_restore = false;
-                restore_window(i, true);
+                // Restore only means something from a maximized/minimized state;
+                // honoring it while WIN_NORMAL would jump to stale restore coords.
+                if (w.entry->state == WIN_MAXIMIZED || w.entry->state == WIN_MINIMIZED)
+                    restore_window(i, true);
             } else if (w.entry->request_maximize) {
                 w.entry->request_maximize = false;
                 maximize_window(i);
