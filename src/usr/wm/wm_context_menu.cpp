@@ -107,8 +107,11 @@ void open_context_menu(const Registry *registry, ContextMenuKind kind, int targe
     g_context_menu.x = anchor_x;
     g_context_menu.y = anchor_y;
     // Clamp inside the visible screen, keeping the symmetric popup shadow
-    // (gui_draw_panel_shadow pad) inside bounds and the menu below the
-    // menubar so it never covers shell chrome.
+    // (gui_draw_panel_shadow pad) inside the side and bottom bounds. At the
+    // top only the menu itself stays below the menubar, so it never covers
+    // the labels: the bar is a transparent overlay, and the menu is composed
+    // above it, so its shadow is left to fade up through the bar's rows
+    // instead of stopping at its lower edge.
     int shadow = gui_panel_shadow_pad();
     if (g_context_menu.x + g_context_menu.w + shadow > (int)g_screen.width)
         g_context_menu.x = g_screen.width - g_context_menu.w - shadow;
@@ -116,8 +119,8 @@ void open_context_menu(const Registry *registry, ContextMenuKind kind, int targe
         g_context_menu.y = g_screen.height - g_context_menu.h - shadow;
     if (g_context_menu.x - shadow < 0)
         g_context_menu.x = shadow;
-    if (g_context_menu.y - shadow < wm_menubar_h())
-        g_context_menu.y = wm_menubar_h() + shadow;
+    if (g_context_menu.y < wm_menubar_h())
+        g_context_menu.y = wm_menubar_h();
     g_context_menu.hovered_index =
         gui_popup_menu_hit_test(items, count, g_context_menu.x, g_context_menu.y, g_context_menu.w, anchor_x, anchor_y);
     // Damage the full bounds (including the drop shadow), matching the close
