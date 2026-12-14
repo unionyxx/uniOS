@@ -1618,6 +1618,12 @@ static void draw_single_glyph(Surface *s, const GuiFont *font, int32_t pen26, in
                 dst++;
                 continue;
             }
+            if (!opaque_bg && (d >> 24) == 0u) {
+                // Clear pixel: nothing of the backdrop to blend with, so the
+                // glyph colour goes out at the coverage the compositor takes.
+                *dst++ = (composited << 24) | (fg & 0x00FFFFFFu);
+                continue;
+            }
 
             uint32_t inv = 255u - alpha;
             uint32_t dr_lin = br;
@@ -2141,6 +2147,38 @@ bool gui_font_self_test(void)
     }
     gui_destroy_surface(&clear);
     gui_destroy_surface(&black);
+
+    // Soft text shadows: the blurred coverage reaches past the ink on every
+    // side and composites as straight alpha in the shadow colour, never
+    // above the colour's own alpha.
+    Surface shadow = gui_create_surface(240, 64);
+    FONT_CHECK(shadow.buffer != nullptr, "shadow surface");
+    gui_draw_text_shadow(&shadow, ui, 4, 4, 0, sample, 0xA6000000u, 2);
+    int shadow_min_x = 240, shadow_max_x = -1, shadow_min_y = 64, shadow_max_y = -1;
+    uint32_t peak = 0;
+    for (uint32_t y = 0; y < shadow.height; y++) {
+        for (uint32_t x = 0; x < shadow.width; x++) {
+            uint32_t c = shadow.buffer[y * (shadow.pitch / 4) + x];
+            uint32_t a = c >> 24;
+            FONT_CHECK(a <= 0xA6u && (a == 0u || (c & 0x00FFFFFFu) == 0u), "shadow is straight black");
+            if (a == 0u)
+                continue;
+            if (a > peak)
+                peak = a;
+            if ((int)x < shadow_min_x)
+                shadow_min_x = (int)x;
+            if ((int)x > shadow_max_x)
+                shadow_max_x = (int)x;
+            if ((int)y < shadow_min_y)
+                shadow_min_y = (int)y;
+            if ((int)y > shadow_max_y)
+                shadow_max_y = (int)y;
+        }
+    }
+    gui_destroy_surface(&shadow);
+    FONT_CHECK(peak >= 0xA6u / 3u, "shadow strength");
+    FONT_CHECK(shadow_min_x <= min_x - 3 && shadow_max_x >= max_x + 3, "shadow horizontal spread");
+    FONT_CHECK(shadow_min_y <= min_y - 3 && shadow_max_y >= max_y + 3, "shadow vertical spread");
     return true;
 }
 #undef FONT_CHECK

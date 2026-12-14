@@ -350,6 +350,14 @@ int gui_measure_text_n(const GuiFont *font, const char *str, size_t len);
 size_t gui_truncate_text(const GuiFont *font, const char *str, int max_width, char *out, size_t out_size);
 void gui_draw_text_clipped(Surface *s, const GuiFont *font, int32_t x, int32_t y, int32_t max_width, const char *str,
                            uint32_t fg, uint32_t bg);
+// Soft shadow for a text run, drawn underneath its glyphs: the run's coverage
+// is blurred (the halo reaches 3 * radius pixels, radius 1..5) and composited
+// in `color` as straight alpha at the origin gui_draw_text_clipped would use.
+// Over the last rows of `s` the halo fades out rather than being cut off at
+// its bottom edge. `max_width` truncates like gui_draw_text_clipped; <= 0
+// disables truncation.
+void gui_draw_text_shadow(Surface *s, const GuiFont *font, int32_t x, int32_t y, int32_t max_width, const char *str,
+                          uint32_t color, int32_t radius);
 void gui_draw_text_rect_clipped(Surface *s, const GuiFont *font, int32_t x, int32_t y, int32_t max_width,
                                 int32_t clip_x, int32_t clip_y, int32_t clip_w, int32_t clip_h, const char *str,
                                 uint32_t fg, uint32_t bg);

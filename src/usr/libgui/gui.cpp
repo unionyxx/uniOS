@@ -1236,6 +1236,172 @@ void gui_draw_text_clipped(Surface *s, const GuiFont *font, int32_t x, int32_t y
         gui_draw_string(s, x, y, clipped, fg, bg);
 }
 
+// Soft text shadows. The run's glyph coverage is rasterized once into a
+// scratch surface, read out as an 8-bit plane and blurred there with a
+// separable sliding-window box blur, so the cost is the same at every radius;
+// three passes approximate a Gaussian and reach 3 * radius pixels. Stack two
+// calls, a small and a wide one, for a core shadow with an ambient bloom.
+// Only the blurred plane is composited, so the cost does not grow with the
+// halo size the way stacked offset copies of the text would.
+
+// Scratch for gui_draw_text_shadow: the coverage surface, then the two alpha
+// planes the blur ping-pongs between. Reused across calls and grown
+// geometrically; libgui keeps its caches for the process lifetime.
+static uint8_t *g_text_shadow_scratch = nullptr;
+static size_t g_text_shadow_scratch_bytes = 0;
+
+static bool ensure_text_shadow_scratch(size_t bytes)
+{
+    if (g_text_shadow_scratch_bytes >= bytes)
+        return true;
+    size_t capacity = g_text_shadow_scratch_bytes ? g_text_shadow_scratch_bytes : 8192u;
+    while (capacity < bytes)
+        capacity *= 2u;
+    uint8_t *block = static_cast<uint8_t *>(malloc(capacity));
+    if (!block)
+        return false;
+    free(g_text_shadow_scratch);
+    g_text_shadow_scratch = block;
+    g_text_shadow_scratch_bytes = capacity;
+    return true;
+}
+
+// One sliding-window box pass along an axis of an 8-bit plane: `count`
+// elements per line, `lines` lines. The plane is zero-extended past its
+// edges, so a window that runs off the end simply drops those samples.
+static void text_shadow_box_pass(const uint8_t *src, uint8_t *dst, int count, int lines, ptrdiff_t line_step,
+                                 ptrdiff_t element_step, int radius)
+{
+    const int taps = radius * 2 + 1;
+    // (sum + radius) / taps as a reciprocal multiply.
+    const uint32_t scale = (65536u + (uint32_t)(taps / 2)) / (uint32_t)taps;
+    for (int line = 0; line < lines; line++) {
+        const uint8_t *s = src + (ptrdiff_t)line * line_step;
+        uint8_t *d = dst + (ptrdiff_t)line * line_step;
+        uint32_t sum = 0;
+        for (int k = 0; k <= radius && k < count; k++)
+            sum += s[k * element_step];
+        for (int i = 0; i < count; i++) {
+            d[i * element_step] = static_cast<uint8_t>(((sum * scale) + 32768u) >> 16);
+            int add = i + radius + 1;
+            if (add < count)
+                sum += s[add * element_step];
+            int remove = i - radius;
+            if (remove >= 0)
+                sum -= s[remove * element_step];
+        }
+    }
+}
+
+void gui_draw_text_shadow(Surface *s, const GuiFont *font, int32_t x, int32_t y, int32_t max_width, const char *str,
+                          uint32_t color, int32_t radius)
+{
+    if (!s || !s->buffer || !str || !font || (color >> 24) == 0u)
+        return;
+    if (radius < 1)
+        radius = 1;
+    if (radius > 5)
+        radius = 5;
+
+    char safe_text[256];
+    size_t safe_len = 0;
+    while (safe_len < sizeof(safe_text) - 1u && str[safe_len])
+        safe_len++;
+    memcpy(safe_text, str, safe_len);
+    safe_text[safe_len] = '\0';
+
+    const int line_h = gui_font_line_height(font);
+    int lines = 1;
+    int text_w = 0;
+    const char *line = safe_text;
+    for (;;) {
+        size_t len = 0;
+        while (line[len] != '\0' && line[len] != '\n')
+            len++;
+        int w = gui_measure_text_n(font, line, len);
+        if (w > text_w)
+            text_w = w;
+        if (line[len] == '\0')
+            break;
+        lines++;
+        line += len + 1;
+    }
+    if (text_w <= 0 || line_h <= 0)
+        return;
+
+    // One pixel of slack around the blur's reach keeps the halo intact.
+    const int pad = radius * 3 + 1;
+    const int plane_w = text_w + pad * 2;
+    const int plane_h = lines * line_h + pad * 2;
+    const size_t surface_bytes = (size_t)plane_w * (size_t)plane_h * 4u;
+    const size_t plane_bytes = (size_t)plane_w * (size_t)plane_h;
+    if (plane_bytes > (1u << 20) || !ensure_text_shadow_scratch(surface_bytes + plane_bytes * 2u))
+        return;
+
+    uint32_t *pixels = reinterpret_cast<uint32_t *>(g_text_shadow_scratch);
+    uint8_t *plane_a = g_text_shadow_scratch + surface_bytes;
+    uint8_t *plane_b = plane_a + plane_bytes;
+
+    Surface mask = {};
+    mask.buffer = pixels;
+    mask.width = static_cast<uint32_t>(plane_w);
+    mask.height = static_cast<uint32_t>(plane_h);
+    mask.pitch = static_cast<uint32_t>(plane_w) * 4u;
+    memset(pixels, 0, surface_bytes);
+    gui_draw_text_clipped(&mask, font, pad, pad, max_width > 0 ? max_width : text_w + 1, safe_text, 0xFFFFFFFFu, 0);
+
+    for (int row = 0; row < plane_h; row++) {
+        const uint32_t *src = pixels + (size_t)row * plane_w;
+        uint8_t *dst = plane_a + (size_t)row * plane_w;
+        for (int col = 0; col < plane_w; col++)
+            dst[col] = static_cast<uint8_t>(src[col] >> 24);
+    }
+    for (int pass = 0; pass < 3; pass++) {
+        text_shadow_box_pass(plane_a, plane_b, plane_w, plane_h, plane_w, 1, radius);
+        text_shadow_box_pass(plane_b, plane_a, plane_h, plane_w, 1, plane_w, radius);
+    }
+
+    // Thin strokes spread most of their coverage into the halo, so the
+    // blurred plane is amplified back up before it is composited; anything
+    // wider saturates at the colour's own alpha. The gain keeps the halo
+    // gentle next to the strokes rather than outlining them.
+    const uint32_t gain = static_cast<uint32_t>(radius) + 1u;
+    // Over the last rows of the destination the halo fades out instead of
+    // stopping on a hard edge at its bottom. Six rows is enough for the
+    // widest halo to reach nothing.
+    const int fade_rows = 6;
+    const int surface_h = static_cast<int>(s->height);
+    const int x0 = x - pad;
+    const int y0 = y - pad;
+    const int col_begin = x0 < 0 ? -x0 : 0;
+    const int row_begin = y0 < 0 ? -y0 : 0;
+    const int col_end = static_cast<int>(s->width) - x0 < plane_w ? static_cast<int>(s->width) - x0 : plane_w;
+    const int row_end = static_cast<int>(s->height) - y0 < plane_h ? static_cast<int>(s->height) - y0 : plane_h;
+    const uint32_t stride = s->pitch / 4;
+    for (int row = row_begin; row < row_end; row++) {
+        const int dy = y0 + row;
+        uint32_t row_fade = 255u;
+        const int rows_left = surface_h - 1 - dy;
+        if (rows_left < fade_rows)
+            row_fade = (static_cast<uint32_t>(rows_left) + 1u) * 255u / (static_cast<uint32_t>(fade_rows) + 1u);
+        uint32_t *drow = &s->buffer[(size_t)(y0 + row) * stride + (size_t)(x0 + col_begin)];
+        const uint8_t *mrow = plane_a + (size_t)row * plane_w + col_begin;
+        for (int col = col_begin; col < col_end; col++, mrow++, drow++) {
+            uint32_t coverage = static_cast<uint32_t>(*mrow) * gain;
+            if (coverage == 0u)
+                continue;
+            if (coverage > 255u)
+                coverage = 255u;
+            if (row_fade != 255u) {
+                coverage = coverage * row_fade / 255u;
+                if (coverage == 0u)
+                    continue;
+            }
+            *drow = gui_blend_pixel(*drow, color, static_cast<uint8_t>(coverage));
+        }
+    }
+}
+
 void gui_draw_text_centered(Surface *s, const GuiFont *font, int32_t y, const char *text, uint32_t fg)
 {
     if (!s || !s->buffer || !text)
