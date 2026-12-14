@@ -1422,7 +1422,7 @@ void cmd_kill(const char *args)
         return;
     }
     int sig = sig_arg[0] ? atoi(sig_arg) : SIGTERM;
-    if ((int)syscall2(SYS_KILL, (uint64_t)atoi(pid_arg), (uint64_t)sig) != 0) {
+    if (kill(atoi(pid_arg), sig) != 0) {
         printf("kill: failed\n");
         set_status(1);
     }

@@ -6,13 +6,11 @@
 #include <sys/epoll.h>
 #include <uapi/event.h>
 #include <uapi/fs.h>
-#include <uapi/syscalls.h>
 #include <uapi/sysinfo.h>
 #include <unistd.h>
 
 #include "../../libapp/app.h"
 #include "../../libc/config_utils.h"
-#include "../../libc/syscall.h"
 #include "../../libc/wallpaper_defaults.h"
 #include "../../libgui/gui.h"
 
