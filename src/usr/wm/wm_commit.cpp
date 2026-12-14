@@ -373,10 +373,17 @@ void wm_commit_windows(Registry *registry)
                     w.needs_full_redraw = true;
                 }
                 if (is_window_visible(w)) {
-                    int64_t dx64 = (int64_t)w.x + d.x;
-                    int64_t dy64 = (int64_t)w.y + d.y;
-                    DirtyRect damaged = {clamp_i64_to_int(dx64), clamp_i64_to_int(dy64), d.w, d.h};
                     DirtyRect client = window_visible_client_bounds(w);
+                    // Client damage is in backing-store coordinates, and the
+                    // backing is blitted at the client-area origin (inset by the
+                    // hairline frame for opaque windows). Anchor the damage at
+                    // that same origin: without the inset, an interior rect
+                    // composes one pixel up/left, so its bottom row and right
+                    // column are never repainted (the terminal's blinking caret
+                    // kept its bottom edge lit through the off phase).
+                    int64_t dx64 = (int64_t)client.x + d.x;
+                    int64_t dy64 = (int64_t)client.y + d.y;
+                    DirtyRect damaged = {clamp_i64_to_int(dx64), clamp_i64_to_int(dy64), d.w, d.h};
                     DirtyRect visible = {};
                     if (rect_intersection(damaged, client, &visible)) {
                         enqueue_damage_rect(visible.x, visible.y, visible.w, visible.h);
