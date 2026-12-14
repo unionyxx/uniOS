@@ -2673,19 +2673,19 @@ static void files_event(App *app, const Event *ev)
                 uint8_t key = (uint8_t)ev->key.c;
                 int row_count = state->volume_home ? visible_volume_count(state) : row_count_of(state);
                 int *selection = state->volume_home ? &state->selected_volume_row : &state->selected_row;
-                if (key == 0x80) { // Up
+                if (key == KEY_UP_ARROW) {
                     if (row_count > 0) {
                         *selection = (*selection <= 0) ? row_count - 1 : *selection - 1;
                         app_invalidate_all(state->app);
                     }
-                } else if (key == 0x81) { // Down
+                } else if (key == KEY_DOWN_ARROW) {
                     if (row_count > 0) {
                         *selection = (*selection >= row_count - 1) ? 0 : *selection + 1;
                         app_invalidate_all(state->app);
                     }
-                } else if (key == 0x82) { // Left = navigate up
+                } else if (key == KEY_LEFT_ARROW) { // Left = navigate up
                     navigate_up(state);
-                } else if (key == 0x83) { // Right = open selection
+                } else if (key == KEY_RIGHT_ARROW) { // Right = open selection
                     if (state->volume_home) {
                         if (state->selected_volume_row >= 0)
                             activate_row(state, state->selected_volume_row);

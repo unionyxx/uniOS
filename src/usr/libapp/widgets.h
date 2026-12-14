@@ -120,24 +120,39 @@ int widget_segment_event(WidgetSegment *seg, const Event *ev, int count, int *ou
 void widget_segment_draw(Surface *s, const WidgetSegment *seg, const char *const *labels, int count, int selected);
 
 // --- Text field -----------------------------------------------------------------
-// Edits a caller-owned NUL-terminated buffer. Enter reports
+// The system's single-line input widget, backed by the shared TextEdit core.
+// Edits a caller-owned NUL-terminated buffer with a positioned caret, mouse
+// click-to-position, drag selection, double-click word / triple-click line
+// selection, and the standard keyboard map: arrows/Home/End (+Shift to
+// select), Ctrl+arrows for word movement, Backspace/Delete (+Ctrl for word
+// delete), Ctrl+A/C/X/V/Z/Y, Ctrl+U/K kill-to-start/end, Ctrl+Insert /
+// Shift+Insert / Shift+Delete clipboard alternatives. Enter reports
 // WIDGET_FIELD_ENTER (focus kept), Escape blurs and reports WIDGET_FIELD_BLUR;
 // clicking outside a focused field also reports WIDGET_FIELD_BLUR after
 // unfocusing, and the app may still dispatch that click elsewhere.
+//
+// Undo is single-level: the state before the last mutation is snapshotted,
+// Ctrl+Z swaps it in and Ctrl+Y (or Ctrl+Shift+Z) swaps it back.
 
 typedef struct WidgetField
 {
-    char *text;
-    size_t capacity; // includes the NUL byte
+    TextEdit edit;
     bool focused;
     bool hovered;
+    bool dragging; // mouse selection drag in progress
+    uint64_t last_click_ticks;
+    int click_count; // 1 = plain, 2 = word, 3 = all
+    char *undo_text; // lazy snapshot buffer (capacity bytes), NULL until first edit
+    size_t undo_len, undo_cursor, undo_anchor;
 } WidgetField;
 
 void widget_field_init(WidgetField *f, char *buf, size_t capacity);
+// Releases the undo snapshot and clears the widget (buffer binding included).
+void widget_field_reset(WidgetField *f);
 void widget_field_set(WidgetField *f, const char *value);
 size_t widget_field_len(const WidgetField *f);
 int widget_field_event(WidgetField *f, Rect rect, const Event *ev);
-void widget_field_draw(Surface *s, const WidgetField *f, int x, int y, int w, int h);
+void widget_field_draw(Surface *s, WidgetField *f, int x, int y, int w, int h);
 
 // --- Popup menu --------------------------------------------------------------------
 

@@ -1,6 +1,8 @@
 #include "widgets.h"
 
+#include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 bool widget_contains(Rect rect, int x, int y)
 {
@@ -341,94 +343,303 @@ void widget_field_init(WidgetField *f, char *buf, size_t capacity)
 {
     if (!f)
         return;
-    f->text = buf;
-    f->capacity = capacity;
-    f->focused = false;
-    f->hovered = false;
-    if (buf && capacity > 0)
-        buf[0] = '\0';
+    memset(f, 0, sizeof(*f));
+    textedit_init(&f->edit, buf, capacity);
+}
+
+void widget_field_reset(WidgetField *f)
+{
+    if (!f)
+        return;
+    free(f->undo_text);
+    memset(f, 0, sizeof(*f));
 }
 
 void widget_field_set(WidgetField *f, const char *value)
 {
-    if (!f || !f->text || f->capacity == 0)
+    if (!f)
         return;
-    if (!value)
-        value = "";
-    size_t i = 0;
-    for (; i + 1 < f->capacity && value[i]; i++)
-        f->text[i] = value[i];
-    f->text[i] = '\0';
+    textedit_set(&f->edit, value);
 }
 
 size_t widget_field_len(const WidgetField *f)
 {
-    return (f && f->text) ? strlen(f->text) : 0;
+    return f ? f->edit.len : 0;
+}
+
+// Snapshot the pre-edit state for single-level undo (lazy allocation).
+static void field_undo_snapshot(WidgetField *f)
+{
+    TextEdit *te = &f->edit;
+    if (!f->undo_text) {
+        f->undo_text = (char *)malloc(te->capacity);
+        if (!f->undo_text)
+            return;
+    }
+    memcpy(f->undo_text, te->text, te->len + 1);
+    f->undo_len = te->len;
+    f->undo_cursor = te->cursor;
+    f->undo_anchor = te->anchor;
+}
+
+// Swap current <-> snapshot: Ctrl+Z undoes the last mutation, Ctrl+Y redoes it.
+static bool field_undo_swap(WidgetField *f)
+{
+    TextEdit *te = &f->edit;
+    if (!f->undo_text)
+        return false;
+    char *tmp = (char *)malloc(te->capacity);
+    if (!tmp)
+        return false;
+    size_t cur_len = te->len, cur_cursor = te->cursor, cur_anchor = te->anchor;
+    memcpy(tmp, te->text, cur_len + 1);
+    memcpy(te->text, f->undo_text, f->undo_len + 1);
+    memcpy(f->undo_text, tmp, cur_len + 1);
+    te->len = f->undo_len;
+    te->cursor = f->undo_cursor;
+    te->anchor = f->undo_anchor;
+    f->undo_len = cur_len;
+    f->undo_cursor = cur_cursor;
+    f->undo_anchor = cur_anchor;
+    if (te->view > te->len)
+        te->view = te->len;
+    free(tmp);
+    return true;
+}
+
+static bool field_copy_selection(WidgetField *f)
+{
+    char text[MENU_CLIPBOARD_CAP + 1];
+    size_t n = textedit_copy(&f->edit, text, sizeof(text));
+    if (n == 0)
+        return false;
+    return gui_clipboard_copy(text, n);
+}
+
+static bool field_cut_selection(WidgetField *f)
+{
+    char text[MENU_CLIPBOARD_CAP + 1];
+    field_undo_snapshot(f);
+    size_t n = textedit_cut(&f->edit, text, sizeof(text));
+    if (n == 0)
+        return false;
+    return gui_clipboard_copy(text, n);
+}
+
+static bool field_paste(WidgetField *f)
+{
+    char text[MENU_CLIPBOARD_CAP + 1];
+    size_t n = 0;
+    if (!gui_clipboard_paste(text, sizeof(text), &n) || n == 0)
+        return false;
+    field_undo_snapshot(f);
+    return textedit_insert(&f->edit, text, n);
+}
+
+// WIDGET_CHANGED when the buffer, cursor or selection moved.
+static int field_changed_since(const WidgetField *f, size_t cursor, size_t anchor, bool buf_changed)
+{
+    if (buf_changed || f->edit.cursor != cursor || f->edit.anchor != anchor)
+        return WIDGET_CHANGED;
+    return WIDGET_NONE;
+}
+
+static int field_key(WidgetField *f, const Event *ev)
+{
+    TextEdit *te = &f->edit;
+    const unsigned char c = (unsigned char)ev->key.c;
+    const size_t cursor = te->cursor, anchor = te->anchor;
+
+    if (c == '\n' || c == '\r')
+        return WIDGET_FIELD_ENTER;
+    if (c == 27) {
+        f->focused = false;
+        te->view = 0;
+        return WIDGET_CHANGED | WIDGET_FIELD_BLUR;
+    }
+
+    bool buf_changed = false;
+    switch (c) {
+        case '\b':
+        case 127:
+            field_undo_snapshot(f);
+            buf_changed = textedit_backspace(te);
+            break;
+        case KEY_DELETE:
+            field_undo_snapshot(f);
+            buf_changed = textedit_delete(te);
+            break;
+        case KEY_CTRL_BACKSPACE:
+        case 23: // Ctrl+W
+            field_undo_snapshot(f);
+            buf_changed = textedit_delete_word_back(te);
+            break;
+        case KEY_CTRL_DELETE:
+            field_undo_snapshot(f);
+            buf_changed = textedit_delete_word_forward(te);
+            break;
+        case KEY_LEFT_ARROW:
+            textedit_move(te, -1, false);
+            break;
+        case KEY_RIGHT_ARROW:
+            textedit_move(te, 1, false);
+            break;
+        case KEY_SHIFT_LEFT:
+            textedit_move(te, -1, true);
+            break;
+        case KEY_SHIFT_RIGHT:
+            textedit_move(te, 1, true);
+            break;
+        case KEY_CTRL_LEFT:
+            textedit_move_word(te, -1, false);
+            break;
+        case KEY_CTRL_RIGHT:
+            textedit_move_word(te, 1, false);
+            break;
+        case KEY_CTRL_SHIFT_LEFT:
+            textedit_move_word(te, -1, true);
+            break;
+        case KEY_CTRL_SHIFT_RIGHT:
+            textedit_move_word(te, 1, true);
+            break;
+        case KEY_HOME:
+            textedit_move_home(te, false);
+            break;
+        case KEY_END:
+        case 5: // Ctrl+E
+            textedit_move_end(te, false);
+            break;
+        case KEY_SHIFT_HOME:
+            textedit_move_home(te, true);
+            break;
+        case KEY_SHIFT_END:
+            textedit_move_end(te, true);
+            break;
+        case KEY_CTRL_HOME:
+            textedit_move_home(te, false);
+            break;
+        case KEY_CTRL_END:
+            textedit_move_end(te, false);
+            break;
+        case KEY_CTRL_INSERT:
+            return field_copy_selection(f) ? WIDGET_CHANGED : WIDGET_NONE;
+        case KEY_SHIFT_INSERT:
+            return field_paste(f) ? WIDGET_CHANGED : WIDGET_NONE;
+        case KEY_SHIFT_DELETE:
+            return field_cut_selection(f) ? WIDGET_CHANGED : WIDGET_NONE;
+        case 1: // Ctrl+A
+            textedit_select_all(te);
+            break;
+        case 3: // Ctrl+C
+            return field_copy_selection(f) ? WIDGET_CHANGED : WIDGET_NONE;
+        case 24: // Ctrl+X
+            return field_cut_selection(f) ? WIDGET_CHANGED : WIDGET_NONE;
+        case 22: // Ctrl+V
+            return field_paste(f) ? WIDGET_CHANGED : WIDGET_NONE;
+        case 26: // Ctrl+Z (Ctrl+Shift+Z redoes)
+            return field_undo_swap(f) ? WIDGET_CHANGED : WIDGET_NONE;
+        case 25: // Ctrl+Y
+            return field_undo_swap(f) ? WIDGET_CHANGED : WIDGET_NONE;
+        case 21: // Ctrl+U
+            field_undo_snapshot(f);
+            buf_changed = textedit_kill_to_start(te);
+            break;
+        case 11: // Ctrl+K
+            field_undo_snapshot(f);
+            buf_changed = textedit_kill_to_end(te);
+            break;
+        default:
+            if (c >= 32 && c <= 126) {
+                field_undo_snapshot(f);
+                buf_changed = textedit_insert_char(te, (char)c);
+            }
+            break;
+    }
+    return field_changed_since(f, cursor, anchor, buf_changed);
 }
 
 int widget_field_event(WidgetField *f, Rect rect, const Event *ev)
 {
-    if (!f || !ev || !f->text || f->capacity == 0)
+    if (!f || !ev || !f->edit.text || f->edit.capacity == 0)
         return WIDGET_NONE;
+    TextEdit *te = &f->edit;
 
     if (event_clears_hover(ev)) {
         int changed = widget_hover_track(&f->hovered, rect, ev);
+        f->dragging = false;
         if (f->focused) {
             f->focused = false;
+            te->view = 0;
             changed = WIDGET_CHANGED | WIDGET_FIELD_BLUR;
         }
         return changed;
     }
 
-    if (ev->type == EVT_MOUSE_MOVE && !gui_rect_is_empty(rect))
-        return widget_hover_track(&f->hovered, rect, ev);
+    if (ev->type == EVT_MOUSE_MOVE) {
+        int changed = gui_rect_is_empty(rect) ? WIDGET_NONE : widget_hover_track(&f->hovered, rect, ev);
+        if (f->dragging && f->focused && !gui_rect_is_empty(rect)) {
+            int px = ev->mouse.x - (rect.x + gui_space_1());
+            size_t idx = gui_textedit_index_at(gui_font_default(), te, px);
+            if (idx != te->cursor) {
+                te->cursor = idx; // anchor stays at the press point
+                changed |= WIDGET_CHANGED;
+            }
+        }
+        return changed;
+    }
 
     if (event_left_down(ev) && !gui_rect_is_empty(rect)) {
         if (widget_contains(rect, ev->mouse.x, ev->mouse.y)) {
-            if (f->focused)
-                return WIDGET_NONE;
+            const bool was_focused = f->focused;
             f->focused = true;
+            int px = ev->mouse.x - (rect.x + gui_space_1());
+            size_t idx = gui_textedit_index_at(gui_font_default(), te, px);
+            uint64_t now = get_ticks();
+            if (was_focused && f->click_count >= 1 && now - f->last_click_ticks < 400)
+                f->click_count++;
+            else
+                f->click_count = 1;
+            f->last_click_ticks = now;
+            if (f->click_count == 2) {
+                textedit_select_word(te, idx);
+            } else if (f->click_count >= 3) {
+                textedit_select_all(te);
+                f->click_count = 0; // next click starts a fresh sequence
+            } else {
+                te->cursor = idx;
+                te->anchor = idx;
+            }
+            f->dragging = true;
             return WIDGET_CHANGED;
         }
         if (f->focused) {
             f->focused = false;
+            f->dragging = false;
+            te->view = 0;
             return WIDGET_CHANGED | WIDGET_FIELD_BLUR;
         }
         return WIDGET_NONE;
     }
 
-    if (ev->type == EVT_KEY_DOWN && f->focused && ev->key.c != 0) {
-        char c = ev->key.c;
-        size_t len = strlen(f->text);
-        if (c == '\n' || c == '\r')
-            return WIDGET_FIELD_ENTER;
-        if ((uint8_t)c == 27) {
-            f->focused = false;
-            return WIDGET_CHANGED | WIDGET_FIELD_BLUR;
-        }
-        if ((c == '\b' || c == 127)) {
-            if (len == 0)
-                return WIDGET_NONE;
-            f->text[len - 1] = '\0';
+    if (event_left_up(ev)) {
+        if (f->dragging) {
+            f->dragging = false;
             return WIDGET_CHANGED;
         }
-        if (c >= 32 && c <= 126) {
-            if (len + 1 >= f->capacity)
-                return WIDGET_NONE;
-            f->text[len] = c;
-            f->text[len + 1] = '\0';
-            return WIDGET_CHANGED;
-        }
+        return WIDGET_NONE;
     }
+
+    if (ev->type == EVT_KEY_DOWN && f->focused && ev->key.c != 0)
+        return field_key(f, ev);
 
     return WIDGET_NONE;
 }
 
-void widget_field_draw(Surface *s, const WidgetField *f, int x, int y, int w, int h)
+void widget_field_draw(Surface *s, WidgetField *f, int x, int y, int w, int h)
 {
     if (!s || !f)
         return;
-    gui_app_draw_text_field(s, x, y, w, h, f->text ? f->text : "", f->focused, f->hovered);
+    gui_draw_text_edit(s, x, y, w, h, &f->edit, f->focused, f->hovered);
 }
 
 // --- Popup menu --------------------------------------------------------------------
@@ -518,13 +729,16 @@ void widget_dialog_open(WidgetDialog *d, bool has_field, bool has_cancel, const 
 {
     if (!d)
         return;
+    widget_field_reset(&d->field); // free any undo snapshot before the memset
     memset(d, 0, sizeof(*d));
     d->open = true;
     d->has_field = has_field;
     d->has_cancel = has_cancel;
     widget_field_init(&d->field, d->input, sizeof(d->input));
-    if (has_field)
+    if (has_field) {
         widget_field_set(&d->field, prefill);
+        d->field.focused = true; // typing works immediately, no click needed
+    }
 }
 
 void widget_dialog_close(WidgetDialog *d)
@@ -565,16 +779,33 @@ int widget_dialog_event(WidgetDialog *d, const Event *ev)
     if (gui_rect_is_empty(d->layout.confirm))
         return WIDGET_NONE;
 
+    if (event_clears_hover(ev)) {
+        int changed = WIDGET_NONE;
+        if (d->hover != 0 || d->pressed != 0) {
+            d->hover = 0;
+            d->pressed = 0;
+            changed = WIDGET_CHANGED;
+        }
+        if (d->has_field)
+            changed |= widget_field_event(&d->field, d->layout.field, ev) & WIDGET_CHANGED;
+        return changed;
+    }
+
     if (ev->type == EVT_MOUSE_MOVE) {
         int hover = 0;
         if (widget_contains(d->layout.confirm, ev->mouse.x, ev->mouse.y))
             hover = 1;
         else if (d->has_cancel && widget_contains(d->layout.cancel, ev->mouse.x, ev->mouse.y))
             hover = 2;
-        if (hover == d->hover)
-            return WIDGET_NONE;
-        d->hover = hover;
-        return WIDGET_CHANGED;
+        int changed = WIDGET_NONE;
+        if (hover != d->hover) {
+            d->hover = hover;
+            changed = WIDGET_CHANGED;
+        }
+        // Field hover and selection-drag tracking.
+        if (d->has_field)
+            changed |= widget_field_event(&d->field, d->layout.field, ev) & WIDGET_CHANGED;
+        return changed;
     }
 
     if (event_left_down(ev)) {
@@ -586,24 +817,28 @@ int widget_dialog_event(WidgetDialog *d, const Event *ev)
             d->pressed = 2;
             return WIDGET_CHANGED;
         }
-        if (d->has_field && widget_contains(d->layout.field, ev->mouse.x, ev->mouse.y)) {
-            d->field.focused = true;
-            return WIDGET_CHANGED;
-        }
+        if (d->has_field && widget_contains(d->layout.field, ev->mouse.x, ev->mouse.y))
+            return widget_field_event(&d->field, d->layout.field, ev);
         d->open = false;
         return WIDGET_DIALOG_DISMISS;
     }
 
-    if (event_left_up(ev) && d->pressed != 0) {
-        int pressed = d->pressed;
-        d->pressed = 0;
-        bool over_confirm = widget_contains(d->layout.confirm, ev->mouse.x, ev->mouse.y);
-        bool over_cancel = d->has_cancel && widget_contains(d->layout.cancel, ev->mouse.x, ev->mouse.y);
-        if (pressed == 1 && over_confirm)
-            return WIDGET_CHANGED | WIDGET_DIALOG_CONFIRM;
-        if (pressed == 2 && over_cancel)
-            return WIDGET_CHANGED | WIDGET_DIALOG_CANCEL;
-        return WIDGET_CHANGED;
+    if (event_left_up(ev)) {
+        int changed = WIDGET_NONE;
+        if (d->pressed != 0) {
+            int pressed = d->pressed;
+            d->pressed = 0;
+            bool over_confirm = widget_contains(d->layout.confirm, ev->mouse.x, ev->mouse.y);
+            bool over_cancel = d->has_cancel && widget_contains(d->layout.cancel, ev->mouse.x, ev->mouse.y);
+            changed = WIDGET_CHANGED;
+            if (pressed == 1 && over_confirm)
+                changed |= WIDGET_DIALOG_CONFIRM;
+            if (pressed == 2 && over_cancel)
+                changed |= WIDGET_DIALOG_CANCEL;
+        }
+        if (d->has_field)
+            changed |= widget_field_event(&d->field, d->layout.field, ev) & WIDGET_CHANGED;
+        return changed;
     }
 
     return WIDGET_NONE;
@@ -616,9 +851,9 @@ void widget_dialog_draw(Surface *s, WidgetDialog *d, int view_w, int view_h, con
         return;
 
     d->layout = gui_dialog_layout(view_w, view_h, lines, line_count, d->has_field);
-    gui_draw_dialog(s, view_w, view_h, &d->layout, title, lines, line_count, d->has_field ? d->input : nullptr,
-                    confirm_label, d->hover == 1, d->pressed == 1, d->has_cancel ? cancel_label : nullptr,
-                    d->hover == 2, d->pressed == 2);
+    gui_draw_dialog(s, view_w, view_h, &d->layout, title, lines, line_count, d->has_field ? &d->field.edit : nullptr,
+                    d->field.focused, confirm_label, d->hover == 1, d->pressed == 1,
+                    d->has_cancel ? cancel_label : nullptr, d->hover == 2, d->pressed == 2);
 }
 
 // --- Help overlay ------------------------------------------------------------------------
@@ -643,8 +878,8 @@ void widget_help_draw(Surface *s, int view_w, int view_h, const char *title, con
     if (!s || line_count <= 0)
         return;
     GuiDialogLayout layout = gui_dialog_layout(view_w, view_h, lines, line_count, false);
-    gui_draw_dialog(s, view_w, view_h, &layout, title, lines, line_count, nullptr, "Close", false, false, nullptr,
-                    false, false);
+    gui_draw_dialog(s, view_w, view_h, &layout, title, lines, line_count, nullptr, false, "Close", false, false,
+                    nullptr, false, false);
 }
 
 // --- Scroll view -----------------------------------------------------------------------

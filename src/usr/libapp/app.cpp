@@ -547,13 +547,25 @@ uint32_t app_edit_shortcut(const Event *ev)
         return 0;
 
     unsigned char c = static_cast<unsigned char>(ev->key.c);
+    // CUA clipboard alternatives carried as virtual key codes.
+    switch (c) {
+        case KEY_CTRL_INSERT:
+            return APP_CMD_COPY;
+        case KEY_SHIFT_INSERT:
+            return APP_CMD_PASTE;
+        case KEY_SHIFT_DELETE:
+            return APP_CMD_CUT;
+        default:
+            break;
+    }
+
     // Ctrl+letter arrives as the control character 1..26.
     if (c < 1 || c > 26)
         return 0;
 
     switch (c) {
-        case 26: // Ctrl+Z
-            return APP_CMD_UNDO;
+        case 26: // Ctrl+Z (Ctrl+Shift+Z redoes)
+            return (ev->key.mods & KEY_MOD_SHIFT) ? APP_CMD_REDO : APP_CMD_UNDO;
         case 25: // Ctrl+Y
             return APP_CMD_REDO;
         case 24: // Ctrl+X

@@ -2952,59 +2952,19 @@ void gui_app_draw_segmented_choice(Surface *s, int x, int y, int w, int h, const
 
 void gui_app_draw_text_field(Surface *s, int x, int y, int w, int h, const char *value, bool focused, bool hovered)
 {
-    if (!s || w <= 0 || h <= 0)
-        return;
-    const int space_1 = gui_space_1();
-    const int space_2 = gui_space_2();
-    uint32_t bg = g_gui_style.app_bg;
-    int r = gui_corner_radius(w, h, gui_radius_sm());
-
-    gui_fill_rounded_rect(s, x, y, w, h, r, bg);
-    if (focused) {
-        gui_draw_rounded_rect(s, x, y, w, h, r, g_gui_style.accent);
-    } else {
-        uint32_t border = gui_edge_wash_color();
-        if (hovered)
-            border = gui_theme_is_light() ? 0x2A000000u : 0x22FFFFFFu;
-        gui_draw_rounded_rect(s, x, y, w, h, r, border);
-    }
-    const char *text = value ? value : "";
-    int text_y = gui_align_text_y(gui_font_default(), y, h);
-    const GuiFont *font = gui_font_default();
-    int caret_w = gui_scaled_metric(1);
-    if (caret_w < 1)
-        caret_w = 1;
-    int caret_h = h - space_1 * 2;
-    if (caret_h < 4)
-        caret_h = 4;
-    int max_text_w = w - space_2 - space_1;
-    if (max_text_w < 0)
-        max_text_w = 0;
-    int text_w = gui_measure_text(font, text);
-
-    if (!focused || text_w <= max_text_w) {
-        gui_draw_text_clipped(s, font, x + space_1, text_y, w - space_2, text, g_gui_style.text, bg);
-    } else {
-        // Overflow while editing at the end: reveal the tail so the caret and
-        // the most recently typed characters stay visible.
-        int budget = max_text_w - caret_w - 2;
-        if (budget < 0)
-            budget = 0;
-        size_t len = strlen(text);
-        size_t start = len;
-        while (start > 0 && gui_measure_text_n(font, text + start - 1, len - (start - 1)) <= budget)
-            start--;
-        const char *shown = text + start;
-        gui_draw_text_clipped(s, font, x + space_1, text_y, max_text_w, shown, g_gui_style.text, bg);
-        text_w = gui_measure_text(font, shown);
-        if (text_w > max_text_w)
-            text_w = max_text_w;
-    }
-    if (focused) {
-        if (text_w > max_text_w)
-            text_w = max_text_w;
-        gui_fill_rect(s, x + space_1 + text_w + 1, y + (h - caret_h) / 2, caret_w, caret_h, g_gui_style.accent);
-    }
+    // Read-only-style wrapper over the shared editor renderer: caret at the
+    // end, no selection. Interactive fields pass their TextEdit to
+    // gui_draw_text_edit directly. The buffer is borrowed, not owned: fill
+    // the state by hand so nothing writes through the const value.
+    char *text = const_cast<char *>(value ? value : "");
+    size_t len = strlen(text);
+    TextEdit te = {};
+    te.text = text;
+    te.capacity = len + 1;
+    te.len = len;
+    te.cursor = len;
+    te.anchor = len;
+    gui_draw_text_edit(s, x, y, w, h, &te, focused, hovered);
 }
 
 void gui_app_draw_button(Surface *s, int x, int y, int w, int h, const char *label, bool primary, bool focused,
@@ -3542,9 +3502,9 @@ GuiDialogLayout gui_dialog_layout(int view_w, int view_h, const char *const *lin
 }
 
 void gui_draw_dialog(Surface *s, int view_w, int view_h, const GuiDialogLayout *layout, const char *title,
-                     const char *const *lines, int line_count, const char *field_value, const char *confirm_label,
-                     bool confirm_hovered, bool confirm_pressed, const char *cancel_label, bool cancel_hovered,
-                     bool cancel_pressed)
+                     const char *const *lines, int line_count, TextEdit *field, bool field_focused,
+                     const char *confirm_label, bool confirm_hovered, bool confirm_pressed, const char *cancel_label,
+                     bool cancel_hovered, bool cancel_pressed)
 {
     if (!s || !layout || layout->panel.w <= 0 || layout->panel.h <= 0)
         return;
@@ -3561,10 +3521,10 @@ void gui_draw_dialog(Surface *s, int view_w, int view_h, const GuiDialogLayout *
     int text_x = panel.x + gui_space_2();
     int text_w = panel.w - gui_space_4();
     int text_y = panel.y + gui_card_header_h() + gui_space_2();
-    if (field_value) {
+    if (field) {
         if (!gui_rect_is_empty(layout->field))
-            gui_app_draw_text_field(s, layout->field.x, layout->field.y, layout->field.w, layout->field.h, field_value,
-                                    true, false);
+            gui_draw_text_edit(s, layout->field.x, layout->field.y, layout->field.w, layout->field.h, field,
+                               field_focused, false);
     } else {
         for (int i = 0; lines && i < line_count; i++) {
             gui_draw_text_clipped(s, gui_font_default(), text_x, text_y, text_w, lines[i] ? lines[i] : "",

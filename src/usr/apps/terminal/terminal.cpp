@@ -967,7 +967,7 @@ private:
         int win_h = (int)m_window.height;
         GuiDialogLayout layout = gui_dialog_layout(win_w, win_h, tips, (int)(sizeof(tips) / sizeof(tips[0])), false);
         gui_draw_dialog(&m_canvas, win_w, win_h, &layout, "Terminal Help", tips, (int)(sizeof(tips) / sizeof(tips[0])),
-                        nullptr, "Close", false, false, nullptr, false, false);
+                        nullptr, false, "Close", false, false, nullptr, false, false);
     }
 
     void draw_chrome()

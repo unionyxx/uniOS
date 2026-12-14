@@ -1,6 +1,7 @@
 #pragma once
 #include <stddef.h>
 #include <stdint.h>
+#include <textedit.h>
 #include <uapi/gui.h>
 
 #ifdef __cplusplus
@@ -459,6 +460,23 @@ void gui_app_draw_slider_compact(Surface *s, int x, int y, int w, int h, uint32_
 void gui_app_draw_segmented_choice(Surface *s, int x, int y, int w, int h, const char *const *labels, int count,
                                    int selected, int hovered_index);
 void gui_app_draw_text_field(Surface *s, int x, int y, int w, int h, const char *value, bool focused, bool hovered);
+
+// --- Shared text-field editing (TextEdit core from libc) ----------------------
+// Pixel hit testing and caret scrolling over a TextEdit, plus the full field
+// renderer (chrome + selection wash + positioned caret + horizontal scroll).
+// Every input surface uses these so selection and caret behavior is identical
+// everywhere. px arguments are relative to the visible text origin (the field
+// content left edge, after padding and the view offset).
+
+// Byte index nearest to px pixels into the visible text (mouse click-to-position).
+size_t gui_textedit_index_at(const GuiFont *font, const TextEdit *te, int px);
+// Adjusts te->view so the caret stays within budget_px of visible text width.
+void gui_textedit_scroll_to_cursor(const GuiFont *font, TextEdit *te, int budget_px);
+// Translucent accent wash for text selection, shared by fields and editors.
+uint32_t gui_text_selection_color(void);
+// Draws the field chrome, the selection, the text scrolled to keep the caret
+// visible, and the caret at the cursor. Mutates te->view (scroll position).
+void gui_draw_text_edit(Surface *s, int x, int y, int w, int h, TextEdit *te, bool focused, bool hovered);
 void gui_app_draw_button(Surface *s, int x, int y, int w, int h, const char *label, bool primary, bool focused,
                          bool hovered);
 // Button with an explicit pressed state (darker fill, no drop shadow, label
@@ -509,10 +527,12 @@ void gui_draw_panel_shadow_clipped(Surface *s, int32_t x, int32_t y, int32_t w, 
 // field) + footer buttons. gui_dialog_layout computes every rect (panel width
 // is derived from the longest line); gui_draw_dialog renders the whole stack.
 GuiDialogLayout gui_dialog_layout(int view_w, int view_h, const char *const *lines, int line_count, bool has_field);
+// `field` (NULL for a lines-only dialog) renders with its live cursor and
+// selection; `field_focused` controls the focus ring and caret.
 void gui_draw_dialog(Surface *s, int view_w, int view_h, const GuiDialogLayout *layout, const char *title,
-                     const char *const *lines, int line_count, const char *field_value, const char *confirm_label,
-                     bool confirm_hovered, bool confirm_pressed, const char *cancel_label, bool cancel_hovered,
-                     bool cancel_pressed);
+                     const char *const *lines, int line_count, TextEdit *field, bool field_focused,
+                     const char *confirm_label, bool confirm_hovered, bool confirm_pressed, const char *cancel_label,
+                     bool cancel_hovered, bool cancel_pressed);
 
 // Vertical scrollbar: track + rounded thumb. thumb_offset is the thumb top
 // relative to the track top; pass hovered to brighten the thumb.

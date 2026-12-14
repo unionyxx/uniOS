@@ -13,12 +13,18 @@ void textedit_init(TextEdit *te, char *buf, size_t capacity)
         return;
     te->text = buf;
     te->capacity = capacity;
-    te->len = 0;
-    te->cursor = 0;
-    te->anchor = 0;
+    // Adopt the buffer's current value (it must be NUL-terminated or zeroed);
+    // fields bind straight to app state that may already hold a value.
+    size_t len = 0;
+    if (buf && capacity > 0) {
+        while (len + 1 < capacity && buf[len])
+            len++;
+        buf[len] = '\0';
+    }
+    te->len = len;
+    te->cursor = len;
+    te->anchor = len;
     te->view = 0;
-    if (buf && capacity > 0)
-        buf[0] = '\0';
 }
 
 void textedit_set(TextEdit *te, const char *value)
@@ -319,9 +325,15 @@ void textedit_select_word(TextEdit *te, size_t pos)
 
 bool textedit_self_test(void)
 {
-    char buf[64];
+    char buf[64] = "";
     TextEdit te;
     textedit_init(&te, buf, sizeof(buf));
+
+    // init adopts the bound buffer's current value
+    char pre[16] = "seed";
+    TextEdit tp;
+    textedit_init(&tp, pre, sizeof(pre));
+    TE_CHECK(tp.len == 4 && tp.cursor == 4 && strcmp(pre, "seed") == 0);
 
     // set / cursor-at-end / home / insert at cursor
     textedit_set(&te, "hello world");
@@ -408,7 +420,7 @@ bool textedit_self_test(void)
     TE_CHECK(te.len == 0);
 
     // capacity clamp: buffer holds capacity-1 chars
-    char small[8];
+    char small[8] = "";
     TextEdit ts;
     textedit_init(&ts, small, sizeof(small));
     textedit_set(&ts, "123456789");

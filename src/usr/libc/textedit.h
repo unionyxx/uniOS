@@ -26,6 +26,8 @@ typedef struct TextEdit
     size_t view;     // first visible byte (horizontal scroll), 0..len
 } TextEdit;
 
+// Binds the buffer and adopts its current value (NUL-terminated or zeroed);
+// cursor lands at the end. capacity includes the NUL byte.
 void textedit_init(TextEdit *te, char *buf, size_t capacity);
 // Replaces the whole value; cursor lands at the end, selection clears.
 void textedit_set(TextEdit *te, const char *value);
