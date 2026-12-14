@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <syscall.h>
+#include <textedit.h>
 #include <uapi/event.h>
 #include <uapi/fs.h>
 #include <uapi/syscalls.h>
@@ -81,14 +82,10 @@ struct ControlBlock
 
 // Special-key codes (KEY_UP_ARROW, KEY_SHIFT_LEFT, ...) come from uapi/event.h.
 
+// The prompt line editor: cmd_edit is bound to cmd_buffer and owns the cursor
+// (shared TextEdit core, same editing semantics as every GUI field).
 extern char cmd_buffer[256];
-extern int cmd_len;
-extern int cursor_pos;
-extern char clipboard[256];
-extern int clipboard_len;
-extern int selection_start;
-extern int last_displayed_len;
-extern int last_displayed_prompt_len;
+extern TextEdit cmd_edit;
 
 // Ctrl+C job control (see shell.cpp): the SIGINT handler either forwards the
 // signal to the foreground child or sets shell_sigint_pending so the input
@@ -210,7 +207,6 @@ void expand_aliases(char *cmd, int max_size);
 
 // Auth & Input
 bool shell_login();
-void read_input_hidden(char *buf, int max_len);
 void read_input_visible(char *buf, int max_len);
 bool constant_time_equals(const char *a, const char *b, size_t len);
 

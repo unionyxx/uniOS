@@ -16,39 +16,6 @@ void add_to_history(const char *cmd)
     g_current_shell->history_count++;
 }
 
-void read_input_hidden(char *buf, int max_len)
-{
-    if (!buf || max_len <= 0)
-        return;
-    int len = 0;
-    for (;;) {
-        if (shell_sigint_take()) {
-            len = 0;
-            break;
-        }
-        char raw;
-        int n = read(0, &raw, 1);
-        if (n == 0)
-            break;
-        if (n < 0)
-            continue;
-        unsigned char c = (unsigned char)raw;
-        if (c == '\n' || c == '\r')
-            break;
-        if ((c == '\b' || c == 127) && len > 0) {
-            len--;
-            printf("\b \b");
-            continue;
-        }
-        if (c >= 32 && c <= 126 && len < max_len - 1) {
-            buf[len++] = (char)c;
-            putchar('*');
-        }
-    }
-    buf[len] = '\0';
-    putchar('\n');
-}
-
 void read_input_visible(char *buf, int max_len)
 {
     if (!buf || max_len <= 0)

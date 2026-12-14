@@ -7,13 +7,7 @@ ShellState g_shell_state;
 ShellState *g_current_shell = &g_shell_state;
 
 char cmd_buffer[256];
-int cmd_len = 0;
-int cursor_pos = 0;
-char clipboard[256];
-int clipboard_len = 0;
-int selection_start = -1;
-int last_displayed_len = 0;
-int last_displayed_prompt_len = 0;
+TextEdit cmd_edit;
 
 // Ctrl+C job control. The terminal sends SIGINT here instead of the kernel
 // signaling an arbitrary running process. While a foreground child is being
@@ -525,72 +519,45 @@ static void redraw_input_line()
     printf("\r\x1b[K");
     print_prompt();
     printf("%s", cmd_buffer);
-    int move_left = cmd_len - cursor_pos;
+    int move_left = (int)(cmd_edit.len - cmd_edit.cursor);
     if (move_left > 0)
         printf("\x1b[%dD", move_left);
 }
 
 static void set_input_buffer(const char *text)
 {
-    strncpy(cmd_buffer, text ? text : "", sizeof(cmd_buffer) - 1);
-    cmd_buffer[sizeof(cmd_buffer) - 1] = '\0';
-    cmd_len = (int)strlen(cmd_buffer);
-    cursor_pos = cmd_len;
+    textedit_set(&cmd_edit, text);
     redraw_input_line();
 }
 
 static void insert_input_text(const char *text)
 {
-    if (!text)
-        return;
-    int add_len = (int)strlen(text);
-    if (add_len <= 0 || cmd_len + add_len >= (int)sizeof(cmd_buffer))
-        return;
-    memmove(cmd_buffer + cursor_pos + add_len, cmd_buffer + cursor_pos, (size_t)(cmd_len - cursor_pos + 1));
-    memcpy(cmd_buffer + cursor_pos, text, (size_t)add_len);
-    cmd_len += add_len;
-    cursor_pos += add_len;
-    redraw_input_line();
+    if (text && textedit_insert(&cmd_edit, text, strlen(text)))
+        redraw_input_line();
 }
 
 static void insert_input_char(char c)
 {
-    char text[2] = {c, '\0'};
-    insert_input_text(text);
+    if (textedit_insert_char(&cmd_edit, c))
+        redraw_input_line();
 }
 
 static void backspace_input()
 {
-    if (cursor_pos <= 0)
-        return;
-    memmove(cmd_buffer + cursor_pos - 1, cmd_buffer + cursor_pos, (size_t)(cmd_len - cursor_pos + 1));
-    cursor_pos--;
-    cmd_len--;
-    redraw_input_line();
+    if (textedit_backspace(&cmd_edit))
+        redraw_input_line();
 }
 
 static void delete_input_char()
 {
-    if (cursor_pos >= cmd_len)
-        return;
-    memmove(cmd_buffer + cursor_pos, cmd_buffer + cursor_pos + 1, (size_t)(cmd_len - cursor_pos));
-    cmd_len--;
-    redraw_input_line();
+    if (textedit_delete(&cmd_edit))
+        redraw_input_line();
 }
 
 static void delete_previous_word()
 {
-    int start = cursor_pos;
-    while (start > 0 && cmd_buffer[start - 1] == ' ')
-        start--;
-    while (start > 0 && cmd_buffer[start - 1] != ' ')
-        start--;
-    if (start == cursor_pos)
-        return;
-    memmove(cmd_buffer + start, cmd_buffer + cursor_pos, (size_t)(cmd_len - cursor_pos + 1));
-    cmd_len -= cursor_pos - start;
-    cursor_pos = start;
-    redraw_input_line();
+    if (textedit_delete_word_back(&cmd_edit))
+        redraw_input_line();
 }
 
 static bool token_is_command_position(int token_start)
@@ -718,13 +685,14 @@ static int collect_file_matches(const char *token, CompletionMatch *matches, int
 
 static void complete_input()
 {
-    int token_start = cursor_pos;
+    int cursor = (int)cmd_edit.cursor;
+    int token_start = cursor;
     while (token_start > 0 && cmd_buffer[token_start - 1] != ' ' && cmd_buffer[token_start - 1] != '\t' &&
            cmd_buffer[token_start - 1] != '|')
         token_start--;
 
     char token[128];
-    int token_len = cursor_pos - token_start;
+    int token_len = cursor - token_start;
     if (token_len >= (int)sizeof(token))
         token_len = (int)sizeof(token) - 1;
     strncpy(token, cmd_buffer + token_start, (size_t)token_len);
@@ -771,13 +739,10 @@ static void complete_input()
 
 void shell_get_line(char *buf, int max_len)
 {
-    cmd_buffer[0] = '\0';
-    cmd_len = 0;
-    cursor_pos = 0;
-    selection_start = -1;
+    textedit_set(&cmd_edit, "");
     int history_cursor = g_current_shell ? g_current_shell->history_count : 0;
 
-    while (cmd_len < max_len - 1) {
+    while (cmd_edit.len < (size_t)(max_len - 1)) {
         if (shell_sigint_take()) {
             printf("^C\n");
             buf[0] = '\0';
@@ -808,30 +773,53 @@ void shell_get_line(char *buf, int max_len)
             continue;
         }
 
+        if (c == KEY_CTRL_BACKSPACE) {
+            delete_previous_word();
+            continue;
+        }
+
+        if (c == KEY_CTRL_DELETE) {
+            if (textedit_delete_word_forward(&cmd_edit))
+                redraw_input_line();
+            continue;
+        }
+
         if (c == KEY_LEFT_ARROW) {
-            if (cursor_pos > 0) {
-                cursor_pos--;
+            if (cmd_edit.cursor > 0) {
+                textedit_move(&cmd_edit, -1, false);
                 printf("\x1b[1D");
             }
             continue;
         }
 
         if (c == KEY_RIGHT_ARROW) {
-            if (cursor_pos < cmd_len) {
-                cursor_pos++;
+            if (cmd_edit.cursor < cmd_edit.len) {
+                textedit_move(&cmd_edit, 1, false);
                 printf("\x1b[1C");
             }
             continue;
         }
 
-        if (c == KEY_HOME || c == 1) {
-            cursor_pos = 0;
+        if (c == KEY_CTRL_LEFT) {
+            textedit_move_word(&cmd_edit, -1, false);
             redraw_input_line();
             continue;
         }
 
-        if (c == KEY_END || c == 5) {
-            cursor_pos = cmd_len;
+        if (c == KEY_CTRL_RIGHT) {
+            textedit_move_word(&cmd_edit, 1, false);
+            redraw_input_line();
+            continue;
+        }
+
+        if (c == KEY_HOME || c == 1 || c == KEY_CTRL_HOME) {
+            textedit_move_home(&cmd_edit, false);
+            redraw_input_line();
+            continue;
+        }
+
+        if (c == KEY_END || c == 5 || c == KEY_CTRL_END) {
+            textedit_move_end(&cmd_edit, false);
             redraw_input_line();
             continue;
         }
@@ -859,16 +847,15 @@ void shell_get_line(char *buf, int max_len)
         }
 
         if (c == 4) {
-            if (cmd_len == 0)
+            if (cmd_edit.len == 0)
                 exit(0);
             delete_input_char();
             continue;
         }
 
-        if (c == 11) {
-            cmd_buffer[cursor_pos] = '\0';
-            cmd_len = cursor_pos;
-            redraw_input_line();
+        if (c == 11) { // Ctrl+K: kill to end of line
+            if (textedit_kill_to_end(&cmd_edit))
+                redraw_input_line();
             continue;
         }
 
@@ -878,11 +865,9 @@ void shell_get_line(char *buf, int max_len)
             continue;
         }
 
-        if (c == 21) {
-            cmd_buffer[0] = '\0';
-            cmd_len = 0;
-            cursor_pos = 0;
-            redraw_input_line();
+        if (c == 21) { // Ctrl+U: kill to start of line
+            if (textedit_kill_to_start(&cmd_edit))
+                redraw_input_line();
             continue;
         }
 
@@ -965,6 +950,7 @@ extern "C" int main(int argc, char **argv)
     (void)argc;
     (void)argv;
     shell_init_state(&g_shell_state);
+    textedit_init(&cmd_edit, cmd_buffer, sizeof(cmd_buffer));
 
     struct sigaction sa = {};
     sa.sa_handler = shell_sigint_handler;
