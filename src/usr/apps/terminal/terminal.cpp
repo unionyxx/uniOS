@@ -794,12 +794,53 @@ public:
     {
         uint32_t c, r;
         cell_from_point(x, y, &c, &r);
-        m_sel_anchor_col = c;
-        m_sel_anchor_row = r;
-        m_sel_caret_col = c;
-        m_sel_caret_row = r;
-        m_sel_active = true;
+        // Multi-click: double selects the word under the pointer, triple the
+        // whole visible grid (same gesture language as the text fields).
+        uint64_t now = get_ticks();
+        if (m_click_count >= 1 && c == m_last_click_col && r == m_last_click_row && now - m_last_click_ticks < 400)
+            m_click_count++;
+        else
+            m_click_count = 1;
+        m_last_click_ticks = now;
+        m_last_click_col = c;
+        m_last_click_row = r;
+        if (m_click_count == 2) {
+            sel_word_at(c, r);
+        } else if (m_click_count >= 3) {
+            sel_all();
+            m_click_count = 0;
+        } else {
+            m_sel_anchor_col = c;
+            m_sel_anchor_row = r;
+            m_sel_caret_col = c;
+            m_sel_caret_row = r;
+            m_sel_active = true;
+        }
         m_sel_dragging = true;
+    }
+
+    // Word selection on one row, using the shared word-character definition.
+    void sel_word_at(uint32_t col, uint32_t row)
+    {
+        if (!m_grid || m_width == 0 || row >= m_height)
+            return;
+        const Cell *line = m_grid + row * m_width;
+        uint32_t start = col, end = col;
+        if (col < m_width && textedit_is_word_char(line[col].ch)) {
+            while (start > 0 && textedit_is_word_char(line[start - 1].ch))
+                start--;
+            while (end + 1 < m_width && textedit_is_word_char(line[end + 1].ch))
+                end++;
+        } else if (col > 0 && textedit_is_word_char(line[col - 1].ch)) {
+            end = col - 1;
+            while (start > 0 && textedit_is_word_char(line[start - 1].ch))
+                start--;
+        }
+        m_sel_anchor_col = start;
+        m_sel_anchor_row = row;
+        m_sel_caret_col = end;
+        m_sel_caret_row = row;
+        m_sel_active = true;
     }
 
     bool sel_extend(int32_t x, int32_t y)
@@ -958,7 +999,7 @@ private:
     void draw_help_overlay()
     {
         static const char *tips[] = {
-            "Drag with the mouse to select output, then copy it",   "Ctrl+X copies the selection (Ctrl+C sends SIGINT)",
+            "Drag to select output; double-click selects a word",   "Ctrl+Shift+C copies (Ctrl+C sends SIGINT)",
             "Ctrl+V pastes the clipboard into the shell",           "Right-click pastes the clipboard",
             "Page Up / Page Down and the wheel scroll the history", "Edit > Clear Screen wipes the scrollback",
             "View > Zoom In / Zoom Out changes the text size",
@@ -1350,6 +1391,10 @@ private:
     uint32_t m_sel_anchor_row = 0;
     uint32_t m_sel_caret_col = 0;
     uint32_t m_sel_caret_row = 0;
+    uint64_t m_last_click_ticks = 0;
+    uint32_t m_last_click_col = 0;
+    uint32_t m_last_click_row = 0;
+    int m_click_count = 0;
     bool m_help_visible = false;
 };
 
@@ -1399,7 +1444,8 @@ static void term_publish_menus(TerminalEmulator &term, bool clipboard_nonempty)
     gui_menu_model_reset(&model);
 
     int edit = gui_menu_model_add_menu(&model, "Edit");
-    gui_menu_model_add_item(&model, edit, "Copy", TERM_MENU_COPY, term.sel_has() ? 0 : MENU_FLAG_DISABLED, "Ctrl+X");
+    gui_menu_model_add_item(&model, edit, "Copy", TERM_MENU_COPY, term.sel_has() ? 0 : MENU_FLAG_DISABLED,
+                            "Ctrl+Shift+C");
     gui_menu_model_add_item(&model, edit, "Paste", TERM_MENU_PASTE, clipboard_nonempty ? 0 : MENU_FLAG_DISABLED,
                             "Ctrl+V");
     gui_menu_model_add_item(&model, edit, "Select All", TERM_MENU_SELECT_ALL, 0, nullptr);
@@ -1576,11 +1622,27 @@ static void term_event(App *app, const Event *ev)
                 }
                 break;
             }
+            if ((uint8_t)c == 3 && (ev->key.mods & KEY_MOD_SHIFT)) {
+                // Ctrl+Shift+C copies the selection (Ctrl+C alone is SIGINT).
+                term_copy_selection(term);
+                break;
+            }
             if ((uint8_t)c == 3) { // Ctrl+C: SIGINT to the shell (its handler
                                    // interrupts the foreground job or cancels
                                    // the input line). Never forwarded as a byte.
                 if (run->shell_alive && run->shell_pid > 0)
                     kill(run->shell_pid, SIGINT);
+                break;
+            }
+            if ((uint8_t)c == KEY_CTRL_INSERT) { // CUA copy alternative
+                term_copy_selection(term);
+                break;
+            }
+            if ((uint8_t)c == KEY_SHIFT_INSERT) { // CUA paste alternative
+                if (run->shell_alive)
+                    term_paste_to(run->pipe_to_shell);
+                run->last_activity_ticks = get_ticks();
+                run->needs_render = true;
                 break;
             }
             if ((uint8_t)c == KEY_PAGEUP) {
@@ -1593,11 +1655,7 @@ static void term_event(App *app, const Event *ev)
                 run->needs_render = true;
                 break;
             }
-            if ((uint8_t)c == 24) { // Ctrl+X copies the selection (Ctrl+C is SIGINT).
-                term_copy_selection(term);
-                break;
-            }
-            if ((uint8_t)c == 22) { // Ctrl+V pastes the clipboard into the shell.
+            if ((uint8_t)c == 22) { // Ctrl+V (or Ctrl+Shift+V) pastes into the shell.
                 if (run->shell_alive)
                     term_paste_to(run->pipe_to_shell);
                 run->last_activity_ticks = get_ticks();
