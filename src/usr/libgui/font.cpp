@@ -1453,14 +1453,37 @@ static inline uint32_t color_luma(uint32_t c)
 // color (opaque fast path) or a destination pixel read at draw time
 // (transparent-background draws: glass canvases, WM overlays), which is what
 // finally lets menubar and dock text share the same ramp as everything else.
-static inline const uint8_t *select_gamma_lut(uint32_t fg_luma, uint32_t bg)
+static inline const uint8_t *select_gamma_lut(uint32_t fg_luma, uint32_t bg_luma)
 {
-    uint32_t bg_luma = color_luma(bg);
     if (fg_luma > bg_luma)
         return s_gamma_light_on_dark;
     if (fg_luma < bg_luma)
         return s_gamma_dark_on_light;
     return nullptr;
+}
+
+// Luma of the backdrop a glyph edge is shaped against on a translucent
+// destination pixel: the pixel's own colour where it has alpha, the theme's
+// desktop colour where the wallpaper shows through. The raw pixel reads as
+// black wherever the canvas is clear and as the wash colour under a
+// translucent hover pill, which picks the wrong ramp in both cases.
+static inline uint32_t glyph_backdrop_luma(uint32_t pixel)
+{
+    uint32_t alpha = pixel >> 24;
+    if (alpha == 255u)
+        return color_luma(pixel);
+    return (color_luma(pixel) * alpha + color_luma(g_gui_chrome.desktop_bg) * (255u - alpha) + 127u) / 255u;
+}
+
+// Coverage for the share of a see-through pixel that the compositor blends.
+// The compositor works in gamma space (rgb * a + desktop * (1 - a)), with
+// none of the linear-light gain the polarity ramps compensate for, so this
+// share takes the light-on-dark ramp's stored value instead: for
+// black-on-white and white-on-black it lands on the same screen value an
+// opaque draw would produce.
+static inline uint8_t composited_coverage(uint8_t raw_coverage)
+{
+    return s_linear_to_srgb[s_gamma_light_on_dark[raw_coverage]];
 }
 
 static void draw_single_glyph(Surface *s, const GuiFont *font, int32_t pen26, int32_t top_y, const GuiGlyph *glyph,
@@ -1547,7 +1570,7 @@ static void draw_single_glyph(Surface *s, const GuiFont *font, int32_t pen26, in
     // reads each destination pixel anyway, so its polarity is resolved per
     // pixel from the actual color under the glyph.
     uint32_t fg_luma = color_luma(fg);
-    const uint8_t *gamma = opaque_bg ? select_gamma_lut(fg_luma, bg) : nullptr;
+    const uint8_t *gamma = opaque_bg ? select_gamma_lut(fg_luma, color_luma(bg)) : nullptr;
 
     for (int32_t row = start_row; row < end_row; row++) {
         uint32_t *dst = &s->buffer[(uint32_t)(dest_y + row) * stride + (uint32_t)(dest_x + start_col)];
@@ -1558,45 +1581,77 @@ static void draw_single_glyph(Surface *s, const GuiFont *font, int32_t pen26, in
                 dst++;
                 continue;
             }
+
+            // `coverage` shapes the share of the pixel libgui blends itself.
+            // A see-through destination pixel (menubar, dock tooltips: clear
+            // canvases the compositor blends over the desktop) paints only
+            // part of its backdrop; the rest shows the desktop and takes
+            // `composited` coverage instead.
             uint8_t coverage = raw_coverage;
             uint32_t d = 0;
+            bool see_through = false;
+            uint32_t composited = 0;
             if (gamma) {
                 coverage = gamma[raw_coverage];
             } else if (!opaque_bg) {
                 d = *dst;
-                const uint8_t *px_gamma = select_gamma_lut(fg_luma, d);
-                if (px_gamma)
-                    coverage = px_gamma[raw_coverage];
-            }
-            if (coverage == 0) {
-                dst++;
-                continue;
+                uint32_t dst_alpha = d >> 24;
+                see_through = dst_alpha != 255u;
+                coverage = 0;
+                if (dst_alpha != 0u) {
+                    const uint8_t *px_gamma = select_gamma_lut(fg_luma, glyph_backdrop_luma(d));
+                    if (px_gamma)
+                        coverage = px_gamma[raw_coverage];
+                }
+                if (see_through)
+                    composited = (fg_alpha * composited_coverage(raw_coverage) + 255u) >> 8;
             }
 
             // Composite linear alpha: fg_alpha * coverage (both linear).
             uint32_t alpha = (fg_alpha * coverage + 255u) >> 8;
 
-            if (alpha >= 254u) {
+            if (alpha >= 254u && (!see_through || composited >= 254u)) {
                 *dst++ = fg_opaque;
+                continue;
+            }
+            if (alpha == 0u && (!see_through || composited == 0u)) {
+                dst++;
                 continue;
             }
 
             uint32_t inv = 255u - alpha;
-            uint32_t or_l, og_l, ob_l;
-            if (opaque_bg) {
-                or_l = (fr * alpha + br * inv + 127u) / 255u;
-                og_l = (fg_g * alpha + bg_g * inv + 127u) / 255u;
-                ob_l = (fb * alpha + bb * inv + 127u) / 255u;
-            } else {
-                uint32_t dr = s_srgb_to_linear[(d >> 16) & 0xFFu];
-                uint32_t dg = s_srgb_to_linear[(d >> 8) & 0xFFu];
-                uint32_t db = s_srgb_to_linear[d & 0xFFu];
-                or_l = (fr * alpha + dr * inv + 127u) / 255u;
-                og_l = (fg_g * alpha + dg * inv + 127u) / 255u;
-                ob_l = (fb * alpha + db * inv + 127u) / 255u;
+            uint32_t dr_lin = br;
+            uint32_t dg_lin = bg_g;
+            uint32_t db_lin = bb;
+            if (!opaque_bg) {
+                dr_lin = s_srgb_to_linear[(d >> 16) & 0xFFu];
+                dg_lin = s_srgb_to_linear[(d >> 8) & 0xFFu];
+                db_lin = s_srgb_to_linear[d & 0xFFu];
             }
-            *dst++ = 0xFF000000u | ((uint32_t)s_linear_to_srgb[or_l] << 16) | ((uint32_t)s_linear_to_srgb[og_l] << 8) |
-                     (uint32_t)s_linear_to_srgb[ob_l];
+            uint32_t blend_r = s_linear_to_srgb[(fr * alpha + dr_lin * inv + 127u) / 255u];
+            uint32_t blend_g = s_linear_to_srgb[(fg_g * alpha + dg_lin * inv + 127u) / 255u];
+            uint32_t blend_b = s_linear_to_srgb[(fb * alpha + db_lin * inv + 127u) / 255u];
+
+            if (!see_through) {
+                *dst++ = 0xFF000000u | (blend_r << 16) | (blend_g << 8) | blend_b;
+                continue;
+            }
+
+            // See-through pixels stay straight alpha so the compositor can
+            // blend them over the desktop. The share the pixel paints itself
+            // keeps the linear-light blend above; the see-through share adds
+            // the glyph colour at `composited` coverage. Writing an opaque
+            // pixel here ringed the glyphs against the wallpaper, and storing
+            // a premultiplied one made the compositor apply the coverage a
+            // second time, which starved every stroke.
+            uint32_t w_blend = (d >> 24) * 255u;
+            uint32_t w_glyph = composited * (255u - (d >> 24));
+            uint32_t w_sum = w_blend + w_glyph;
+            uint32_t out_alpha = (w_sum + 127u) / 255u;
+            uint32_t out_r = (w_blend * blend_r + w_glyph * ((fg >> 16) & 0xFFu) + w_sum / 2u) / w_sum;
+            uint32_t out_g = (w_blend * blend_g + w_glyph * ((fg >> 8) & 0xFFu) + w_sum / 2u) / w_sum;
+            uint32_t out_b = (w_blend * blend_b + w_glyph * (fg & 0xFFu) + w_sum / 2u) / w_sum;
+            *dst++ = (out_alpha << 24) | (out_r << 16) | (out_g << 8) | out_b;
         }
     }
 }
@@ -2059,6 +2114,33 @@ bool gui_font_self_test(void)
     gui_destroy_surface(&s);
     FONT_CHECK(max_x >= 0 && min_x >= 4 && max_x <= 4 + width + 1, "draw vs measure");
     FONT_CHECK(min_y >= 4 && max_y <= 4 + ui->ascent + ui->descent + 1, "draw vertical extent");
+
+    // Transparent canvases (menubar, dock tooltips) carry straight alpha and
+    // the compositor blends them in gamma space as rgb * a + desktop * (1 - a).
+    // White text drawn onto a clear surface must therefore vanish over a
+    // white desktop and composite over black exactly like the same text
+    // drawn straight onto black. An opaque write rings the glyphs against
+    // the wallpaper; a premultiplied one makes the compositor apply the
+    // coverage twice and starves the strokes.
+    Surface clear = gui_create_surface(240, 48);
+    Surface black = gui_create_surface(240, 48);
+    FONT_CHECK(clear.buffer && black.buffer, "transparent canvas surfaces");
+    gui_fill_rect(&black, 0, 0, 240, 48, 0xFF000000u);
+    gui_draw_text(&clear, ui, 4, 4, sample, 0xFFFFFFFFu, 0);
+    gui_draw_text(&black, ui, 4, 4, sample, 0xFFFFFFFFu, 0xFF000000u);
+    for (uint32_t y = 0; y < clear.height; y++) {
+        for (uint32_t x = 0; x < clear.width; x++) {
+            uint32_t c = clear.buffer[y * (clear.pitch / 4) + x];
+            uint32_t a = c >> 24;
+            int over_white = (int)(((c & 0xFFu) * a + 255u * (255u - a) + 127u) / 255u);
+            int over_black = (int)(((c & 0xFFu) * a + 127u) / 255u);
+            int direct = (int)(black.buffer[y * (black.pitch / 4) + x] & 0xFFu);
+            FONT_CHECK(over_white == 255, "transparent text over white");
+            FONT_CHECK(over_black == direct, "transparent text over black");
+        }
+    }
+    gui_destroy_surface(&clear);
+    gui_destroy_surface(&black);
     return true;
 }
 #undef FONT_CHECK
