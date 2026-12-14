@@ -1206,8 +1206,8 @@ static volatile int g_signal_count;
 static volatile int g_signal_last;
 
 /* What signal_raise_preserving read back: rbx, rbp, r12..r15, r10, r8, r9,
- * rdx, then the kill(2) arguments rdi and rsi. */
-uint64_t g_signal_regs[12];
+ * rdx, then the kill(2) arguments rdi and rsi, then RFLAGS. */
+uint64_t g_signal_regs[13];
 static const uint64_t k_signal_reg_values[10] = {
     0x1111111111111111ull, 0x1212121212121212ull, 0x1313131313131313ull, 0x1414141414141414ull, 0x1515151515151515ull,
     0x1616161616161616ull, 0x1818181818181818ull, 0x1919191919191919ull, 0x1a1a1a1a1a1a1a1aull, 0x1d1d1d1d1d1d1d1dull,
@@ -1259,6 +1259,14 @@ static bool scenario_signal(void)
     if (g_signal_regs[10] != (uint64_t)self || g_signal_regs[11] != SIGUSR1) {
         LOG_ERROR(LOG_SCOPE, "scenario sig: the kill arguments came back as %lld and %lld",
                   (long long)g_signal_regs[10], (long long)g_signal_regs[11]);
+        return false;
+    }
+    /* Flags are part of the frame. The kernel runs a handler with the
+     * direction flag clear and must hand the set one back, and user mode
+     * always runs with interrupts enabled. */
+    if ((g_signal_regs[12] & 0x600) != 0x600) {
+        LOG_ERROR(LOG_SCOPE, "scenario sig: RFLAGS came back 0x%llx, expected DF and IF set",
+                  (unsigned long long)g_signal_regs[12]);
         return false;
     }
 

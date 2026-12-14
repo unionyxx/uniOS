@@ -1,5 +1,5 @@
 ; signal_regs.asm - raise a signal while every general register holds a known
-; value, then store what survived.
+; value and the direction flag is set, then store what survived.
 ;
 ; A handler runs on the register frame the kernel saved at the raising call
 ; and is restored by sigreturn, so this is the user-side check that the frame
@@ -33,6 +33,7 @@ signal_raise_preserving:
     mov r8,  0x1919191919191919
     mov r9,  0x1a1a1a1a1a1a1a1a
     mov rdx, 0x1d1d1d1d1d1d1d1d
+    std                         ; string operations run downward across the raise
 
     mov rdi, [rsp]              ; pid
     mov rsi, [rsp + 8]          ; sig
@@ -51,6 +52,10 @@ signal_raise_preserving:
     mov [rel g_signal_regs + 72], rdx
     mov [rel g_signal_regs + 80], rdi
     mov [rel g_signal_regs + 88], rsi
+    pushfq
+    pop rax
+    mov [rel g_signal_regs + 96], rax
+    cld
 
     pop rdi
     pop rsi
