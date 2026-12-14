@@ -10,13 +10,11 @@ Surface g_screen;
 Surface g_backbuffer;
 Surface g_presentbuffer;
 Surface g_wallpaper;
-Surface g_menubar_blur;
-Surface g_dock_blur;
-Surface g_menubar_blur_source;
-Surface g_dock_blur_source;
+Surface g_dock_glass;
+Surface g_dock_glass_source;
 DisplayCaps g_display_caps;
 bool g_display_copy_path = false;
-bool g_shell_blur_available = false;
+bool g_shell_glass_available = false;
 
 DisplayBufferHandle g_presentbuffer_handle = 0;
 PresentBufferSlot g_presentbuffer_slots[MAX_PRESENT_BUFFER_SLOTS] = {};

@@ -181,15 +181,15 @@ bool wm_build_frame(Registry *registry, bool manip, bool inter, bool resizing, u
         g_frame_stats.last_compose_ticks = wm_tsc_now() - compose_tsc_start;
         g_frame_stats.total_compose_ticks += g_frame_stats.last_compose_ticks;
 
-        // Backdrop capture is NOT driven by the compose union: the shell
-        // strips' own redraw damage lands in that union, and feeding it back
-        // here re-blurred every frame (generation bump -> shell redraw ->
-        // damage -> re-blur, 60 fps forever on an idle desktop). Blur
+        // Backdrop capture is NOT driven by the compose union: the dock's own
+        // redraw damage lands in that union, and feeding it back here would
+        // re-render Glass every frame (generation bump -> shell redraw ->
+        // damage -> re-render, 60 fps forever on an idle desktop). Glass
         // re-capture is attributed where the damage originates: user-window
         // content changes (wm_commit_windows) and geometry transitions
         // (moves/closes/adds capture their own old+new bounds).
-        if (g_shell_blur_available)
-            flush_shell_blur_updates(registry);
+        if (g_shell_glass_available)
+            flush_shell_glass_updates(registry);
 
         if (draw_cursor && draw_software_cursor) {
             // Clear any stale pixels then bake the software cursor; the

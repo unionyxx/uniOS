@@ -177,11 +177,9 @@ typedef struct Registry
 
     volatile int mb_shm_id;
     volatile int dk_shm_id;
-    volatile int mb_blur_shm_id;
-    volatile int dk_blur_shm_id;
+    volatile int dk_glass_shm_id;
     volatile uint32_t dk_width;
-    volatile uint32_t mb_blur_generation;
-    volatile uint32_t dk_blur_generation;
+    volatile uint32_t dk_glass_generation;
 
     volatile bool mb_clicked;
     volatile uint32_t mb_click_x, mb_click_y;

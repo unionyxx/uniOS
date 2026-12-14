@@ -847,6 +847,10 @@ if qemu.found() and ovmf_code != '' and fs.exists(ovmf_code)
     qemu_smoke_success_args += [
       '--success', 'textedit self-test: PASS',
     ]
+    # The dock Glass lens map/sampler invariant self-test.
+    qemu_smoke_success_args += [
+      '--success', 'glass self-test: PASS',
+    ]
   endif
   qemu_smoke_fail_args = [
     '--fail',
@@ -865,6 +869,7 @@ if qemu.found() and ovmf_code != '' and fs.exists(ovmf_code)
       '--fail', 'task teardown audit: FAIL',
       '--fail', 'font self-test: FAIL',
       '--fail', 'textedit self-test: FAIL',
+      '--fail', 'glass self-test: FAIL',
       # Idle-loop poll-stage irq leak: the debug probe in kmain warns once
       # per offending stage and recovers; a leak must fail, not hang.
       '--fail', 'idle: interrupts disabled',

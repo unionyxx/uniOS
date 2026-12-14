@@ -6,13 +6,11 @@ extern Surface g_screen;
 extern Surface g_backbuffer;
 extern Surface g_presentbuffer;
 extern Surface g_wallpaper;
-extern Surface g_menubar_blur;
-extern Surface g_dock_blur;
-extern Surface g_menubar_blur_source;
-extern Surface g_dock_blur_source;
+extern Surface g_dock_glass;
+extern Surface g_dock_glass_source;
 extern DisplayCaps g_display_caps;
 extern bool g_display_copy_path;
-extern bool g_shell_blur_available;
+extern bool g_shell_glass_available;
 
 extern DisplayBufferHandle g_presentbuffer_handle;
 extern PresentBufferSlot g_presentbuffer_slots[MAX_PRESENT_BUFFER_SLOTS];

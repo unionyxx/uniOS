@@ -35,7 +35,7 @@ static inline int shell_dock_total_icons_w(int item_count)
     return item_count * shell_dock_icon_size() + (item_count - 1) * shell_dock_icon_spacing();
 }
 
-// Panel dimensions (the actual blurred glass shape, ignoring the canvas size)
+// Panel dimensions (the actual Glass silhouette, ignoring the canvas size)
 static inline int shell_dock_panel_w(uint32_t /*dock_w*/)
 {
     return shell_dock_total_icons_w(SHELL_DOCK_ITEM_COUNT) + (gui_scaled_metric(SHELL_DOCK_PANEL_PADDING_X) * 2);
@@ -43,6 +43,14 @@ static inline int shell_dock_panel_w(uint32_t /*dock_w*/)
 static inline int shell_dock_panel_h(uint32_t /*dock_h*/)
 {
     return shell_dock_icon_size() + (gui_scaled_metric(SHELL_DOCK_PANEL_PADDING_Y) * 2);
+}
+
+// App-icon corner ratio (25% of the square edge, see appicons/*.svg): the
+// dock silhouette rounds like the icons it carries. Shared by the dock and
+// the WM so the Glass lens and the painted ring match exactly.
+static inline int shell_dock_panel_radius(int panel_w, int panel_h)
+{
+    return gui_corner_radius(panel_w, panel_h, panel_h / 4);
 }
 
 static inline int shell_dock_panel_x(uint32_t dock_w)

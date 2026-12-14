@@ -23,7 +23,7 @@ Occupies window slot 0. Renders a canvas taller than the visible strip (for drop
 
 ## Dock
 
-Occupies window slot 1: Files, Image Viewer, Music, Latitude, Terminal, Calculator, Calendar, Clock, Settings. Icons come from `.uoic` packages (the calendar composes day/number assets over its base icon). Running windows get indicator dots; clicks cycle matching windows starting after the focused one, or launch. Window-to-app matching uses `gui_window_title_matches` (exact title or `detail - App` suffix), so dynamically retitled windows like `data - Files` still count as running. Launching shows a hollow pending indicator and suppresses duplicate launches until the window registers (8 s timeout); clicks flash a brief pressed state. The dock renders a glass panel over a blurred backdrop and publishes its width in the registry.
+Occupies window slot 1: Files, Image Viewer, Music, Latitude, Terminal, Calculator, Calendar, Clock, Settings. Icons come from `.uoic` packages (the calendar composes day/number assets over its base icon). Running windows get indicator dots; clicks cycle matching windows starting after the focused one, or launch. Window-to-app matching uses `gui_window_title_matches` (exact title or `detail - App` suffix), so dynamically retitled windows like `data - Files` still count as running. Launching shows a hollow pending indicator and suppresses duplicate launches until the window registers (8 s timeout); clicks flash a brief pressed state. The dock renders a refracted Glass panel over the desktop and publishes its width in the registry; the menubar is a transparent overlay.
 
 ## Applications
 

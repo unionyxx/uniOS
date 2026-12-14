@@ -289,7 +289,7 @@ bool handle_control_center_pointer_down(Registry *registry, int mouse_x, int mou
     } else if (hit == CONTROL_ITEM_TRANSPARENCY) {
         g_control_center.transparency_level = (g_control_center.transparency_level > 200) ? 180 : 255;
         publish_control_center_settings(registry);
-        recapture_shell_blur_sources(registry);
+        recapture_shell_glass_sources(registry);
     } else if (hit == CONTROL_ITEM_VOLUME) {
         g_control_center.volume_dragging = true;
         set_control_center_volume_from_x(mouse_x);

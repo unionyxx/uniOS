@@ -12,10 +12,18 @@ void blit_alpha_blend_rect(uint32_t *__restrict__ dst, uint32_t dst_stride, cons
 void copy_surface_rect(Surface *dst, int dst_x, int dst_y, const Surface *src, int src_x, int src_y, int w, int h);
 bool ensure_surface_capacity(Surface *surface, uint32_t width, uint32_t height);
 
-// Blur.
-void blur_surface_box(const Surface *src, Surface *dst, int radius);
-void blur_surface_material(const Surface *src, Surface *dst, float sigma, int saturation_pct, int brightness_bias);
-bool blur_self_test(void);
+// Glass.
+struct GlassStyle
+{
+    int radius;
+    int scale_pct;
+    int saturation_pct;
+    uint32_t tint_color;
+    uint8_t tint_amount;
+    uint8_t rim;
+};
+bool glass_surface(const Surface *src, Surface *dst, const GlassStyle &style);
+bool glass_self_test(void);
 
 // Window decoration and client drawing.
 void invalidate_window_decoration_cache(Window &w);
@@ -41,11 +49,11 @@ void fill_top_rounded_rect_clipped(Surface *dst, int x, int y, int w, int h, int
                                    const DirtyRect *clip = nullptr);
 uint32_t get_window_app_background(const Window &w);
 
-// Shell (menubar/dock) blur.
-bool init_shell_blur_buffers(Registry *registry, uint32_t dock_w, uint32_t dock_h);
+// Shell (dock) backdrop and Glass.
+bool init_shell_glass_buffers(Registry *registry, uint32_t dock_w, uint32_t dock_h);
 void capture_shell_backdrop_for_rect(const DirtyRect &rect, Registry *registry);
-void recapture_shell_blur_sources(Registry *registry);
-void flush_shell_blur_updates(Registry *registry);
+void recapture_shell_glass_sources(Registry *registry);
+void flush_shell_glass_updates(Registry *registry);
 
 // Composition helpers.
 bool move_backbuffer_rect(const DirtyRect &old_rect, const DirtyRect &new_rect);

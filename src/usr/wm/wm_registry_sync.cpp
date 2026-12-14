@@ -62,7 +62,7 @@ void wm_sync_registry(Registry *registry)
                 g_windows[i].decoration_resample_until = resample_until;
             }
             reload_wallpaper(registry, true);
-            recapture_shell_blur_sources(registry);
+            recapture_shell_glass_sources(registry);
             enqueue_damage_rect(0, 0, static_cast<int>(g_screen.width), static_cast<int>(g_screen.height));
         } else if (flags_changed) {
             // System flags drive the menubar clock, the debug-stats overlay and
@@ -71,9 +71,7 @@ void wm_sync_registry(Registry *registry)
             enqueue_damage_rect(0, 0, static_cast<int>(g_screen.width), static_cast<int>(g_screen.height));
         }
         if (transparency_changed) {
-            capture_shell_backdrop_for_rect({0, 0, static_cast<int>(g_screen.width), static_cast<int>(g_screen.height)},
-                                            registry);
-            recapture_shell_blur_sources(registry);
+            recapture_shell_glass_sources(registry);
             enqueue_damage_rect(0, 0, static_cast<int>(g_screen.width), static_cast<int>(g_screen.height));
         }
     }

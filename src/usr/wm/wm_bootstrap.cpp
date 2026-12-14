@@ -24,11 +24,11 @@ Registry *wm_bootstrap()
             g_display_copy_path = (g_display_caps.flags & DISPLAY_FLAG_USES_COPY_PATH) != 0 &&
                                   (g_display_caps.flags & DISPLAY_FLAG_HAS_PAGE_FLIP) == 0;
         }
-        // Shell blur runs on page-flip backends and on copy-path backends that
+        // Dock Glass runs on page-flip backends and on copy-path backends that
         // still expose a compositor (e.g. the UEFI GOP framebuffer). It is only
         // suppressed on a truly compositor-less copy path, where there is nothing
-        // to amortize the translucent shell surfaces against.
-        g_shell_blur_available = !g_display_copy_path || (g_display_caps.flags & DISPLAY_FLAG_HAS_COMPOSITOR) != 0;
+        // to amortize the refractive dock surface against.
+        g_shell_glass_available = !g_display_copy_path || (g_display_caps.flags & DISPLAY_FLAG_HAS_COMPOSITOR) != 0;
     }
 
     int reg_shm = static_cast<int>(syscall1(SYS_SHM_GET, (sizeof(Registry) + 0xFFFu) & ~0xFFFu));
@@ -47,8 +47,7 @@ Registry *wm_bootstrap()
     memset(registry, 0, (sizeof(Registry) + 0xFFFu) & ~0xFFFu);
     registry->mb_shm_id = WIN_SHM_INVALID;
     registry->dk_shm_id = WIN_SHM_INVALID;
-    registry->mb_blur_shm_id = WIN_SHM_INVALID;
-    registry->dk_blur_shm_id = WIN_SHM_INVALID;
+    registry->dk_glass_shm_id = WIN_SHM_INVALID;
     registry->focused_window = -1;
 
     for (int i = 0; i < MAX_WINDOWS; i++) {
@@ -70,10 +69,10 @@ Registry *wm_bootstrap()
         LOG_INFO("wm", "pixel op self-test: %s", pixops_ok ? "PASS" : "FAIL");
         if (!pixops_ok)
             LOG_ERROR("wm", "SIMD pixel ops diverge from scalar reference; rendering may be corrupt");
-        bool blur_ok = blur_self_test();
-        LOG_INFO("wm", "blur self-test: %s", blur_ok ? "PASS" : "FAIL");
-        if (!blur_ok)
-            LOG_ERROR("wm", "blur kernels diverge from scalar reference; shell glass may be corrupt");
+        bool glass_ok = glass_self_test();
+        LOG_INFO("wm", "glass self-test: %s", glass_ok ? "PASS" : "FAIL");
+        if (!glass_ok)
+            LOG_ERROR("wm", "Glass lens map or sampler is inconsistent; dock glass may be corrupt");
         bool font_ok = gui_font_self_test();
         LOG_INFO("wm", "font self-test: %s", font_ok ? "PASS" : "FAIL");
         if (!font_ok)
@@ -188,20 +187,17 @@ Registry *wm_bootstrap()
 
     uint64_t mb_size = (uint64_t)g_screen.width * gui_system_menubar_canvas_h() * 4;
     uint64_t dk_size = (uint64_t)dock_w * dock_h * 4;
-    uint64_t mb_blur_size = (uint64_t)g_screen.width * static_cast<uint32_t>(menubar_h) * 4;
-    uint64_t dk_blur_size = (uint64_t)dock_w * dock_h * 4;
-    if (mb_size > UINT32_MAX || dk_size > UINT32_MAX || mb_blur_size > UINT32_MAX || dk_blur_size > UINT32_MAX)
+    uint64_t dk_glass_size = (uint64_t)shell_dock_panel_w(dock_w) * (uint64_t)shell_dock_panel_h(dock_h) * 4;
+    if (mb_size > UINT32_MAX || dk_size > UINT32_MAX || dk_glass_size > UINT32_MAX)
         return nullptr;
 
     int mb_shm = syscall1(SYS_SHM_GET, mb_size);
     int dk_shm = syscall1(SYS_SHM_GET, dk_size);
-    int mb_blur_shm = syscall1(SYS_SHM_GET, mb_blur_size);
-    int dk_blur_shm = syscall1(SYS_SHM_GET, dk_blur_size);
+    int dk_glass_shm = syscall1(SYS_SHM_GET, dk_glass_size);
 
     registry->mb_shm_id = mb_shm;
     registry->dk_shm_id = dk_shm;
-    registry->mb_blur_shm_id = mb_blur_shm;
-    registry->dk_blur_shm_id = dk_blur_shm;
+    registry->dk_glass_shm_id = dk_glass_shm;
     registry->theme_mode = runtime_settings.theme_mode;
     registry->system_flags = runtime_settings.system_flags;
     registry->ethernet_enabled = runtime_settings.ethernet_enabled;
@@ -276,14 +272,12 @@ Registry *wm_bootstrap()
     syscall1(SYS_SET_QUIET, 1);
     smp_wmb();
 
-    // Shell blur is suppressed only on a truly compositor-less copy path (no
-    // page flip and no compositor to amortize translucent shell surfaces).
-    // Backends with a compositor or page flip — including the UEFI GOP
-    // framebuffer used on real hardware — run the normal lazy blur path.
-    if (!g_shell_blur_available || !init_shell_blur_buffers(registry, dock_w, dock_h)) {
-        registry->mb_blur_generation = 0;
-        registry->dk_blur_generation = 0;
-    }
+    // Glass is suppressed only on a truly compositor-less copy path (no page
+    // flip and no compositor to amortize the refractive dock surface).
+    // Backends with a compositor or page flip, including the UEFI GOP
+    // framebuffer used on real hardware, run the normal lazy Glass path.
+    if (!g_shell_glass_available || !init_shell_glass_buffers(registry, dock_w, dock_h))
+        registry->dk_glass_generation = 0;
 
     g_input.mouse_x = g_screen.width / 2;
     g_input.mouse_y = g_screen.height / 2;
@@ -294,9 +288,10 @@ Registry *wm_bootstrap()
     gui_blit_rect(&g_backbuffer, &g_wallpaper, 0, 0, 0, 0, g_screen.width, g_screen.height);
     capture_shell_backdrop_for_rect({0, 0, static_cast<int>(g_screen.width), static_cast<int>(g_screen.height)},
                                     registry);
-    // The shell blur is the most expensive part of startup. The first frame
-    // uses the desktop background immediately; the normal compositor loop
-    // resolves the marked blur surfaces before its next present.
+    // Building the dock Glass lens is the most expensive part of startup. The
+    // first frame uses the desktop background immediately; the normal
+    // compositor loop resolves the marked dock backdrop before its next
+    // present.
     if (!g_scene_is_presentbuffer)
         select_presentbuffer_slot_for_frame();
 
@@ -315,9 +310,8 @@ Registry *wm_bootstrap()
     mark_other_presentbuffer_slots_stale(&init_pres, 1, g_presentbuffer_active_slot);
     wm_present_init_sequences(first_seq);
 
-    // Ensure deferred shell blur is built on the next compositor frame even
-    // when no input or application damage arrives after boot.
-    enqueue_damage_rect(0, 0, static_cast<int>(g_screen.width), menubar_h);
+    // Ensure the deferred dock Glass is built on the next compositor frame
+    // even when no input or application damage arrives after boot.
     enqueue_damage_rect(registry->windows[1].x, registry->windows[1].y, registry->windows[1].w, registry->windows[1].h);
 
     smp_wmb();

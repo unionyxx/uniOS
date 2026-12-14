@@ -51,8 +51,8 @@ static constexpr DockItem k_dock_items[] = {
 static DockIconAsset g_dock_icon_assets[(int)(sizeof(k_dock_items) / sizeof(k_dock_items[0]))] = {};
 static DockIconAsset g_calendar_day_assets[7] = {};
 static DockIconAsset g_calendar_num_assets[10] = {};
-static Surface g_blur_surface = {};
-static int g_last_blur_shm_id = -1;
+static Surface g_glass_surface = {};
+static int g_last_glass_shm_id = -1;
 
 // Launch feedback: while an app is starting (no window yet), its dock item
 // shows a hollow indicator and further launches are suppressed. A click also
@@ -74,13 +74,6 @@ static inline Rect dock_full_rect(uint32_t dock_w, uint32_t dock_h)
 {
     return {0, 0, (int)dock_w, (int)dock_h};
 }
-static inline int dock_panel_radius(int panel_w, int panel_h)
-{
-    // The app-icon corner ratio (25% of the square edge, see appicons/*.svg):
-    // the dock silhouette rounds like the icons it carries.
-    return gui_corner_radius(panel_w, panel_h, panel_h / 4);
-}
-
 // App icons round at 25% of their edge (appicons/*.svg); fallbacks, shadows
 // and press overlays share the same ratio so every tile corner matches.
 static inline int dock_icon_radius(int icon_size)
@@ -205,160 +198,115 @@ static void load_dock_icons()
     }
 }
 
-static bool ensure_blur_surface(Registry *registry, uint32_t dock_w, uint32_t dock_h)
+static bool ensure_glass_surface(Registry *registry, uint32_t panel_w, uint32_t panel_h)
 {
-    auto reset_blur_surface = []() {
-        if (g_blur_surface.buffer && gui_shm_id_is_valid(g_last_blur_shm_id))
-            syscall1(SYS_SHM_UNMAP, (uint64_t)g_last_blur_shm_id);
-        g_blur_surface = {};
-        g_last_blur_shm_id = -1;
+    auto reset_glass_surface = []() {
+        if (g_glass_surface.buffer && gui_shm_id_is_valid(g_last_glass_shm_id))
+            syscall1(SYS_SHM_UNMAP, (uint64_t)g_last_glass_shm_id);
+        g_glass_surface = {};
+        g_last_glass_shm_id = -1;
     };
 
-    if (!registry || !gui_shm_id_is_valid(registry->dk_blur_shm_id) || registry->dk_blur_generation == 0) {
-        reset_blur_surface();
+    if (!registry || !gui_shm_id_is_valid(registry->dk_glass_shm_id) || registry->dk_glass_generation == 0) {
+        reset_glass_surface();
         return false;
     }
 
-    bool needs_remap = !g_blur_surface.buffer || g_last_blur_shm_id != registry->dk_blur_shm_id ||
-                       g_blur_surface.width != dock_w || g_blur_surface.height != dock_h ||
-                       g_blur_surface.pitch != dock_w * 4u;
-    if (!needs_remap) {
+    bool needs_remap = !g_glass_surface.buffer || g_last_glass_shm_id != registry->dk_glass_shm_id ||
+                       g_glass_surface.width != panel_w || g_glass_surface.height != panel_h ||
+                       g_glass_surface.pitch != panel_w * 4u;
+    if (!needs_remap)
         return true;
+
+    if (g_glass_surface.buffer && gui_shm_id_is_valid(g_last_glass_shm_id)) {
+        syscall1(SYS_SHM_UNMAP, (uint64_t)g_last_glass_shm_id);
+        g_glass_surface = {};
+        g_last_glass_shm_id = -1;
     }
 
-    if (g_blur_surface.buffer && gui_shm_id_is_valid(g_last_blur_shm_id)) {
-        syscall1(SYS_SHM_UNMAP, (uint64_t)g_last_blur_shm_id);
-        g_blur_surface = {};
-        g_last_blur_shm_id = -1;
-    }
-
-    uint64_t required_bytes = (uint64_t)dock_w * (uint64_t)dock_h * 4u;
-    uint64_t shm_bytes = syscall1(SYS_SHM_INFO, (uint64_t)registry->dk_blur_shm_id);
+    uint64_t required_bytes = (uint64_t)panel_w * (uint64_t)panel_h * 4u;
+    uint64_t shm_bytes = syscall1(SYS_SHM_INFO, (uint64_t)registry->dk_glass_shm_id);
     if (shm_bytes == (uint64_t)-1 || shm_bytes < required_bytes) {
-        reset_blur_surface();
+        reset_glass_surface();
         return false;
     }
 
-    uint64_t map = syscall1(SYS_SHM_MAP, (uint64_t)registry->dk_blur_shm_id);
+    uint64_t map = syscall1(SYS_SHM_MAP, (uint64_t)registry->dk_glass_shm_id);
     if (map == 0 || map == (uint64_t)-1) {
-        reset_blur_surface();
+        reset_glass_surface();
         return false;
     }
 
-    g_blur_surface.buffer = (uint32_t *)map;
-    g_blur_surface.width = dock_w;
-    g_blur_surface.height = dock_h;
-    g_blur_surface.pitch = dock_w * 4u;
-    g_blur_surface.owns_buffer = false;
-    g_last_blur_shm_id = registry->dk_blur_shm_id;
+    g_glass_surface.buffer = (uint32_t *)map;
+    g_glass_surface.width = panel_w;
+    g_glass_surface.height = panel_h;
+    g_glass_surface.pitch = panel_w * 4u;
+    g_glass_surface.owns_buffer = false;
+    g_last_glass_shm_id = registry->dk_glass_shm_id;
     return true;
 }
 
-static inline uint8_t dock_unpremultiply_channel(uint32_t value, uint32_t alpha)
+static inline uint32_t dock_unpremultiply_channel(uint32_t value, uint32_t alpha)
 {
-    if (alpha == 0)
-        return 0;
     uint32_t out = (value * 255u + alpha / 2u) / alpha;
-    return (uint8_t)(out > 255u ? 255u : out);
+    return out > 255u ? 255u : out;
 }
 
-static inline uint32_t dock_blend_premultiplied_pixel(uint32_t dst, uint32_t src)
+// Source-over of a premultiplied pixel (UOIC icons, the WM's Glass panel)
+// onto the dock canvas. The canvas is a straight-alpha overlay: the
+// compositor blends it as rgb * a + desktop * (1 - a). Copying a
+// premultiplied edge into it as-is scales that edge by its alpha a second
+// time, which reads as dark corners around the glass and dark rims on icons.
+static inline uint32_t dock_blend_premultiplied(uint32_t dst, uint32_t src)
 {
     uint32_t src_alpha = src >> 24;
     if (src_alpha == 0)
         return dst;
     if (src_alpha == 255)
-        return 0xFF000000u | (src & 0x00FFFFFFu);
-
-    uint32_t sr_pm = (src >> 16) & 0xFFu;
-    uint32_t sg_pm = (src >> 8) & 0xFFu;
-    uint32_t sb_pm = src & 0xFFu;
-
-    uint32_t dst_alpha = dst >> 24;
-    if (dst_alpha == 0) {
-        uint32_t r = dock_unpremultiply_channel(sr_pm, src_alpha);
-        uint32_t g = dock_unpremultiply_channel(sg_pm, src_alpha);
-        uint32_t b = dock_unpremultiply_channel(sb_pm, src_alpha);
-        return (src_alpha << 24) | (r << 16) | (g << 8) | b;
-    }
-
-    uint32_t inv = 255u - src_alpha;
-    if (dst_alpha == 255) {
-        uint32_t dr = (dst >> 16) & 0xFFu;
-        uint32_t dg = (dst >> 8) & 0xFFu;
-        uint32_t db = dst & 0xFFu;
-        uint32_t r = sr_pm + (dr * inv + 127u) / 255u;
-        uint32_t g = sg_pm + (dg * inv + 127u) / 255u;
-        uint32_t b = sb_pm + (db * inv + 127u) / 255u;
-        return 0xFF000000u | (r << 16) | (g << 8) | b;
-    }
-
-    uint32_t out_alpha = src_alpha + (dst_alpha * inv + 127u) / 255u;
-    if (out_alpha == 0)
-        return 0;
-
-    uint32_t dr_p = ((dst >> 16) & 0xFFu) * dst_alpha;
-    uint32_t dg_p = ((dst >> 8) & 0xFFu) * dst_alpha;
-    uint32_t db_p = (dst & 0xFFu) * dst_alpha;
-    uint32_t sr_p = sr_pm * 255u;
-    uint32_t sg_p = sg_pm * 255u;
-    uint32_t sb_p = sb_pm * 255u;
-
-    uint32_t out_r_p = sr_p + (dr_p * inv + 127u) / 255u;
-    uint32_t out_g_p = sg_p + (dg_p * inv + 127u) / 255u;
-    uint32_t out_b_p = sb_p + (db_p * inv + 127u) / 255u;
-
-    uint32_t r = (out_r_p + out_alpha / 2u) / out_alpha;
-    uint32_t g = (out_g_p + out_alpha / 2u) / out_alpha;
-    uint32_t b = (out_b_p + out_alpha / 2u) / out_alpha;
-    return (out_alpha << 24) | (r << 16) | (g << 8) | b;
+        return src;
+    if ((dst >> 24) == 255)
+        return gui_blend_premultiplied(dst, src);
+    uint32_t straight = (src_alpha << 24) | (dock_unpremultiply_channel((src >> 16) & 0xFFu, src_alpha) << 16) |
+                        (dock_unpremultiply_channel((src >> 8) & 0xFFu, src_alpha) << 8) |
+                        dock_unpremultiply_channel(src & 0xFFu, src_alpha);
+    return gui_blend_pixel(dst, straight, 255);
 }
 
-static void blit_blur_rounded_rect(Surface *canvas, Surface *blur, int x, int y, int w, int h, int radius)
+static void blit_glass_panel(Surface *canvas, const Surface *glass, int x, int y)
 {
-    if (!canvas || !blur || !canvas->buffer || !blur->buffer)
+    if (!canvas || !canvas->buffer || !glass || !glass->buffer)
         return;
-    // Clip to both surfaces so a panel that runs past the dock canvas or the
-    // blur backing can never read/write out of bounds.
-    int x0 = x > 0 ? x : 0;
-    int y0 = y > 0 ? y : 0;
-    int x1 = x + w < (int)canvas->width ? x + w : (int)canvas->width;
-    int y1 = y + h < (int)canvas->height ? y + h : (int)canvas->height;
-    if (x1 > (int)blur->width)
-        x1 = (int)blur->width;
-    if (y1 > (int)blur->height)
-        y1 = (int)blur->height;
+    int x0 = x < 0 ? 0 : x;
+    int y0 = y < 0 ? 0 : y;
+    int x1 = x + (int)glass->width < (int)canvas->width ? x + (int)glass->width : (int)canvas->width;
+    int y1 = y + (int)glass->height < (int)canvas->height ? y + (int)glass->height : (int)canvas->height;
     if (x0 >= x1 || y0 >= y1)
         return;
+
     uint32_t dst_stride = canvas->pitch / 4u;
-    uint32_t src_stride = blur->pitch / 4u;
+    uint32_t src_stride = glass->pitch / 4u;
     for (int py = y0; py < y1; py++) {
-        for (int px = x0; px < x1; px++) {
-            uint8_t coverage = gui_rounded_rect_coverage_local(px - x, py - y, w, h, radius, 3u);
-            if (coverage == 0)
-                continue;
-            uint32_t src = blur->buffer[(size_t)py * src_stride + (uint32_t)px];
-            uint32_t dst = canvas->buffer[(size_t)py * dst_stride + (uint32_t)px];
-            canvas->buffer[(size_t)py * dst_stride + (uint32_t)px] = gui_blend_pixel(dst, src, coverage);
-        }
+        uint32_t *dst_row = &canvas->buffer[(size_t)py * dst_stride];
+        const uint32_t *src_row = &glass->buffer[(size_t)(py - y) * src_stride];
+        for (int px = x0; px < x1; px++)
+            dst_row[px] = dock_blend_premultiplied(dst_row[px], src_row[px - x]);
     }
 }
 
 static void draw_dock_glass(Surface *canvas, Registry *registry, int panel_x, int panel_y, int panel_w, int panel_h,
                             int radius)
 {
-    bool is_light = registry->theme_mode == GUI_THEME_LIGHT;
+    bool is_light = registry && registry->theme_mode == GUI_THEME_LIGHT;
     bool solid = registry && registry->transparency_level >= 255;
 
-    // Approximate glass body color; the solid-mode fill.
+    // Approximate glass body color; the solid-mode fill and the fallback when
+    // the WM cannot provide a Glass surface (no compositor at all).
     uint32_t body = is_light ? 0xFFF6F5F4u : 0xFF26262Bu;
 
     // Drop shadow: the canonical layer stack, restricted to the region below
-    // the panel's top-corner band. Shadow pixels under the translucent glass
-    // bleed through the anti-aliased corner coverage as dark artifacts
-    // (visible on light wallpapers); below the body the blur replaces them,
-    // so only the band under the bottom corners and the drop below the panel
-    // ever show — identical shape to a full-panel shadow.
+    // the panel's top-corner band. The shadow under the body is covered by
+    // the opaque Glass interior, so only the bottom-corner band and the drop
+    // below the panel ever show — identical shape to a full-panel shadow.
     int shadow_top = panel_y + radius;
     int shadow_h_base = panel_h - radius;
     if (shadow_h_base > 0) {
@@ -375,14 +323,18 @@ static void draw_dock_glass(Surface *canvas, Registry *registry, int panel_x, in
         return;
     }
 
-    // Glass body fills the whole silhouette, then the shared window hairline
-    // sits on its edge — the exact outline every window and panel carries.
-    uint32_t tint_color = is_light ? 0x62FFFFFFu : 0x6626262Bu;
-    bool blur_ready = ensure_blur_surface(registry, canvas->width, canvas->height);
-    if (blur_ready)
-        blit_blur_rounded_rect(canvas, &g_blur_surface, panel_x, panel_y, panel_w, panel_h, radius);
-    gui_fill_rounded_rect(canvas, panel_x, panel_y, panel_w, panel_h, radius, tint_color);
-    gui_draw_window_ring(canvas, panel_x, panel_y, panel_w, panel_h, radius);
+    // The WM renders the refracted, tinted Glass panel into a premultiplied
+    // block; it is sourced over the canvas at the dock's panel origin. Glass
+    // paints its own rim, so the shared black window ring must not sit on top
+    // of it: in the light theme that hairline reads as a black outline down
+    // both sides of the dock.
+    bool glass_ready = ensure_glass_surface(registry, (uint32_t)panel_w, (uint32_t)panel_h);
+    if (glass_ready) {
+        blit_glass_panel(canvas, &g_glass_surface, panel_x, panel_y);
+    } else {
+        gui_fill_rounded_rect(canvas, panel_x, panel_y, panel_w, panel_h, radius, body);
+        gui_draw_window_ring(canvas, panel_x, panel_y, panel_w, panel_h, radius);
+    }
 }
 
 static uint32_t dock_visual_signature(Registry *registry)
@@ -614,7 +566,7 @@ static void draw_scaled_app_icon(Surface *canvas, const Surface *icon, int x, in
             if (alpha == 255)
                 dst_row[px] = pixel;
             else
-                dst_row[px] = dock_blend_premultiplied_pixel(dst_row[px], pixel);
+                dst_row[px] = dock_blend_premultiplied(dst_row[px], pixel);
         }
     }
 }
@@ -753,7 +705,7 @@ static void draw_dock(Surface *canvas, Registry *registry, int hovered_idx)
     const int panel_w = shell_dock_panel_w(canvas->width);
     const int panel_h = shell_dock_panel_h(canvas->height);
 
-    const int radius = dock_panel_radius(panel_w, panel_h);
+    const int radius = shell_dock_panel_radius(panel_w, panel_h);
     bool is_light = registry->theme_mode == GUI_THEME_LIGHT;
 
     draw_dock_glass(canvas, registry, panel_x, panel_y, panel_w, panel_h, radius);
@@ -906,7 +858,7 @@ extern "C" int main(int argc, char **argv)
     int last_hovered = -1;
     uint32_t last_sig = dock_visual_signature(registry);
     bool last_theme_dark = (registry->theme_mode != GUI_THEME_LIGHT);
-    uint32_t last_blur_generation = registry->dk_blur_generation;
+    uint32_t last_glass_generation = registry->dk_glass_generation;
     uint64_t next_frame_ticks = get_ticks() + 16;
 
     while (1) {
@@ -919,8 +871,8 @@ extern "C" int main(int argc, char **argv)
             submit_damage(registry->windows[1], dock_full_rect(dock_w, dock_h));
         }
 
-        if (registry->dk_blur_generation != last_blur_generation) {
-            last_blur_generation = registry->dk_blur_generation;
+        if (registry->dk_glass_generation != last_glass_generation) {
+            last_glass_generation = registry->dk_glass_generation;
             draw_dock(&local_canvas, registry, last_hovered);
             gui_copy_to_canvas((volatile uint32_t *)canvas_ptr, local_buffer, dock_w, dock_h);
             submit_damage(registry->windows[1], dock_full_rect(dock_w, dock_h));
