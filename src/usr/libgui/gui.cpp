@@ -3514,7 +3514,7 @@ void gui_draw_panel_shadow_clipped(Surface *s, int32_t x, int32_t y, int32_t w, 
     // ambient tail — subtle, not obvious. Opaque black as the blend source;
     // the per-pixel coverage carries the alpha (gui_blend_pixel scales
     // src_a by coverage, so a zero-alpha src would be a no-op).
-    const uint32_t max_alpha = gui_theme_is_light() ? 0x48u : 0x55u;
+    const uint32_t max_alpha = gui_theme_is_light() ? 0x30u : 0x38u;
     const float half_w = (float)w * 0.5f;
     const float half_h = (float)h * 0.5f;
     const float cxr = (float)x + half_w;
