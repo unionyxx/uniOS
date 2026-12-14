@@ -56,9 +56,15 @@ void apply_window_move_snap(const Window &w, int *x, int *y, int width, int heig
     }
 
     if (edges != RESIZE_NONE) {
+        // While snapped the preview is pinned; pointer jitter inside the band
+        // must not recompose the whole window every move. Only damage when the
+        // preview rect or the snapped edge set actually changes.
+        bool changed = edges != g_input.snap_edges || nx != g_input.snap_preview.x || ny != g_input.snap_preview.y ||
+                       width != g_input.snap_preview.w || height != g_input.snap_preview.h;
         g_input.snap_edges = edges;
         g_input.snap_preview = {nx, ny, width, height};
-        enqueue_damage_rect(nx, ny, width, height);
+        if (changed)
+            enqueue_damage_rect(nx, ny, width, height);
     } else if (g_input.snap_edges != RESIZE_NONE) {
         int escape = wm_snap_escape();
         if (wm_abs(*x - g_input.snap_preview.x) > escape || wm_abs(*y - g_input.snap_preview.y) > escape) {
