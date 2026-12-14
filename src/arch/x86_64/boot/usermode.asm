@@ -83,9 +83,11 @@ syscall_entry:
     mov [gs:8], rsp
     mov rsp, [gs:0]
 
-    ; 3. Build a frame on kernel stack matching SyscallFrame struct
-    ; We push 14 values total (5 fixed + 3 extra args + 6 GP regs) = 112 bytes
-    ; 112 is a multiple of 16, so alignment is maintained.
+    ; 3. Build a SyscallFrame on the kernel stack. The pushes run in reverse
+    ; memory order, so step 7 pops the same fields straight back:
+    ;   r15 r14 r13 r12 rbp rbx | r9 r8 r10 | rdx rsi rdi | rax | rip cs rflags rsp ss
+    ; Two slots below the frame hold the syscall number for the signal check
+    ; and keep RSP 16-byte aligned for the calls (20 slots = 160 bytes).
 
     push qword 0x1B     ; SS (User Data)
     push qword [gs:8]   ; User RSP
@@ -93,6 +95,10 @@ syscall_entry:
     push qword 0x23     ; CS (User Code)
     push rcx            ; User RIP (saved by CPU)
 
+    push qword 0        ; RAX: the call's return value goes here
+    push rdi            ; Arg 1
+    push rsi            ; Arg 2
+    push rdx            ; Arg 3
     push r10            ; Arg 4
     push r8             ; Arg 5
     push r9             ; Arg 6
@@ -104,94 +110,54 @@ syscall_entry:
     push r14
     push r15
 
+    push rax            ; Syscall number, read by the signal check
+    push qword 0        ; Alignment padding
+
     ; 4. Enable interrupts (they were masked by SFMASK)
     ; This allows timer/mouse IRQs to fire during long syscalls (like blit)
     sti
 
     ; 5. Call C++ handler with System V ABI arguments
-    mov r8, rsp     ; 5th arg: SyscallFrame* (current RSP)
-    mov rcx, rdx    ; 4th arg: a3 (from RDX in Syscall ABI)
-    mov rdx, rsi    ; 3rd arg: a2 (from RSI)
-    mov rsi, rdi    ; 2nd arg: a1 (from RDI)
-    mov rdi, rax    ; 1st arg: syscall_num (from RAX)
+    mov r8, rsp         ; 5th arg: SyscallFrame* (above the two extra slots)
+    add r8, 16
+    mov rcx, rdx        ; 4th arg: a3 (from RDX in Syscall ABI)
+    mov rdx, rsi        ; 3rd arg: a2 (from RSI)
+    mov rsi, rdi        ; 2nd arg: a1 (from RDI)
+    mov rdi, rax        ; 1st arg: syscall_num (from RAX)
 
     call syscall_handler
 
-    ; RAX now contains the return value
+    mov [rsp + 112], rax ; frame->rax = return value (two slots + 12 fields)
 
-    ; Signal check
-    push rax            ; Save return value
-    mov rdi, rsp
-    add rdi, 8          ; RDI = SyscallFrame* (it's above the saved RAX)
-    sub rsp, 8          ; re-align: the saved RAX slot broke the 16-byte RSP
+    ; Signal check. Runs with interrupts enabled and may rewrite the frame.
+    mov rdi, [rsp + 8]   ; 1st arg: syscall number
+    lea rsi, [rsp + 16]  ; 2nd arg: SyscallFrame*
     extern signal_check
     call signal_check
-    add rsp, 8
-    pop rax             ; Restore return value
 
-    ; 6. Disable interrupts before stack restore and sysret
+    ; 6. Disable interrupts before the stack restore
     cli
 
-    ; 7. Restore state
+    ; 7. Restore every register from the frame and return. iretq faults on a
+    ; non-canonical RIP while still on the kernel stack, so nothing may put
+    ; one there: handlers, sigreturn and thread entry points are checked
+    ; where they enter the kernel.
+    add rsp, 16          ; Skip the two extra slots
     pop r15
     pop r14
     pop r13
     pop r12
     pop rbp
     pop rbx
+    pop r9
+    pop r8
+    pop r10
+    pop rdx
+    pop rsi
+    pop rdi
+    pop rax
 
-    add rsp, 24 ; Skip r9, r8, r10 (arg6, arg5, arg4)
-
-    pop rcx    ; Restore user RIP for sysret
-    add rsp, 8 ; Skip CS
-    pop r11    ; Restore user RFLAGS for sysret
-    pop qword [gs:8] ; Pop user RSP directly into scratch storage, PRESERVING r12!
-    add rsp, 8 ; Skip SS
-
-    ; sysret with a non-canonical RCX raises #GP while still in ring 0 ON THE
-    ; USER STACK — a fatal/privileged crash a user process can trigger at
-    ; will (e.g. via a bogus signal handler). Canonicality is bit 47 sign
-    ; extension; anything else takes the iretq route so a fault lands on the
-    ; kernel stack instead.
-    mov rdx, rcx
-    shl rdx, 16
-    sar rdx, 16
-    cmp rdx, rcx
-    jne .iret_fallback
-
-    cli             ; Disable interrupts before switching to user RSP
-    mov rsp, [gs:8]
-
-    ; Clear volatile registers to prevent kernel state leakage
-    ; RCX and R11 are already holding user RIP and user RFLAGS for sysret
-    xor edx, edx
-    xor esi, esi
-    xor edi, edi
-    xor r8d, r8d
-    xor r9d, r9d
-    xor r10d, r10d
-
-    ; 7. Final swap back to user GS and return
-    swapgs
-    o64 sysret
-
-.iret_fallback:
-    cli
-    ; Build an iretq frame on the kernel stack. Segments match the STAR
-    ; encoding used on entry (CS 0x23, SS 0x1B).
-    push qword 0x1B
-    push qword [gs:8]
-    push r11
-    push qword 0x23
-    push rcx
-
-    xor edx, edx
-    xor esi, esi
-    xor edi, edi
-    xor r8d, r8d
-    xor r9d, r9d
-    xor r10d, r10d
-
+    ; 8. Swap back to user GS and return
     swapgs
     iretq
 
@@ -266,61 +232,3 @@ __user_copy_to_fixup:
     mov rax, 0
     pop rbp
     ret
-
-
-; =============================================================================
-; asm_iret_to_user(const InterruptFrame *frame)
-; =============================================================================
-; Bypasses syscall return clearing and returns to user space using iretq
-; Parameters:
-;   RDI = pointer to InterruptFrame (in kernel space)
-; =============================================================================
-global asm_iret_to_user
-asm_iret_to_user:
-    ; Disable interrupts during manual context restoration
-    cli
-
-    ; Copy the iretq stack frame fields:
-    ;   SS      at [RDI + 168]
-    ;   RSP     at [RDI + 160]
-    ;   RFLAGS  at [RDI + 152]
-    ;   CS      at [RDI + 144]
-    ;   RIP     at [RDI + 136]
-    mov rax, [rdi + 168] ; SS
-    mov rbx, [rdi + 160] ; RSP
-    mov rcx, [rdi + 152] ; RFLAGS
-    mov rdx, [rdi + 144] ; CS
-    mov rsi, [rdi + 136] ; RIP
-
-    ; Push them to form the iretq frame on the kernel stack
-    push rax ; SS
-    push rbx ; RSP
-    push rcx ; RFLAGS
-    push rdx ; CS
-    push rsi ; RIP
-
-    ; Restore general purpose registers from the frame
-    mov r15, [rdi + 0]
-    mov r14, [rdi + 8]
-    mov r13, [rdi + 16]
-    mov r12, [rdi + 24]
-    mov r11, [rdi + 32]
-    mov r10, [rdi + 40]
-    mov r9,  [rdi + 48]
-    mov r8,  [rdi + 56]
-    mov rbp, [rdi + 64]
-    mov rsi, [rdi + 80]
-    mov rdx, [rdi + 88]
-    mov rcx, [rdi + 96]
-    mov rbx, [rdi + 104]
-
-    ; Switch to user GS base
-    swapgs
-
-    ; Load RAX and RDI last to avoid clobbering the frame pointer register RDI too early
-    mov rax, [rdi + 112]
-    mov rdi, [rdi + 72]
-
-    ; Return to user space
-    iretq
-

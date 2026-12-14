@@ -33,7 +33,7 @@ Poweroff enables ACPI if needed, writes `SLP_TYP | SLP_EN` to the PM1 control bl
 - **MADT parse**: up to 8 IOAPICs (MMIO-mapped, all redirection entries masked at init) and up to 16 interrupt source overrides (bus 0, polarity/trigger decoded).
 - **LAPIC**: base from the MADT header (with address-override record), default `0xFEE00000`. The 8259 PIC is remapped and fully masked; spurious vector `0xFF`.
 - **Routing**: ISA IRQs map to vectors `32 + irq` with ISO remapping; the IOAPIC covering the target GSI gets a fixed-delivery physical entry with the ISO's polarity and trigger bits.
-- **Vector space**: 0-31 exceptions, 32 timer, 33 keyboard, 44 mouse, `0x80` syscall gate, dynamic allocations from 48-254 (xHCI MSI-X, TLB shootdown, RESCHED IPI, STOP IPI, MSI), `0xFF` spurious.
+- **Vector space**: 0-31 exceptions, 32 timer, 33 keyboard, 44 mouse, dynamic allocations from 48-254 (xHCI MSI-X, TLB shootdown, RESCHED IPI, STOP IPI, MSI), `0xFF` spurious.
 - The interrupt dispatcher handles the timer (tick + possible reschedule), RESCHED (schedule), STOP (halt), PS/2 keyboard/mouse, and registered vector handlers; EOI via LAPIC.
 
 ## Interrupts vs Polling

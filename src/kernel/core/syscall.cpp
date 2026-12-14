@@ -729,7 +729,7 @@ static void restore_fpu_state(const uint8_t *fpu_buffer)
     }
 }
 
-static void syscall_frame_to_interrupt_frame(const SyscallFrame *src, uint64_t rax_val, InterruptFrame *dst)
+static void syscall_frame_to_interrupt_frame(const SyscallFrame *src, InterruptFrame *dst)
 {
     dst->r15 = src->r15;
     dst->r14 = src->r14;
@@ -740,12 +740,12 @@ static void syscall_frame_to_interrupt_frame(const SyscallFrame *src, uint64_t r
     dst->r9 = src->arg6;
     dst->r8 = src->arg5;
     dst->rbp = src->rbp;
-    dst->rdi = 0;
-    dst->rsi = 0;
-    dst->rdx = 0;
-    dst->rcx = src->rip;
+    dst->rdi = src->rdi;
+    dst->rsi = src->rsi;
+    dst->rdx = src->rdx;
+    dst->rcx = src->rip; // rcx and r11 hold what the syscall instruction left
     dst->rbx = src->rbx;
-    dst->rax = rax_val;
+    dst->rax = src->rax;
     dst->int_no = 0x80;
     dst->err_code = 0;
     dst->rip = src->rip;
@@ -755,8 +755,9 @@ static void syscall_frame_to_interrupt_frame(const SyscallFrame *src, uint64_t r
     dst->ss = src->ss;
 }
 
-extern "C" void signal_check(SyscallFrame *frame)
+extern "C" void signal_check(uint64_t syscall_num, SyscallFrame *frame)
 {
+    (void)syscall_num; // names the finished call once syscall restart lands
     Process *p = process_get_current();
     if (!p || p->signals.pending == 0)
         return;
@@ -793,13 +794,9 @@ extern "C" void signal_check(SyscallFrame *frame)
                     return;
                 }
 
-                // Retrieve the original RAX register value (syscall return value)
-                // placed at RSP on the kernel stack (just below the SyscallFrame pointer)
-                uint64_t original_rax = *(reinterpret_cast<uint64_t *>(frame) - 1);
-
                 // Prepare the SignalContext in kernel space
                 alignas(64) SignalContext k_ctx;
-                syscall_frame_to_interrupt_frame(frame, original_rax, &k_ctx.frame);
+                syscall_frame_to_interrupt_frame(frame, &k_ctx.frame);
                 save_fpu_state(k_ctx.fpu_state);
                 k_ctx.old_mask = p->signals.blocked;
                 k_ctx.magic = SIG_CONTEXT_MAGIC;
@@ -827,9 +824,11 @@ extern "C" void signal_check(SyscallFrame *frame)
                     return;
                 }
 
-                // Redirect RIP to handler and RSP to the new stack pointer
+                // Redirect RIP to handler and RSP to the new stack pointer.
+                // The handler's argument is the signal number.
                 frame->rip = reinterpret_cast<uint64_t>(p->signals.handlers[i]);
                 frame->rsp = user_rsp;
+                frame->rdi = static_cast<uint64_t>(i);
                 return;
             }
         }
@@ -903,16 +902,88 @@ extern "C" void signal_check_interrupt(InterruptFrame *frame)
                     return;
                 }
 
-                // Redirect RIP to handler and RSP to the new stack pointer
+                // Redirect RIP to handler and RSP to the new stack pointer.
+                // The handler's argument is the signal number.
                 frame->rip = reinterpret_cast<uint64_t>(p->signals.handlers[i]);
                 frame->rsp = user_rsp;
+                frame->rdi = static_cast<uint64_t>(i);
                 return;
             }
         }
     }
 }
 
-extern "C" [[noreturn]] void asm_iret_to_user(const InterruptFrame *frame);
+// Restore the context a handler's frame saved. The registers land in the
+// syscall frame this call returns through, like any other syscall result.
+[[nodiscard]] static int64_t sys_sigreturn(SyscallFrame *frame)
+{
+    Process *p = process_get_current();
+    if (!p)
+        process_exit_from_signal(SIGSEGV);
+
+    // The user stack pointer currently points to the start of SignalContext
+    uint64_t user_ctx_addr = frame->rsp;
+
+    if (!validate_user_ptr(reinterpret_cast<const void *>(user_ctx_addr), sizeof(SignalContext), false)) {
+        process_exit_from_signal(SIGSEGV);
+    }
+
+    alignas(64) SignalContext k_ctx;
+    STAC();
+    bool copy_ok = safe_copy_from_user(&k_ctx, reinterpret_cast<const void *>(user_ctx_addr), sizeof(SignalContext));
+    CLAC();
+
+    if (!copy_ok) {
+        process_exit_from_signal(SIGSEGV);
+    }
+
+    if (k_ctx.magic != SIG_CONTEXT_MAGIC) {
+        process_exit_from_signal(SIGSEGV);
+    }
+
+    // Sanitize segment registers to prevent privilege escalation
+    uint64_t target_cs = k_ctx.frame.cs | 3;
+    uint64_t target_ss = k_ctx.frame.ss | 3;
+    if (target_cs != 0x23)
+        target_cs = 0x23;
+    if (target_ss != 0x1B)
+        target_ss = 0x1B;
+
+    k_ctx.frame.cs = target_cs;
+    k_ctx.frame.ss = target_ss;
+
+    // Sanitize RFLAGS (IF=1, clear NT, VM, and standard clean bits)
+    k_ctx.frame.rflags = (k_ctx.frame.rflags & 0x00000000003D0DFFULL) | 0x202ULL;
+
+    // The context comes from user memory: a resume address outside user
+    // space would fault the iretq in ring 0.
+    if (k_ctx.frame.rip >= USER_SPACE_MAX) {
+        process_exit_from_signal(SIGSEGV);
+    }
+
+    restore_fpu_state(k_ctx.fpu_state);
+    p->signals.blocked = k_ctx.old_mask;
+
+    frame->r15 = k_ctx.frame.r15;
+    frame->r14 = k_ctx.frame.r14;
+    frame->r13 = k_ctx.frame.r13;
+    frame->r12 = k_ctx.frame.r12;
+    frame->rbp = k_ctx.frame.rbp;
+    frame->rbx = k_ctx.frame.rbx;
+    frame->arg4 = k_ctx.frame.r10;
+    frame->arg5 = k_ctx.frame.r8;
+    frame->arg6 = k_ctx.frame.r9;
+    frame->rdi = k_ctx.frame.rdi;
+    frame->rsi = k_ctx.frame.rsi;
+    frame->rdx = k_ctx.frame.rdx;
+    frame->rax = k_ctx.frame.rax;
+    frame->rip = k_ctx.frame.rip;
+    frame->cs = target_cs;
+    frame->rflags = k_ctx.frame.rflags;
+    frame->rsp = k_ctx.frame.rsp;
+    frame->ss = target_ss;
+    return static_cast<int64_t>(k_ctx.frame.rax);
+}
 
 [[nodiscard]] static int64_t sys_sigaction(int sig, const struct sigaction *act, struct sigaction *oldact)
 {
@@ -954,73 +1025,6 @@ extern "C" [[noreturn]] void asm_iret_to_user(const InterruptFrame *frame);
     }
 
     return 0;
-}
-
-[[nodiscard]] static uint64_t sys_sigreturn(SyscallFrame *frame)
-{
-    Process *p = process_get_current();
-    if (!p)
-        process_exit_from_signal(SIGSEGV);
-
-    // The user stack pointer currently points to the start of SignalContext
-    uint64_t user_ctx_addr = frame->rsp;
-
-    if (!validate_user_ptr(reinterpret_cast<const void *>(user_ctx_addr), sizeof(SignalContext), false)) {
-        process_exit_from_signal(SIGSEGV);
-    }
-
-    alignas(64) SignalContext k_ctx;
-    STAC();
-    bool copy_ok = safe_copy_from_user(&k_ctx, reinterpret_cast<const void *>(user_ctx_addr), sizeof(SignalContext));
-    CLAC();
-
-    if (!copy_ok) {
-        process_exit_from_signal(SIGSEGV);
-    }
-
-    if (k_ctx.magic != SIG_CONTEXT_MAGIC) {
-        process_exit_from_signal(SIGSEGV);
-    }
-
-    // Sanitize segment registers to prevent privilege escalation
-    uint64_t target_cs = k_ctx.frame.cs | 3;
-    uint64_t target_ss = k_ctx.frame.ss | 3;
-    if (target_cs != 0x23)
-        target_cs = 0x23;
-    if (target_ss != 0x1B)
-        target_ss = 0x1B;
-
-    k_ctx.frame.cs = target_cs;
-    k_ctx.frame.ss = target_ss;
-
-    // Sanitize RFLAGS (IF=1, clear NT, VM, and standard clean bits)
-    k_ctx.frame.rflags = (k_ctx.frame.rflags & 0x00000000003D0DFFULL) | 0x202ULL;
-
-    restore_fpu_state(k_ctx.fpu_state);
-    p->signals.blocked = k_ctx.old_mask;
-
-    extern bool g_in_ktest_signal;
-    if (g_in_ktest_signal) {
-        // Return normally for the unit test context to avoid iretq crash
-        frame->r15 = k_ctx.frame.r15;
-        frame->r14 = k_ctx.frame.r14;
-        frame->r13 = k_ctx.frame.r13;
-        frame->r12 = k_ctx.frame.r12;
-        frame->rbp = k_ctx.frame.rbp;
-        frame->rbx = k_ctx.frame.rbx;
-        frame->rip = k_ctx.frame.rip;
-        frame->cs = target_cs;
-        frame->rflags = k_ctx.frame.rflags;
-        frame->rsp = k_ctx.frame.rsp;
-        frame->ss = target_ss;
-        return k_ctx.frame.rax;
-    }
-
-    // Restore FPU state and return to user context via iretq
-    asm_iret_to_user(&k_ctx.frame);
-
-    process_exit_from_signal(SIGSEGV);
-    return static_cast<uint64_t>(-1);
 }
 
 // kill(2). A positive pid names a process, 0 the caller's process group,

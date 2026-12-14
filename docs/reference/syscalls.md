@@ -8,11 +8,10 @@ Userspace invokes syscalls with the `syscall` instruction via inline wrappers (`
 
 - Number in `rax`; arguments in `rdi`, `rsi`, `rdx`, `r10`, `r8`, `r9`; return value in `rax`. `rcx` and `r11` are clobbered.
 - Per-core MSRs: `STAR` (kernel CS `0x08`, user selector base with the AMD SYSRET quirk), `LSTAR` = `syscall_entry`, `SFMASK` clears TF/IF/DF/NT/RF/AC, `EFER.SCE` enabled.
-- The entry path (`src/arch/x86_64/boot/usermode.asm`) swaps to the kernel stack via per-CPU GS data, builds a `SyscallFrame` (registers plus saved `rip/cs/rflags/rsp/ss`), and enables interrupts — syscalls run with interrupts on.
-- On return, pending signals are checked, volatile registers are zeroed (no kernel state leaks to user), and `o64 sysret` returns. Non-canonical `rcx` takes an `iretq` fallback instead.
-- A legacy `int 0x80` gate (DPL 3) reaches the same handler; userspace does not use it.
+- The entry path (`src/arch/x86_64/boot/usermode.asm`) swaps to the kernel stack via per-CPU GS data, builds a `SyscallFrame` holding every general register plus the saved `rip/cs/rflags/rsp/ss`, and enables interrupts — syscalls run with interrupts on.
+- On return, pending signals are delivered, then one `iretq` restores the frame exactly as it was saved. Nothing user-controlled reaches that `iretq` unchecked: handler addresses, `sigreturn` contexts and thread entry points are validated where they enter the kernel, because a fault there would land in ring 0.
 
-Error conventions: classic calls return `(uint64_t)-1`; extended calls (270 and up) return negative errno values (`-4` EINTR, `-9` EBADF, `-11` EAGAIN, `-12` ENOMEM, `-14` EFAULT, `-16` EBUSY, `-19` ENODEV, `-22` EINVAL, `-24` EMFILE, `-28` ENOSPC, `-32` EPIPE, `-110` ETIMEDOUT). User pointers are validated against the process VMA list; string copies are bounded; data copies use SMAP-aware fixup paths.
+Error conventions: a failing call returns a negative errno value (`-4` EINTR, `-9` EBADF, `-11` EAGAIN, `-12` ENOMEM, `-14` EFAULT, `-16` EBUSY, `-19` ENODEV, `-22` EINVAL, `-24` EMFILE, `-28` ENOSPC, `-32` EPIPE, `-110` ETIMEDOUT); libc reports it as `-1` with `errno`. User pointers are validated against the process VMA list; string copies are bounded; data copies use SMAP-aware fixup paths.
 
 ## Files and Descriptors
 

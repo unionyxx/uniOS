@@ -34,16 +34,23 @@ struct FileDescriptor
     uint32_t _reserved;
 };
 
+// The caller's registers as syscall_entry saves them on the kernel stack, in
+// memory order: the return path pops the fields back in sequence. rax is
+// the value the caller will see.
 struct SyscallFrame
 {
     uint64_t r15, r14, r13, r12, rbp, rbx;
     uint64_t arg6, arg5, arg4; // r9, r8, r10
+    uint64_t rdx, rsi, rdi;    // arg3, arg2, arg1
+    uint64_t rax;
     uint64_t rip, cs, rflags, rsp, ss;
 };
 
 extern "C" uint64_t syscall_handler(uint64_t syscall_num, uint64_t arg1, uint64_t arg2, uint64_t arg3,
                                     SyscallFrame *frame);
-extern "C" void signal_check(SyscallFrame *frame);
+// Return-to-user check after a syscall: delivers the signals pending for the
+// caller. syscall_num names the call the frame is returning from.
+extern "C" void signal_check(uint64_t syscall_num, SyscallFrame *frame);
 extern "C" void signal_send_current(int sig);
 
 struct Process;

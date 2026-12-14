@@ -1198,6 +1198,90 @@ static bool scenario_net(void)
     return true;
 }
 
+/* ---- sig: a handler runs on the register frame the kernel saved at the
+ * raising call. It is called with its signal number when that call returns,
+ * and every register the interrupted code held comes back exactly. */
+
+static volatile int g_signal_count;
+static volatile int g_signal_last;
+
+/* What signal_raise_preserving read back: rbx, rbp, r12..r15, r10, r8, r9,
+ * rdx, then the kill(2) arguments rdi and rsi. */
+uint64_t g_signal_regs[12];
+static const uint64_t k_signal_reg_values[10] = {
+    0x1111111111111111ull, 0x1212121212121212ull, 0x1313131313131313ull, 0x1414141414141414ull, 0x1515151515151515ull,
+    0x1616161616161616ull, 0x1818181818181818ull, 0x1919191919191919ull, 0x1a1a1a1a1a1a1a1aull, 0x1d1d1d1d1d1d1d1dull,
+};
+
+void signal_raise_preserving(int pid, int sig);
+
+static void record_signal(int sig)
+{
+    g_signal_last = sig;
+    g_signal_count++;
+}
+
+static bool scenario_signal(void)
+{
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = record_signal;
+    if (sigaction(SIGUSR1, &sa, NULL) != 0) {
+        LOG_ERROR(LOG_SCOPE, "scenario sig: sigaction failed, errno %d", errno);
+        return false;
+    }
+
+    /* The handler runs when the raising call returns, before this code
+     * resumes, with the signal number as its argument. */
+    const pid_t self = getpid();
+    if (kill(self, SIGUSR1) != 0) {
+        LOG_ERROR(LOG_SCOPE, "scenario sig: kill failed, errno %d", errno);
+        return false;
+    }
+    if (g_signal_count != 1 || g_signal_last != SIGUSR1) {
+        LOG_ERROR(LOG_SCOPE, "scenario sig: %d handlers ran, the last for signal %d", g_signal_count, g_signal_last);
+        return false;
+    }
+
+    /* Known values in every general register across the raising call. */
+    signal_raise_preserving(self, SIGUSR1);
+    if (g_signal_count != 2) {
+        LOG_ERROR(LOG_SCOPE, "scenario sig: %d handlers ran after the second raise, expected 2", g_signal_count);
+        return false;
+    }
+    for (int i = 0; i < 10; i++) {
+        if (g_signal_regs[i] != k_signal_reg_values[i]) {
+            LOG_ERROR(LOG_SCOPE, "scenario sig: register %d came back 0x%llx, expected 0x%llx", i,
+                      (unsigned long long)g_signal_regs[i], (unsigned long long)k_signal_reg_values[i]);
+            return false;
+        }
+    }
+    if (g_signal_regs[10] != (uint64_t)self || g_signal_regs[11] != SIGUSR1) {
+        LOG_ERROR(LOG_SCOPE, "scenario sig: the kill arguments came back as %lld and %lld",
+                  (long long)g_signal_regs[10], (long long)g_signal_regs[11]);
+        return false;
+    }
+
+    /* The default disposition: a child killed by a signal reports that
+     * signal through wait, not an exit code. */
+    const pid_t child = fork();
+    if (child == 0) {
+        kill(getpid(), SIGKILL);
+        /* Not reached: a death by SIGKILL is the only acceptable outcome. */
+        _exit(3);
+    }
+    if (child < 0) {
+        LOG_ERROR(LOG_SCOPE, "scenario sig: fork failed, errno %d", errno);
+        return false;
+    }
+    int status = 0;
+    if (waitpid(child, &status, 0) != child || !WIFSIGNALED(status) || WTERMSIG(status) != SIGKILL) {
+        LOG_ERROR(LOG_SCOPE, "scenario sig: the killed child's wait status is %d", status);
+        return false;
+    }
+    return true;
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 6 && strcmp(argv[5], EXEC_MARKER) == 0)
@@ -1212,14 +1296,18 @@ int main(int argc, char **argv)
     const bool wavprobe_ok = scenario_wavprobe();
     const bool exec_ok = scenario_exec();
     const bool net_ok = scenario_net();
+    const bool sig_ok = scenario_signal();
 
     LOG_INFO(LOG_SCOPE,
-             "thread self-test summary: create=%s mutex=%s cond=%s join=%s detach=%s tls=%s wavprobe=%s exec=%s net=%s",
+             "thread self-test summary: create=%s mutex=%s cond=%s join=%s detach=%s tls=%s wavprobe=%s exec=%s "
+             "net=%s sig=%s",
              create_ok ? "PASS" : "FAIL", mutex_ok ? "PASS" : "FAIL", cond_ok ? "PASS" : "FAIL",
              join_ok ? "PASS" : "FAIL", detach_ok ? "PASS" : "FAIL", tls_ok ? "PASS" : "FAIL",
              wavprobe_ok ? "PASS" : "FAIL", exec_ok ? "PASS" : "FAIL",
-             net_ok ? (g_net_skipped ? "SKIP" : "PASS") : "FAIL");
+             net_ok ? (g_net_skipped ? "SKIP" : "PASS") : "FAIL", sig_ok ? "PASS" : "FAIL");
 
-    return (create_ok && mutex_ok && cond_ok && join_ok && detach_ok && tls_ok && wavprobe_ok && exec_ok && net_ok) ? 0
-                                                                                                                    : 1;
+    return (create_ok && mutex_ok && cond_ok && join_ok && detach_ok && tls_ok && wavprobe_ok && exec_ok && net_ok &&
+            sig_ok)
+               ? 0
+               : 1;
 }

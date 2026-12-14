@@ -253,60 +253,6 @@ load_idt:
     lidt [rdi]
     ret
 
-; Syscall handler (int 0x80)
-extern syscall_handler
-
-global isr128
-isr128:
-    test qword [rsp + 8], 3 ; Check if CS requested Ring 3
-    jz .no_swap
-    swapgs                  ; Only swap if coming from userspace
-.no_swap:
-    push r10 ; arg4
-    push r8  ; arg5
-    push r9  ; arg6
-    push rbx
-    push rbp
-    push r12
-    push r13
-    push r14
-    push r15
-
-    mov r10, rdi
-    mov r11, rsi
-    mov rdi, rax
-    mov rsi, r10
-    mov rcx, rdx
-    mov rdx, r11
-    mov r8, rsp
-
-    call syscall_handler
-
-    pop r15
-    pop r14
-    pop r13
-    pop r12
-    pop rbp
-    pop rbx
-    add rsp, 24 ; Skip arg6, 5, 4
-
-    test qword [rsp + 8], 3
-    jz .no_swap_back
-    swapgs
-
-    ; Clear volatile registers to prevent kernel state leakage
-    xor ecx, ecx
-    xor edx, edx
-    xor esi, esi
-    xor edi, edi
-    xor r8d, r8d
-    xor r9d, r9d
-    xor r10d, r10d
-    xor r11d, r11d
-
-.no_swap_back:
-    iretq
-
 extern scheduler_unlock_after_switch
 
 global fork_ret
@@ -315,25 +261,21 @@ fork_ret:
     call scheduler_unlock_after_switch
     add rsp, 8
 
-    mov rax, 0      ; Child returns 0
+    ; The child returns 0 from the fork: process_fork zeroes frame->rax
+    ; before the child is published.
     pop r15
     pop r14
     pop r13
     pop r12
     pop rbp
     pop rbx
-
-    add rsp, 24 ; Skip arg6, 5, 4 (newly added to SyscallFrame)
-
-    ; Clear volatile registers to prevent kernel state leakage
-    xor ecx, ecx
-    xor edx, edx
-    xor esi, esi
-    xor edi, edi
-    xor r8d, r8d
-    xor r9d, r9d
-    xor r10d, r10d
-    xor r11d, r11d
+    pop r9
+    pop r8
+    pop r10
+    pop rdx
+    pop rsi
+    pop rdi
+    pop rax
 
     swapgs          ; Switch to user GS
     iretq

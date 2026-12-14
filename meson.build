@@ -367,6 +367,7 @@ foreach app_name, search_roots : app_sources
     search_roots[0],
     '--glob', '*.cpp',
     '--glob', '*.c',
+    '--glob', '*.asm',
     check : true,
   ).stdout().strip()
   source_paths = []
@@ -392,6 +393,7 @@ foreach app_name, search_roots : app_sources
     include_directories : [kernel_inc, user_inc],
     c_args : user_c_args,
     cpp_args : user_cpp_args,
+    nasm_args : ['-f', 'elf64'],
   )
 
   app_link_command = [
@@ -848,6 +850,7 @@ if qemu.found() and ovmf_code != '' and fs.exists(ovmf_code)
       '--success', 'tls=PASS',
       '--success', 'wavprobe=PASS',
       '--success', 'exec=PASS',
+      '--success', 'sig=PASS',
       # net is PASS on a networked boot and SKIP otherwise; only its failure
       # is a failure everywhere.
       '--fail', 'net=FAIL',
@@ -895,6 +898,7 @@ if qemu.found() and ovmf_code != '' and fs.exists(ovmf_code)
       '--fail', 'idle: interrupts disabled',
       '--fail', 'wavprobe=FAIL',
       '--fail', 'exec=FAIL',
+      '--fail', 'sig=FAIL',
     ]
   endif
 

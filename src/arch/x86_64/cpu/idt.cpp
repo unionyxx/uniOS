@@ -36,8 +36,6 @@ void idt_set_descriptor_with_ist(uint8_t vector, const void *isr, uint8_t flags,
 }
 
 extern "C" void load_idt(struct idt_descriptor *idtr);
-extern "C" void isr128();
-
 void idt_init()
 {
     idtr.size = sizeof(idt) - 1;
@@ -53,16 +51,10 @@ void idt_init()
     idt_set_descriptor_with_ist(8, isr_stub_table[8], 0x8E, 1);   // Double Fault
     idt_set_descriptor_with_ist(14, isr_stub_table[14], 0x8E, 3); // Page Fault
 
-    // Hardware interrupt vectors (32-255, excluding userspace syscall 0x80)
-    for (uint16_t vector = 32; vector < 256; vector++) {
-        if (vector == 0x80)
-            continue;
+    // Hardware interrupt vectors (32-255). Userspace enters the kernel
+    // through the `syscall` instruction only.
+    for (uint16_t vector = 32; vector < 256; vector++)
         idt_set_descriptor(static_cast<uint8_t>(vector), irq_stub_table[vector - 32], 0x8E);
-    }
-
-    // Syscall (int 0x80) - Ring 3 callable
-    idt_set_descriptor(0x80, reinterpret_cast<void *>(isr128), 0xEE); // 0xEE = Present, Ring3, Interrupt
-    g_vector_used[0x80] = true;
 
     load_idt(&idtr);
 }
@@ -89,6 +81,6 @@ void idt_free_vector(uint8_t vector)
     // Companion to idt_allocate_free_vector for failed registrations: the
     // caller must already have removed any handler/IDT descriptor wiring it
     // installed; this only releases the allocation bit.
-    if (vector >= 48 && vector != 0x80)
+    if (vector >= 48)
         g_vector_used[vector] = false;
 }

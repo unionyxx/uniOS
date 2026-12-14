@@ -2286,6 +2286,7 @@ bool g_ktest_fail_vma_list_alloc = false;
     Context *child_context = reinterpret_cast<Context *>(stack_top_va);
 
     *child_frame = *frame;
+    child_frame->rax = 0; // the child returns 0 from the fork
     kstring::zero_memory(child_context, sizeof(Context));
     child_context->rip = reinterpret_cast<uint64_t>(fork_ret);
     child->sp = stack_top_va;
@@ -2743,6 +2744,12 @@ static void thread_create_unwind(Process *thread)
     if (!entry || !stack_top || !frame) {
         return -22;
     }
+    // A thread created from user mode must start in user memory: the entry
+    // point is loaded into RIP by an iretq on the kernel stack, which faults
+    // unrecoverably on a non-canonical address. Kernel tasks (kernel tests)
+    // start theirs in kernel memory.
+    if ((frame->cs & 3) == 3 && reinterpret_cast<uint64_t>(entry) >= USER_SPACE_MAX)
+        return -EFAULT;
 
     Process *parent = process_get_current();
     if (!parent) {
@@ -2824,7 +2831,7 @@ static void thread_create_unwind(Process *thread)
     child_frame->cs = frame->cs;
     child_frame->ss = frame->ss;
     child_frame->rflags = frame->rflags;
-    child_frame->arg6 = reinterpret_cast<uint64_t>(arg);
+    child_frame->rdi = reinterpret_cast<uint64_t>(arg);
 
     kstring::zero_memory(child_context, sizeof(Context));
     child_context->rip = reinterpret_cast<uint64_t>(thread_ret);

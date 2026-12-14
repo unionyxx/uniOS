@@ -951,12 +951,6 @@ KTEST(extended_syscalls_mmap_offset)
     p->vmalist->head = orig_vma_list;
 }
 
-struct TestStackFrame
-{
-    uint64_t original_rax;
-    SyscallFrame frame;
-};
-
 struct alignas(64) TestSignalContext
 {
     InterruptFrame frame;
@@ -969,7 +963,6 @@ struct alignas(64) TestSignalContext
 constexpr uint32_t TEST_SIG_CONTEXT_MAGIC = 0x51644374; // 'SigC'
 
 extern "C" void signal_check_interrupt(InterruptFrame *frame);
-bool g_in_ktest_signal = false;
 
 // A failed expectation jumps to the cleanup label instead of returning
 // mid-test: the surgery this test performs (page table, VMA list, signal
@@ -1021,28 +1014,28 @@ KTEST(extended_syscalls_signal_context)
         p->signals.blocked = 0x112233ULL;
 
         // Set up mock register state
-        TestStackFrame tf = {};
-        tf.original_rax = 0xAAABBBULL;
-        tf.frame.rip = 0x9999ULL;
-        tf.frame.rsp = mmap_res + 12288; // Top of the mapped region
-        tf.frame.cs = 0x23ULL;
-        tf.frame.ss = 0x1BULL;
-        tf.frame.rflags = 0x202ULL;
-        tf.frame.rbx = 0x11ULL;
-        tf.frame.rbp = 0x22ULL;
-        tf.frame.r12 = 0x33ULL;
-        tf.frame.r13 = 0x44ULL;
-        tf.frame.r14 = 0x55ULL;
-        tf.frame.r15 = 0x66ULL;
+        SyscallFrame tf = {};
+        tf.rax = 0xAAABBBULL;
+        tf.rip = 0x9999ULL;
+        tf.rsp = mmap_res + 12288; // Top of the mapped region
+        tf.cs = 0x23ULL;
+        tf.ss = 0x1BULL;
+        tf.rflags = 0x202ULL;
+        tf.rbx = 0x11ULL;
+        tf.rbp = 0x22ULL;
+        tf.r12 = 0x33ULL;
+        tf.r13 = 0x44ULL;
+        tf.r14 = 0x55ULL;
+        tf.r15 = 0x66ULL;
 
         // Run signal check (this should deliver SIGUSR1)
-        signal_check(&tf.frame);
+        signal_check(SYS_GETPID, &tf);
 
         // Verify signal check side effects:
         // RIP should point to the signal handler
-        SIG_CTX_CHECK_EQ(tf.frame.rip, 0x123456ULL);
+        SIG_CTX_CHECK_EQ(tf.rip, 0x123456ULL);
         // RSP should have decreased
-        SIG_CTX_CHECK(tf.frame.rsp < mmap_res + 12288);
+        SIG_CTX_CHECK(tf.rsp < mmap_res + 12288);
         // The signal should no longer be pending
         SIG_CTX_CHECK_EQ(p->signals.pending & (1ULL << SIGUSR1), 0ULL);
 
@@ -1055,16 +1048,16 @@ KTEST(extended_syscalls_signal_context)
         // the interrupted user thread would see — a raw user-page access,
         // guarded like every other test-side one. The trampoline is pushed
         // at RSP; the SignalContext starts at RSP + 8.
-        uint64_t tramp_phys = vmm_virt_to_phys(tf.frame.rsp);
+        uint64_t tramp_phys = vmm_virt_to_phys(tf.rsp);
         SIG_CTX_CHECK(tramp_phys != 0);
-        uint64_t ctx_phys = vmm_virt_to_phys(tf.frame.rsp + 8);
+        uint64_t ctx_phys = vmm_virt_to_phys(tf.rsp + 8);
         SIG_CTX_CHECK(ctx_phys != 0);
 
         uint64_t tramp_val = 0;
-        TestSignalContext *u_ctx = reinterpret_cast<TestSignalContext *>(tf.frame.rsp + 8);
+        TestSignalContext *u_ctx = reinterpret_cast<TestSignalContext *>(tf.rsp + 8);
         uint64_t u_rax = 0, u_old_mask = 0, u_magic = 0;
         KSTAC();
-        tramp_val = *reinterpret_cast<volatile uint64_t *>(tf.frame.rsp);
+        tramp_val = *reinterpret_cast<volatile uint64_t *>(tf.rsp);
         u_rax = u_ctx->frame.rax;
         u_old_mask = u_ctx->old_mask;
         u_magic = u_ctx->magic;
@@ -1077,26 +1070,26 @@ KTEST(extended_syscalls_signal_context)
         // Now simulate userspace returning from the signal handler:
         // The trampoline would execute SYS_SIGRETURN.
         // The user stack pointer would point to the SignalContext (i.e. tramp address is popped)
-        tf.frame.rsp += 8;
+        tf.rsp += 8;
 
-        // Set g_in_ktest_signal to true to prevent sys_sigreturn from executing iretq and crashing
-        g_in_ktest_signal = true;
-        uint64_t returned_rax = syscall_handler(SYS_SIGRETURN, 0, 0, 0, &tf.frame);
-        g_in_ktest_signal = false;
+        // sigreturn rewrites the syscall frame it is handed, so the test
+        // frame is restored exactly as a real one would be.
+        const int64_t returned_rax = static_cast<int64_t>(syscall_handler(SYS_SIGRETURN, 0, 0, 0, &tf));
 
         // Verify context restoration:
-        // Returned value should be the original RAX (restored into RAX in InterruptFrame)
+        // The caller sees the saved RAX again
         SIG_CTX_CHECK_EQ(returned_rax, 0xAAABBBULL);
+        SIG_CTX_CHECK_EQ(tf.rax, 0xAAABBBULL);
         // RIP and RSP should be restored
-        SIG_CTX_CHECK_EQ(tf.frame.rip, 0x9999ULL);
-        SIG_CTX_CHECK_EQ(tf.frame.rsp, mmap_res + 12288);
+        SIG_CTX_CHECK_EQ(tf.rip, 0x9999ULL);
+        SIG_CTX_CHECK_EQ(tf.rsp, mmap_res + 12288);
         // Callee-saved registers should be restored
-        SIG_CTX_CHECK_EQ(tf.frame.rbx, 0x11ULL);
-        SIG_CTX_CHECK_EQ(tf.frame.rbp, 0x22ULL);
-        SIG_CTX_CHECK_EQ(tf.frame.r12, 0x33ULL);
-        SIG_CTX_CHECK_EQ(tf.frame.r13, 0x44ULL);
-        SIG_CTX_CHECK_EQ(tf.frame.r14, 0x55ULL);
-        SIG_CTX_CHECK_EQ(tf.frame.r15, 0x66ULL);
+        SIG_CTX_CHECK_EQ(tf.rbx, 0x11ULL);
+        SIG_CTX_CHECK_EQ(tf.rbp, 0x22ULL);
+        SIG_CTX_CHECK_EQ(tf.r12, 0x33ULL);
+        SIG_CTX_CHECK_EQ(tf.r13, 0x44ULL);
+        SIG_CTX_CHECK_EQ(tf.r14, 0x55ULL);
+        SIG_CTX_CHECK_EQ(tf.r15, 0x66ULL);
         // Signal mask should be restored
         SIG_CTX_CHECK_EQ(p->signals.blocked, 0x112233ULL);
 
@@ -1119,7 +1112,6 @@ KTEST(extended_syscalls_signal_context)
     }
 
 cleanup:
-    g_in_ktest_signal = false;
     if (mmap_res != static_cast<uint64_t>(-1)) {
         (void)syscall_handler(SYS_MUNMAP, mmap_res, 12288, 0, &mmap_frame);
     }

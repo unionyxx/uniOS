@@ -130,24 +130,21 @@ thread_ret:
     call scheduler_unlock_after_switch
     add rsp, 8
 
+    ; sys_thread_create built the frame: rdi carries the entry argument
+    ; and every other register is zero.
     pop r15
     pop r14
     pop r13
     pop r12
     pop rbp
     pop rbx
-
-    pop rdi     ; Pop arg6 into rdi (which contains our arg parameter)
-    add rsp, 16 ; Skip arg5, arg4
-
-    ; Clear other volatile registers to prevent kernel state leakage
-    xor ecx, ecx
-    xor edx, edx
-    xor esi, esi
-    xor r8d, r8d
-    xor r9d, r9d
-    xor r10d, r10d
-    xor r11d, r11d
+    pop r9
+    pop r8
+    pop r10
+    pop rdx
+    pop rsi
+    pop rdi
+    pop rax
 
     swapgs          ; Switch to user GS
     iretq

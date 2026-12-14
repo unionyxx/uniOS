@@ -75,7 +75,7 @@ The kernel entry point `_start` is a C++ function (`src/kernel/core/kmain.cpp`) 
 1. `serial_init()` (COM1, 115200 8N1) — first statement, so early logs go somewhere.
 2. CPU setup: CPUID feature detection, CR0/CR4/EFER, XSAVE setup, syscall MSRs (`STAR`, `LSTAR`, `SFMASK`), GS base to the BSP `PerCpu`.
 3. Stack canary init (`__stack_chk_guard`), BootInfo validation.
-4. GDT + TSS (per-core segment area with dedicated rsp0 and IST stacks for #DF, NMI, #PF), 256-entry IDT (vector `0x80` is a ring-3 syscall gate).
+4. GDT + TSS (per-core segment area with dedicated rsp0 and IST stacks for #DF, NMI, #PF), 256-entry IDT (userspace enters through the `syscall` instruction; no vector is callable from ring 3).
 5. Framebuffer console and boot splash.
 6. Memory: `vmm_early_init` (HHDM), `pmm_init` (bitmap + refcounts from the memory map), `vmm_init` (reuses loader page tables, pre-creates the MMIO window, registers the TLB-shootdown vector), `heap_init`.
 7. C++ global constructors, PAT setup, kernel page protections (`.text` RX, `.rodata` RO+NX, `.data` RW+NX).
