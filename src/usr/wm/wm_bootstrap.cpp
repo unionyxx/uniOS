@@ -234,8 +234,8 @@ Registry *wm_bootstrap()
     WindowEntry &we1 = registry->windows[1];
     memset(&we1, 0, sizeof(WindowEntry));
     we1.shm_id = dk_shm;
-    we1.x = static_cast<int>(g_screen.width - dock_w) / 2;
-    we1.y = static_cast<int>(g_screen.height - dock_h - shell_dock_bottom_inset());
+    we1.x = (static_cast<int>(g_screen.width) - static_cast<int>(dock_w)) / 2;
+    we1.y = static_cast<int>(g_screen.height) - static_cast<int>(dock_h) - shell_dock_bottom_inset();
     we1.w = static_cast<int>(dock_w);
     we1.h = static_cast<int>(dock_h);
     we1.restore_x = we1.x;
@@ -256,9 +256,8 @@ Registry *wm_bootstrap()
 
     add_win_internal(mb_shm, 0, 0, static_cast<int>(g_screen.width), menubar_h, "Menubar", &registry->windows[0].damage,
                      &registry->windows[0], true);
-    add_win_internal(dk_shm, static_cast<int>(g_screen.width - dock_w) / 2,
-                     static_cast<int>(g_screen.height - dock_h - shell_dock_bottom_inset()), dock_w, dock_h, "Dock",
-                     &registry->windows[1].damage, &registry->windows[1], true);
+    add_win_internal(dk_shm, we1.x, we1.y, dock_w, dock_h, "Dock", &registry->windows[1].damage, &registry->windows[1],
+                     true);
 
     // Publish the work area (screen minus menubar and dock) once, at
     // bootstrap: apps center their initial window placement against it.

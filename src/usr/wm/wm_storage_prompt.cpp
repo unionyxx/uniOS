@@ -16,7 +16,7 @@ StoragePromptLayout storage_prompt_layout()
     int btn_h = gui_app_control_h();
     int gap = gui_space_1();
     int outer_pad = gui_space_2();
-    L.box = {(int)(g_screen.width - bw) / 2, (int)(g_screen.height - bh) / 2, bw, bh};
+    L.box = {((int)g_screen.width - bw) / 2, ((int)g_screen.height - bh) / 2, bw, bh};
     int by = L.box.y + L.box.h - outer_pad - btn_h;
     L.writable_button = {L.box.x + L.box.w - outer_pad - btn_w, by, btn_w, btn_h};
     L.readonly_button = {L.writable_button.x - gap - btn_w, by, btn_w, btn_h};
