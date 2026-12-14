@@ -166,7 +166,12 @@ void draw_window_client_clipped(Surface *dst, const Window &w, const DirtyRect &
             copy_h = 0;
     }
 
-    if (!w.transparent) {
+    // When the backing blit covers the whole intersected client rect there is
+    // no exposed frame ring to fill, so skip the fill pass. This is the common
+    // interior-damage case (text output, caret blink): the fill loop would only
+    // walk every row writing nothing.
+    const bool blit_covers_client = has_buffer && copy_x == rx && copy_y == ry && copy_w == rw && copy_h == rh;
+    if (!w.transparent && !blit_covers_client) {
         const uint32_t fill = get_window_app_background(w);
         const int rect_right = rx + rw;
         if (inner_r <= 0) {
