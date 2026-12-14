@@ -3,9 +3,9 @@
 uniOS is a freestanding x86-64 operating system written in C++20. It boots through the in-tree Meridian UEFI bootloader and starts a native desktop userspace session.
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/site/screenshot_dark.png">
-  <source media="(prefers-color-scheme: light)" srcset="docs/assets/site/screenshot_light.png">
-  <img alt="uniOS" src="docs/assets/site/screenshot_dark.png" width="100%">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/site/screenshot_dark.webp">
+  <source media="(prefers-color-scheme: light)" srcset="docs/assets/site/screenshot_light.webp">
+  <img alt="uniOS" src="docs/assets/site/screenshot_dark.webp" width="100%">
 </picture>
 
 ## Contents

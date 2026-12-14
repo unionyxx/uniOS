@@ -2,7 +2,8 @@
 """uniOS wiki generator.
 
 Renders docs/reference/**/*.md into a static, dependency-free documentation
-site that matches the landing page design language. Python stdlib only.
+site that shares the landing page design system (docs/assets/site/base.css
+and theme.js are concatenated into wiki.css / wiki.js). Python stdlib only.
 
 Features:
   - Markdown subset: headings, paragraphs, fenced code, inline code, bold,
@@ -25,6 +26,14 @@ import sys
 
 GITHUB_TREE_DOCS = "https://github.com/unionyxx/uniOS/tree/main/docs/reference"
 GITHUB_REPO = "https://github.com/unionyxx/uniOS"
+SITE_URL = "https://unionyxx.github.io/uniOS/"
+SITE_ASSETS = os.path.join(os.path.dirname(os.path.abspath(__file__)), os.pardir, "docs", "assets", "site")
+
+
+def read_shared(name):
+    """Read a design-system file shared with the landing page."""
+    with open(os.path.join(SITE_ASSETS, name), "r", encoding="utf-8") as handle:
+        return handle.read()
 
 NAV = [
     ("Overview", [
@@ -73,147 +82,8 @@ NAV = [
 ]
 
 CSS = """\
-:root {
-    --bg: #ffffff;
-    --text: #1d1d1f;
-    --muted: #86868b;
-    --link: #0066cc;
-    --border: #d2d2d7;
-    --nav-bg: rgba(255, 255, 255, 0.72);
-    --surface: #f5f5f7;
-    --surface-border: #e5e5ea;
-    --radius-sm: 8px;
-    --radius-md: 16px;
-    --radius-pill: 9999px;
-    --ease: cubic-bezier(0.4, 0, 0.2, 1);
-    --dur: 0.4s;
-    --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
-    color-scheme: light;
-}
-
-[data-theme="dark"] {
-    --bg: #000000;
-    --text: #f5f5f7;
-    --muted: #a1a1a6;
-    --border: #333336;
-    --nav-bg: rgba(0, 0, 0, 0.72);
-    --surface: #111111;
-    --surface-border: #222222;
-    color-scheme: dark;
-}
-
-* {
-    margin: 0;
-    padding: 0;
-    box-sizing: border-box;
-    scrollbar-width: thin;
-    scrollbar-color: var(--border) transparent;
-}
-
-*::-webkit-scrollbar {
-    width: 8px;
-    height: 8px;
-}
-
-*::-webkit-scrollbar-track {
-    background: transparent;
-}
-
-*::-webkit-scrollbar-thumb {
-    background: var(--border);
-    border-radius: var(--radius-pill);
-}
-
-*::-webkit-scrollbar-thumb:hover {
-    background: var(--muted);
-}
-
-html {
-    scroll-behavior: smooth;
-}
-
-body {
-    font-family: "Inter", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-    background-color: var(--bg);
-    color: var(--text);
-    line-height: 1.5;
-    -webkit-font-smoothing: antialiased;
-    -moz-osx-font-smoothing: grayscale;
-    letter-spacing: -0.015em;
-    transition: background-color var(--dur) var(--ease), color var(--dur) var(--ease);
-}
-
-:focus-visible {
-    outline: 2px solid var(--link);
-    outline-offset: 2px;
-    border-radius: 4px;
-}
-
-h1, h2, h3 {
-    letter-spacing: -0.02em;
-}
-
-nav {
-    position: sticky;
-    top: 0;
-    z-index: 100;
-    background: var(--nav-bg);
-    backdrop-filter: saturate(180%) blur(20px);
-    -webkit-backdrop-filter: saturate(180%) blur(20px);
-    border-bottom: 1px solid rgba(134, 134, 139, 0.15);
-    transition: background-color var(--dur) var(--ease);
-}
-
-.nav-content {
-    max-width: 1200px;
-    margin: 0 auto;
-    padding: 1rem 2rem;
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    gap: 1rem;
-}
-
-.logo {
-    font-weight: 600;
-    font-size: 1.1rem;
-    color: var(--text);
-    text-decoration: none;
-    transition: opacity 0.2s var(--ease);
-}
-
-.logo:hover {
-    opacity: 0.8;
-}
-
-.nav-links {
-    display: flex;
-    gap: 2rem;
-    align-items: center;
-}
-
-.nav-links a {
-    color: var(--text);
-    text-decoration: none;
-    font-size: 0.85rem;
-    font-weight: 500;
-    transition: color 0.2s var(--ease);
-}
-
-.nav-links a:hover {
-    color: var(--muted);
-}
-
-.nav-links a.active {
-    color: var(--text);
-    font-weight: 600;
-}
-
-.nav-github {
-    display: flex;
-    align-items: center;
-    gap: 0.5rem;
-}
+/* Wiki-specific rules. The shared base (tokens, reset, nav, footer, theme
+   control) is prepended from docs/assets/site/base.css at build time. */
 
 .menu-btn {
     display: none;
@@ -222,7 +92,7 @@ nav {
     color: var(--text);
     cursor: pointer;
     padding: 0.35rem;
-    border-radius: 6px;
+    border-radius: var(--radius-xs);
     transition: color 0.2s var(--ease), background-color 0.2s var(--ease);
 }
 
@@ -231,59 +101,11 @@ nav {
     background: var(--surface);
 }
 
-.theme-switch-mini {
-    display: flex;
-    position: relative;
-    background: var(--surface);
-    border: 1px solid var(--surface-border);
-    padding: 3px;
-    border-radius: var(--radius-pill);
-    transition: background-color var(--dur) var(--ease), border-color var(--dur) var(--ease);
-}
-
-.theme-switch-mini button {
-    position: relative;
-    z-index: 2;
-    padding: 0.15rem 0.85rem;
-    border-radius: var(--radius-pill);
-    font-size: 0.7rem;
-    line-height: 1;
-    font-weight: 500;
-    font-family: inherit;
-    color: var(--muted);
-    cursor: pointer;
-    border: none;
-    background: transparent;
-    transition: color 0.3s var(--ease);
-}
-
-.theme-switch-mini button.active {
-    color: var(--text);
-}
-
-.theme-switch-mini::before {
-    content: '';
-    position: absolute;
-    top: 3px;
-    left: 3px;
-    width: calc(50% - 3px);
-    height: calc(100% - 6px);
-    background: var(--bg);
-    border-radius: var(--radius-pill);
-    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
-    z-index: 1;
-    transition: transform 0.3s var(--ease), background-color var(--dur) var(--ease);
-}
-
-[data-theme="light"] .theme-switch-mini::before {
-    transform: translateX(100%);
-}
-
 .docs-layout {
     display: grid;
     grid-template-columns: 264px minmax(0, 1fr);
     gap: 0 3rem;
-    max-width: 1200px;
+    max-width: var(--wrap);
     margin: 0 auto;
     padding: 2.5rem 2rem 4rem;
     align-items: start;
@@ -291,8 +113,8 @@ nav {
 
 .docs-sidebar {
     position: sticky;
-    top: 70px;
-    max-height: calc(100vh - 90px);
+    top: calc(var(--nav-h) + 1.25rem);
+    max-height: calc(100vh - var(--nav-h) - 2.5rem);
     overflow-y: auto;
     padding-bottom: 1rem;
     padding-right: 0.6rem;
@@ -320,7 +142,6 @@ nav {
 }
 
 .search input:focus {
-    outline: none;
     border-color: var(--border);
 }
 
@@ -336,7 +157,7 @@ nav {
     color: var(--muted);
     background: var(--bg);
     border: 1px solid var(--surface-border);
-    border-radius: 5px;
+    border-radius: var(--radius-xs);
     padding: 0.2rem 0.45rem;
     pointer-events: none;
     transition: opacity 0.2s var(--ease), background-color var(--dur) var(--ease), border-color var(--dur) var(--ease);
@@ -384,7 +205,8 @@ nav {
     border-bottom: none;
 }
 
-.search-result:hover {
+.search-result:hover,
+.search-result.selected {
     background: var(--surface);
 }
 
@@ -416,7 +238,7 @@ nav {
 }
 
 mark {
-    background: rgba(0, 102, 204, 0.16);
+    background: var(--link-soft);
     color: inherit;
     border-radius: 2px;
     padding: 0 1px;
@@ -424,14 +246,10 @@ mark {
 
 .nav-section {
     margin: 1.5rem 0 0.5rem;
-    font-size: 0.75rem;
-    font-weight: 600;
-    text-transform: uppercase;
-    letter-spacing: 0.1em;
-    color: var(--muted);
 }
 
-.nav-section:first-of-type {
+.nav-section:first-of-type,
+.search + .nav-section {
     margin-top: 0;
 }
 
@@ -439,7 +257,7 @@ mark {
     display: block;
     padding: 0.32rem 0.6rem;
     margin: 1px 0;
-    border-radius: 6px;
+    border-radius: var(--radius-xs);
     color: var(--muted);
     text-decoration: none;
     font-size: 0.875rem;
@@ -479,11 +297,6 @@ article {
 }
 
 .page-section {
-    font-size: 0.75rem;
-    font-weight: 600;
-    text-transform: uppercase;
-    letter-spacing: 0.1em;
-    color: var(--muted);
     margin: 0 0 1.25rem;
 }
 
@@ -499,21 +312,21 @@ article h2 {
     font-size: 1.4rem;
     font-weight: 600;
     margin: 2.5rem 0 0.9rem;
-    scroll-margin-top: 76px;
+    scroll-margin-top: calc(var(--nav-h) + 1rem);
 }
 
 article h3 {
     font-size: 1.12rem;
     font-weight: 600;
     margin: 1.9rem 0 0.7rem;
-    scroll-margin-top: 76px;
+    scroll-margin-top: calc(var(--nav-h) + 1rem);
 }
 
 article h4, article h5, article h6 {
     font-size: 0.98rem;
     font-weight: 600;
     margin: 1.5rem 0 0.5rem;
-    scroll-margin-top: 76px;
+    scroll-margin-top: calc(var(--nav-h) + 1rem);
 }
 
 article p {
@@ -552,9 +365,9 @@ article code {
     font-size: 0.8em;
     background: var(--surface);
     border: 1px solid var(--surface-border);
-    border-radius: 5px;
+    border-radius: var(--radius-xs);
     padding: 0.1em 0.35em;
-    white-space: nowrap;
+    overflow-wrap: break-word;
 }
 
 article pre {
@@ -637,18 +450,13 @@ article img {
 
 .toc {
     position: sticky;
-    top: 70px;
-    max-height: calc(100vh - 90px);
+    top: calc(var(--nav-h) + 1.25rem);
+    max-height: calc(100vh - var(--nav-h) - 2.5rem);
     overflow-y: auto;
     font-size: 0.8rem;
 }
 
 .toc-title {
-    font-size: 0.75rem;
-    font-weight: 600;
-    text-transform: uppercase;
-    letter-spacing: 0.1em;
-    color: var(--muted);
     margin-bottom: 0.6rem;
 }
 
@@ -740,28 +548,6 @@ article img {
     align-items: flex-end;
 }
 
-.docs-footer-wrap {
-    max-width: 1200px;
-    margin: 0 auto;
-    padding: 0 2rem 3rem;
-}
-
-.docs-footer {
-    padding: 2rem 0 0;
-    border-top: 1px solid var(--border);
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    color: var(--muted);
-    font-size: 0.85rem;
-    transition: border-color var(--dur) var(--ease);
-}
-
-.docs-footer .footer-logo {
-    font-weight: 600;
-    color: var(--text);
-}
-
 .sidebar-backdrop {
     display: none;
 }
@@ -796,15 +582,7 @@ article img {
         padding-right: 0.9rem;
     }
 
-    .nav-content {
-        padding: 1rem 1.25rem;
-    }
-
-    .nav-links {
-        gap: 1.25rem;
-    }
-
-    .nav-links a:not(.active) {
+    .nav-docs {
         display: none;
     }
 
@@ -845,10 +623,6 @@ article img {
     .pager {
         grid-template-columns: 1fr;
     }
-
-    .docs-footer-wrap {
-        padding: 0 1.25rem 2rem;
-    }
 }
 """
 
@@ -856,43 +630,19 @@ JS = """\
 (function () {
     'use strict';
 
-    var root = document.documentElement;
-
-    function updateThemeButtons(theme) {
-        var buttons = document.querySelectorAll('[data-theme-btn]');
-        for (var i = 0; i < buttons.length; i++) {
-            buttons[i].classList.toggle('active', buttons[i].getAttribute('data-theme-btn') === theme);
-        }
-    }
-
-    function setTheme(theme) {
-        root.setAttribute('data-theme', theme);
-        try { localStorage.setItem('theme', theme); } catch (e) {}
-        updateThemeButtons(theme);
-    }
-
-    var buttons = document.querySelectorAll('[data-theme-btn]');
-    for (var i = 0; i < buttons.length; i++) {
-        buttons[i].addEventListener('click', function () {
-            setTheme(this.getAttribute('data-theme-btn'));
-        });
-    }
-
-    var initial = null;
-    try { initial = localStorage.getItem('theme'); } catch (e) {}
-    if (initial !== 'light' && initial !== 'dark') {
-        initial = (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light';
-    }
-    setTheme(initial);
-
     var menuBtn = document.getElementById('menu-btn');
     var backdrop = document.getElementById('sidebar-backdrop');
 
-    function closeSidebar() { document.body.classList.remove('sidebar-open'); }
+    function setSidebar(open) {
+        document.body.classList.toggle('sidebar-open', open);
+        if (menuBtn) menuBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    }
+
+    function closeSidebar() { setSidebar(false); }
 
     if (menuBtn) {
         menuBtn.addEventListener('click', function () {
-            document.body.classList.toggle('sidebar-open');
+            setSidebar(!document.body.classList.contains('sidebar-open'));
         });
     }
     if (backdrop) { backdrop.addEventListener('click', closeSidebar); }
@@ -900,6 +650,9 @@ JS = """\
     for (var n = 0; n < navItems.length; n++) {
         navItems[n].addEventListener('click', closeSidebar);
     }
+    document.addEventListener('keydown', function (e) {
+        if (e.key === 'Escape' && document.body.classList.contains('sidebar-open')) closeSidebar();
+    });
 
     var tocLinks = document.querySelectorAll('.toc a');
     if (tocLinks.length > 0) {
@@ -911,9 +664,9 @@ JS = """\
         var ticking = false;
         function updateToc() {
             ticking = false;
-            var current = null;
+            var current = headings.length ? headings[0] : null;
             for (var h = 0; h < headings.length; h++) {
-                if (headings[h].el.getBoundingClientRect().top <= 96) current = headings[h];
+                if (headings[h].el.getBoundingClientRect().top <= 80) current = headings[h];
                 else break;
             }
             for (var k = 0; k < headings.length; k++) {
@@ -932,6 +685,32 @@ JS = """\
     var input = document.getElementById('doc-search');
     var panel = document.getElementById('search-results');
     var pages = null;
+    var sel = -1;
+
+    function resultItems() {
+        return panel.querySelectorAll('.search-result');
+    }
+
+    function setSelected(idx) {
+        var items = resultItems();
+        sel = idx;
+        for (var i = 0; i < items.length; i++) {
+            items[i].classList.toggle('selected', i === idx);
+            items[i].setAttribute('aria-selected', i === idx ? 'true' : 'false');
+        }
+        if (idx >= 0) {
+            items[idx].scrollIntoView({ block: 'nearest' });
+            input.setAttribute('aria-activedescendant', items[idx].id);
+        } else {
+            input.removeAttribute('aria-activedescendant');
+        }
+    }
+
+    function setOpen(open) {
+        panel.classList.toggle('open', open);
+        input.setAttribute('aria-expanded', open ? 'true' : 'false');
+        if (!open) setSelected(-1);
+    }
 
     function escapeHtml(text) {
         return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -966,7 +745,7 @@ JS = """\
         if (!pages || !panel) return;
         var terms = query.toLowerCase().split(/[^a-z0-9_]+/).filter(function (t) { return t.length >= 2; });
         if (terms.length === 0) {
-            panel.classList.remove('open');
+            setOpen(false);
             panel.innerHTML = '';
             return;
         }
@@ -1000,20 +779,23 @@ JS = """\
         scored = scored.slice(0, 10);
         if (scored.length === 0) {
             panel.innerHTML = '<div class="search-empty">No results for “' + escapeHtml(query) + '”</div>';
-            panel.classList.add('open');
+            setSelected(-1);
+            setOpen(true);
             return;
         }
         var out = '';
         for (var k = 0; k < scored.length; k++) {
             var p = scored[k].page;
-            out += '<a class="search-result" href="' + input.dataset.base + p.u + '">'
+            out += '<a class="search-result" id="sr-' + k + '" role="option" aria-selected="false" href="'
+                + input.dataset.base + p.u + '">'
                 + '<span class="sr-title"><span>' + highlight(p.t, terms) + '</span>'
                 + '<span class="sr-section">' + escapeHtml(p.s) + '</span></span>'
                 + '<span class="sr-snippet">' + highlight(snippetFor(p.b, terms), terms) + '</span>'
                 + '</a>';
         }
         panel.innerHTML = out;
-        panel.classList.add('open');
+        setSelected(-1);
+        setOpen(true);
     }
 
     if (input && panel) {
@@ -1027,14 +809,28 @@ JS = """\
             if (input.value.trim().length >= 2) runSearch(input.value);
         });
         input.addEventListener('keydown', function (e) {
+            var items = resultItems();
+            var open = panel.classList.contains('open');
             if (e.key === 'Escape') {
-                panel.classList.remove('open');
+                setOpen(false);
                 input.blur();
+            } else if (e.key === 'ArrowDown' && open && items.length) {
+                e.preventDefault();
+                setSelected((sel + 1) % items.length);
+            } else if (e.key === 'ArrowUp' && open && items.length) {
+                e.preventDefault();
+                setSelected((sel - 1 + items.length) % items.length);
+            } else if (e.key === 'Enter' && sel >= 0 && items[sel]) {
+                e.preventDefault();
+                items[sel].click();
             }
+        });
+        panel.addEventListener('mouseenter', function () {
+            setSelected(-1);
         });
         document.addEventListener('click', function (e) {
             if (!panel.contains(e.target) && e.target !== input) {
-                panel.classList.remove('open');
+                setOpen(false);
             }
         });
         document.addEventListener('keydown', function (e) {
@@ -1060,11 +856,20 @@ PAGE_TEMPLATE = """<!DOCTYPE html>
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>{title} · uniOS</title>
     <meta name="description" content="{description}">
+    <meta name="theme-color" content="#ffffff">
+    <meta property="og:title" content="{title} · uniOS">
+    <meta property="og:description" content="{description}">
+    <meta property="og:type" content="article">
+    <meta property="og:url" content="{canonical}">
+    <meta property="og:image" content="{site_url}assets/site/og_image.png">
+    <meta name="twitter:card" content="summary_large_image">
+    <link rel="canonical" href="{canonical}">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="{wbase}wiki.css">
-    <link rel="icon" href="{base}assets/site/favicon.ico">
+    <link rel="icon" href="{base}assets/site/favicon.ico" sizes="16x16 32x32 48x48">
+    <link rel="apple-touch-icon" href="{base}assets/site/apple-touch-icon.png">
     <script>
         (function () {{
             var saved = null;
@@ -1072,29 +877,33 @@ PAGE_TEMPLATE = """<!DOCTYPE html>
             var dark = saved ? saved === 'dark'
                 : window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
             document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
+            var meta = document.querySelector('meta[name="theme-color"]');
+            if (meta) meta.setAttribute('content', dark ? '#000000' : '#ffffff');
         }})();
     </script>
 </head>
 
 <body>
-    <nav>
+    <a class="skip-link" href="#content">Skip to content</a>
+    <nav aria-label="Primary">
         <div class="nav-content">
             <a class="logo" href="{base}index.html">uniOS</a>
             <div class="nav-links">
-                <a href="{github_docs}">Docs</a>
+                <a href="{github_docs}" class="nav-docs">Docs</a>
                 <a href="{base}wiki/index.html" class="active">Wiki</a>
-                <div class="theme-switch-mini">
-                    <button type="button" data-theme-btn="dark">Dark</button>
-                    <button type="button" data-theme-btn="light">Light</button>
+                <div class="theme-switch mini" role="group" aria-label="Color theme">
+                    <button type="button" data-theme-btn="dark" aria-pressed="false">Dark</button>
+                    <button type="button" data-theme-btn="light" aria-pressed="false">Light</button>
                 </div>
-                <a href="{github_repo}" class="nav-github">
+                <a href="{github_repo}" class="nav-github" aria-label="GitHub">
                     <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
                         <path
                             d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z" />
                     </svg>
-                    GitHub
+                    <span class="gh-label">GitHub</span>
                 </a>
-                <button class="menu-btn" id="menu-btn" type="button" aria-label="Toggle navigation">
+                <button class="menu-btn" id="menu-btn" type="button" aria-label="Toggle navigation"
+                    aria-expanded="false" aria-controls="docs-sidebar">
                     <svg width="18" height="18" viewBox="0 0 18 18" fill="none" aria-hidden="true">
                         <path d="M2 4.5h14M2 9h14M2 13.5h14" stroke="currentColor" stroke-width="1.5"
                             stroke-linecap="round" />
@@ -1104,27 +913,28 @@ PAGE_TEMPLATE = """<!DOCTYPE html>
         </div>
     </nav>
     <div class="docs-layout">
-        <aside class="docs-sidebar">
+        <aside class="docs-sidebar" id="docs-sidebar">
             <div class="search">
                 <input id="doc-search" type="search" placeholder="Search docs…" autocomplete="off"
-                    spellcheck="false" data-base="{wbase}">
+                    spellcheck="false" data-base="{wbase}" role="combobox" aria-expanded="false"
+                    aria-controls="search-results" aria-autocomplete="list" aria-label="Search docs">
                 <kbd class="search-key" aria-hidden="true">/</kbd>
-                <div class="search-results" id="search-results"></div>
+                <div class="search-results" id="search-results" role="listbox" aria-label="Search results"></div>
             </div>
             {sidebar}
         </aside>
-        <div class="sidebar-backdrop" id="sidebar-backdrop"></div>
-        <main class="docs-main{toc_class}">
+        <div class="sidebar-backdrop" id="sidebar-backdrop" aria-hidden="true"></div>
+        <main class="docs-main{toc_class}" id="content">
             <article>
-                <div class="page-section">{section}</div>
+                <div class="page-section section-label">{section}</div>
 {article}
             </article>
             {toc}
             {pager}
         </main>
     </div>
-    <div class="docs-footer-wrap">
-        <footer class="docs-footer">
+    <div class="site-footer-wrap">
+        <footer class="site-footer">
             <div class="footer-logo">uniOS</div>
             <div>MIT License &bull; 2026</div>
         </footer>
@@ -1218,7 +1028,7 @@ class MarkdownRenderer:
             page_dir = os.path.dirname(self.page.rel_md)
             resolved = os.path.normpath(os.path.join(page_dir, target)).replace("\\", "/")
             self.page.links.append((self.page.rel_md, resolved, ""))
-            return '<img src="%s" alt="%s" loading="lazy">' % (html.escape(rewritten or target, quote=True), alt)
+            return '<img src="%s" alt="%s" loading="lazy" decoding="async">' % (html.escape(rewritten or target, quote=True), alt)
 
         def link(match):
             label, target = match.group(1), match.group(2)
@@ -1449,7 +1259,7 @@ def collect_markdown(source_root):
 def build_sidebar(pages_by_md, active_md, base):
     parts = []
     for section, entries in NAV:
-        parts.append('<div class="nav-section">%s</div>' % html.escape(section))
+        parts.append('<div class="nav-section section-label">%s</div>' % html.escape(section))
         for title, rel_md, sub in entries:
             page = pages_by_md[rel_md]
             cls = "nav-item sub" if sub else "nav-item"
@@ -1486,7 +1296,7 @@ def build_pager(order, index, base):
 def build_toc(page):
     if len(page.toc) < 2:
         return ""
-    parts = ['<nav class="toc">', '<div class="toc-title">On this page</div>']
+    parts = ['<nav class="toc" aria-label="On this page">', '<div class="toc-title section-label">On this page</div>']
     for level, anchor, text in page.toc:
         cls = "l3" if level == 3 else "l2"
         parts.append('<a class="%s" href="#%s">%s</a>' % (cls, anchor, html.escape(text)))
@@ -1609,6 +1419,8 @@ def main():
         document = PAGE_TEMPLATE.format(
             title=html.escape(page.nav_title if page.rel_md != "index.md" else "uniOS Wiki", quote=True),
             description=page.description,
+            canonical=SITE_URL + "wiki/" + page.rel_html,
+            site_url=SITE_URL,
             base=base,
             wbase=wbase,
             github_docs=GITHUB_TREE_DOCS,
@@ -1626,9 +1438,9 @@ def main():
             handle.write(document)
 
     with open(os.path.join(dest, "wiki.css"), "w", encoding="utf-8", newline="\n") as handle:
-        handle.write(CSS)
+        handle.write(read_shared("base.css") + "\n" + CSS)
     with open(os.path.join(dest, "wiki.js"), "w", encoding="utf-8", newline="\n") as handle:
-        handle.write(JS)
+        handle.write(read_shared("theme.js") + "\n" + JS)
 
     search_entries = []
     for page in order:

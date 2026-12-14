@@ -1,116 +1,5 @@
-:root {
-    --bg: #ffffff;
-    --text: #1d1d1f;
-    --muted: #86868b;
-    --link: #0066cc;
-    --border: #d2d2d7;
-    --nav-bg: rgba(255, 255, 255, 0.72);
-    --surface: #f5f5f7;
-    --surface-border: #e5e5ea;
-    --radius-sm: 8px;
-    --radius-md: 16px;
-    --radius-pill: 9999px;
-    --ease: cubic-bezier(0.4, 0, 0.2, 1);
-    --dur: 0.4s;
-}
-
-[data-theme="dark"] {
-    --bg: #000000;
-    --text: #f5f5f7;
-    --muted: #a1a1a6;
-    --border: #333336;
-    --nav-bg: rgba(0, 0, 0, 0.72);
-    --surface: #111111;
-    --surface-border: #222222;
-}
-
-* {
-    margin: 0;
-    padding: 0;
-    box-sizing: border-box;
-}
-
-html {
-    scroll-behavior: smooth;
-}
-
-body {
-    font-family: "Inter", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-    background-color: var(--bg);
-    color: var(--text);
-    line-height: 1.5;
-    -webkit-font-smoothing: antialiased;
-    -moz-osx-font-smoothing: grayscale;
-    letter-spacing: -0.015em;
-    transition: background-color var(--dur) var(--ease), color var(--dur) var(--ease);
-}
-
-:focus-visible {
-    outline: 2px solid var(--link);
-    outline-offset: 2px;
-    border-radius: 4px;
-}
-
-h1,
-h2,
-h3 {
-    letter-spacing: -0.02em;
-}
-
-.wrapper {
-    max-width: 980px;
-    margin: 0 auto;
-    padding: 0 2rem;
-}
-
-nav {
-    position: sticky;
-    top: 0;
-    z-index: 100;
-    background: var(--nav-bg);
-    backdrop-filter: saturate(180%) blur(20px);
-    -webkit-backdrop-filter: saturate(180%) blur(20px);
-    border-bottom: 1px solid rgba(134, 134, 139, 0.15);
-    transition: background-color var(--dur) var(--ease);
-}
-
-.nav-content {
-    max-width: 980px;
-    margin: 0 auto;
-    padding: 1rem 2rem;
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-}
-
-.logo {
-    font-weight: 600;
-    font-size: 1.1rem;
-}
-
-.nav-links {
-    display: flex;
-    gap: 2rem;
-    align-items: center;
-}
-
-.nav-links a {
-    color: var(--text);
-    text-decoration: none;
-    font-size: 0.85rem;
-    font-weight: 500;
-    transition: color 0.2s var(--ease);
-}
-
-.nav-links a:hover {
-    color: var(--muted);
-}
-
-.nav-github {
-    display: flex;
-    align-items: center;
-    gap: 0.5rem;
-}
+/* Landing page styles. Shared tokens, nav, footer and theme control live in
+   assets/site/base.css; the wiki generator reuses that same base. */
 
 .hero {
     padding: 7rem 0 5rem;
@@ -118,10 +7,11 @@ nav {
 }
 
 .hero h1 {
-    font-size: clamp(2.5rem, 6vw, 4.5rem);
+    font-size: clamp(2.25rem, 6vw, 4.5rem);
     font-weight: 700;
     line-height: 1.05;
     margin-bottom: 1.25rem;
+    text-wrap: balance;
 }
 
 .hero p {
@@ -174,6 +64,7 @@ nav {
 
 .btn-link .chevron {
     font-size: 1.2rem;
+    line-height: 1;
     transition: transform 0.2s var(--ease);
 }
 
@@ -182,9 +73,7 @@ nav {
 }
 
 .showcase {
-    max-width: 1200px;
     margin: 0 auto 6rem;
-    padding: 0 2rem;
 }
 
 .screenshot-container {
@@ -220,108 +109,51 @@ nav {
     opacity: 1;
 }
 
-.theme-controls {
-    display: flex;
-    justify-content: center;
-    margin-top: 2rem;
+/* Rim light keeps the black bezel readable against the black page. */
+[data-theme="dark"] .desktop-shot {
+    filter: drop-shadow(0 0 1px rgba(255, 255, 255, 0.22));
 }
 
-.theme-switch {
-    background: var(--surface);
-    border: 1px solid var(--surface-border);
-    padding: 4px;
-    border-radius: var(--radius-pill);
-    display: flex;
-    position: relative;
-    transition: background-color var(--dur) var(--ease), border-color var(--dur) var(--ease);
+/* System overview: quiet surface tiles, same surfaces and radii as the rest
+   of the design system. No rules, no ornaments. */
+.system {
+    margin: 0 0 6rem;
 }
 
-.theme-btn {
-    padding: 0.5rem 2rem;
-    border-radius: var(--radius-pill);
-    font-size: 0.85rem;
-    font-weight: 500;
-    font-family: inherit;
-    color: var(--muted);
-    cursor: pointer;
-    border: none;
-    background: transparent;
-    z-index: 2;
-    transition: color 0.3s var(--ease);
-}
-
-.theme-btn.active {
-    color: var(--text);
-}
-
-.theme-switch::before {
-    content: '';
-    position: absolute;
-    top: 4px;
-    left: 4px;
-    width: calc(50% - 4px);
-    height: calc(100% - 8px);
-    background: var(--bg);
-    border-radius: var(--radius-pill);
-    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
-    z-index: 1;
-    transition: transform 0.3s var(--ease), background-color var(--dur) var(--ease);
-}
-
-[data-theme="light"] .theme-switch::before {
-    transform: translateX(100%);
-}
-
-.section-title {
-    font-size: 0.75rem;
-    font-weight: 600;
-    text-transform: uppercase;
-    letter-spacing: 0.1em;
-    color: var(--muted);
-    margin-bottom: 2rem;
-    text-align: left;
+.system .section-label {
+    margin-bottom: 1.5rem;
+    text-align: center;
 }
 
 .feature-grid {
     display: grid;
     grid-template-columns: repeat(2, 1fr);
-    gap: 4rem;
-    margin-bottom: 6rem;
+    gap: 1.25rem;
+}
+
+.feature-item {
+    background: var(--surface);
+    border-radius: var(--radius-md);
+    padding: 1.75rem 2rem;
+    transition: background-color var(--dur) var(--ease);
 }
 
 .feature-item h3 {
-    font-size: 1.1rem;
+    font-size: 1.05rem;
     font-weight: 600;
-    margin-bottom: 0.5rem;
-    color: var(--text);
+    margin-bottom: 0.6rem;
 }
 
 .feature-item p {
     color: var(--muted);
     font-size: 0.95rem;
-    line-height: 1.6;
-}
-
-footer {
-    padding: 3rem 0;
-    border-top: 1px solid var(--border);
-    display: flex;
-    justify-content: space-between;
-    align-items: center;
-    color: var(--muted);
-    font-size: 0.85rem;
-    transition: border-color var(--dur) var(--ease);
-}
-
-.footer-logo {
-    font-weight: 600;
-    color: var(--text);
+    line-height: 1.65;
 }
 
 @media (max-width: 768px) {
     .feature-grid {
         grid-template-columns: 1fr;
-        gap: 2.5rem;
+        gap: 1rem;
     }
 
     .hero {
@@ -331,5 +163,11 @@ footer {
     .hero-actions {
         flex-direction: column;
         gap: 1.25rem;
+    }
+}
+
+@media (max-width: 420px) {
+    .hero h1 {
+        font-size: 2rem;
     }
 }

@@ -1,0 +1,342 @@
+/* uniOS site design system. Shared by the landing page (docs/style.css)
+   and the wiki (tools/docs_site.py concatenates this into wiki.css).
+   Keep component geometry identical across both surfaces. */
+
+:root {
+    --bg: #ffffff;
+    --text: #1d1d1f;
+    --muted: #6e6e73;
+    --link: #0066cc;
+    --link-soft: rgba(0, 102, 204, 0.12);
+    --border: #d2d2d7;
+    --nav-bg: rgba(255, 255, 255, 0.72);
+    --surface: #f5f5f7;
+    --surface-border: #e5e5ea;
+    --switch-thumb: #ffffff;
+    --switch-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
+    --selection: rgba(0, 102, 204, 0.14);
+    --radius-xs: 6px;
+    --radius-sm: 8px;
+    --radius-md: 16px;
+    --radius-pill: 9999px;
+    --ease: cubic-bezier(0.4, 0, 0.2, 1);
+    --dur: 0.4s;
+    --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+    --nav-h: 58px;
+    --wrap: 1200px;
+    --wrap-narrow: 980px;
+    color-scheme: light;
+}
+
+[data-theme="dark"] {
+    --bg: #000000;
+    --text: #f5f5f7;
+    --muted: #a1a1a6;
+    --link: #2997ff;
+    --link-soft: rgba(41, 151, 255, 0.16);
+    --border: #333336;
+    --nav-bg: rgba(0, 0, 0, 0.72);
+    --surface: #111111;
+    --surface-border: #222222;
+    --switch-thumb: #3a3a3c;
+    --switch-shadow: 0 2px 8px rgba(0, 0, 0, 0.4);
+    --selection: rgba(41, 151, 255, 0.24);
+    color-scheme: dark;
+}
+
+* {
+    margin: 0;
+    padding: 0;
+    box-sizing: border-box;
+    scrollbar-width: thin;
+    scrollbar-color: var(--border) transparent;
+}
+
+*::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+}
+
+*::-webkit-scrollbar-track {
+    background: transparent;
+}
+
+*::-webkit-scrollbar-thumb {
+    background: var(--border);
+    border-radius: var(--radius-pill);
+}
+
+*::-webkit-scrollbar-thumb:hover {
+    background: var(--muted);
+}
+
+html {
+    scroll-behavior: smooth;
+}
+
+body {
+    font-family: "Inter", -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    background-color: var(--bg);
+    color: var(--text);
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    letter-spacing: -0.015em;
+    transition: background-color var(--dur) var(--ease), color var(--dur) var(--ease);
+}
+
+::selection {
+    background: var(--selection);
+}
+
+:focus-visible {
+    outline: 2px solid var(--link);
+    outline-offset: 2px;
+}
+
+h1,
+h2,
+h3 {
+    letter-spacing: -0.02em;
+}
+
+.skip-link {
+    position: absolute;
+    top: -100%;
+    left: 1rem;
+    z-index: 300;
+    padding: 0.5rem 1rem;
+    border-radius: var(--radius-sm);
+    background: var(--bg);
+    border: 1px solid var(--border);
+    color: var(--text);
+    font-size: 0.85rem;
+    font-weight: 500;
+    text-decoration: none;
+}
+
+.skip-link:focus-visible {
+    top: 0.5rem;
+}
+
+.wrapper {
+    max-width: var(--wrap-narrow);
+    margin: 0 auto;
+    padding: 0 2rem;
+}
+
+.wide {
+    max-width: var(--wrap);
+    margin: 0 auto;
+    padding: 0 2rem;
+}
+
+/* Top navigation. Fixed content height keeps sticky offsets exact. */
+nav {
+    position: sticky;
+    top: 0;
+    z-index: 100;
+    background: var(--nav-bg);
+    backdrop-filter: saturate(180%) blur(20px);
+    -webkit-backdrop-filter: saturate(180%) blur(20px);
+    border-bottom: 1px solid rgba(134, 134, 139, 0.15);
+    transition: background-color var(--dur) var(--ease);
+}
+
+.nav-content {
+    max-width: var(--wrap);
+    height: calc(var(--nav-h) - 1px);
+    margin: 0 auto;
+    padding: 0 2rem;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 1rem;
+}
+
+.logo {
+    font-weight: 600;
+    font-size: 1.1rem;
+    color: var(--text);
+    text-decoration: none;
+    transition: opacity 0.2s var(--ease);
+}
+
+.logo:hover {
+    opacity: 0.8;
+}
+
+.nav-links {
+    display: flex;
+    gap: 2rem;
+    align-items: center;
+}
+
+.nav-links a {
+    color: var(--text);
+    text-decoration: none;
+    font-size: 0.85rem;
+    font-weight: 500;
+    transition: color 0.2s var(--ease);
+}
+
+.nav-links a:hover {
+    color: var(--muted);
+}
+
+.nav-links a.active {
+    font-weight: 600;
+}
+
+.nav-github {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+}
+
+.nav-github svg {
+    flex-shrink: 0;
+}
+
+/* Segmented theme control. Equal-width buttons keep the thumb aligned. */
+.theme-switch {
+    --sw-pad: 4px;
+    display: flex;
+    position: relative;
+    background: var(--surface);
+    border: 1px solid var(--surface-border);
+    padding: var(--sw-pad);
+    border-radius: var(--radius-pill);
+    transition: background-color var(--dur) var(--ease), border-color var(--dur) var(--ease);
+}
+
+.theme-switch button {
+    position: relative;
+    z-index: 2;
+    flex: 1 1 0;
+    padding: 0.5rem 2rem;
+    border-radius: var(--radius-pill);
+    font-size: 0.85rem;
+    font-weight: 500;
+    font-family: inherit;
+    white-space: nowrap;
+    color: var(--muted);
+    cursor: pointer;
+    border: none;
+    background: transparent;
+    transition: color 0.3s var(--ease);
+}
+
+.theme-switch button:hover {
+    color: var(--text);
+}
+
+.theme-switch button.active {
+    color: var(--text);
+}
+
+.theme-switch::before {
+    content: '';
+    position: absolute;
+    top: var(--sw-pad);
+    left: var(--sw-pad);
+    width: calc(50% - var(--sw-pad));
+    height: calc(100% - 2 * var(--sw-pad));
+    background: var(--switch-thumb);
+    border-radius: var(--radius-pill);
+    box-shadow: var(--switch-shadow);
+    z-index: 1;
+    transition: transform 0.3s var(--ease), background-color var(--dur) var(--ease);
+}
+
+[data-theme="light"] .theme-switch::before {
+    transform: translateX(100%);
+}
+
+.theme-switch.mini {
+    --sw-pad: 3px;
+}
+
+.theme-switch.mini button {
+    padding: 0.15rem 0.85rem;
+    font-size: 0.7rem;
+    line-height: 1;
+}
+
+/* Uppercase micro label used for sections, sidebar groups and TOC titles. */
+.section-label {
+    font-size: 0.75rem;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: 0.1em;
+    color: var(--muted);
+}
+
+.site-footer-wrap {
+    max-width: var(--wrap);
+    margin: 0 auto;
+    padding: 0 2rem 3rem;
+}
+
+.site-footer {
+    padding: 2rem 0 0;
+    border-top: 1px solid var(--border);
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    color: var(--muted);
+    font-size: 0.85rem;
+    transition: border-color var(--dur) var(--ease);
+}
+
+.footer-logo {
+    font-weight: 600;
+    color: var(--text);
+}
+
+@media (max-width: 900px) {
+    .nav-content {
+        padding: 0 1.25rem;
+    }
+
+    .nav-links {
+        gap: 1.25rem;
+    }
+
+    .nav-github .gh-label {
+        display: none;
+    }
+
+    .wrapper,
+    .wide {
+        padding: 0 1.25rem;
+    }
+
+    .site-footer-wrap {
+        padding: 0 1.25rem 2rem;
+    }
+}
+
+@media (max-width: 480px) {
+    .nav-links {
+        gap: 1rem;
+    }
+
+    .theme-switch.mini button {
+        padding: 0.15rem 0.6rem;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    html {
+        scroll-behavior: auto;
+    }
+
+    *,
+    *::before,
+    *::after {
+        transition-duration: 0.01ms !important;
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+    }
+}

@@ -7,124 +7,117 @@
     <title>uniOS - x86-64 operating system</title>
     <meta name="description"
         content="uniOS is a custom x86-64 operating system with the Meridian UEFI bootloader, a C++20 kernel, native desktop userspace, persistent FAT32 data storage, USB, networking, audio, and display support.">
+    <meta name="theme-color" content="#ffffff">
+    <meta property="og:title" content="uniOS - x86-64 operating system">
+    <meta property="og:description"
+        content="uniOS is a custom x86-64 operating system with the Meridian UEFI bootloader, a C++20 kernel, native desktop userspace, persistent FAT32 data storage, USB, networking, audio, and display support.">
+    <meta property="og:type" content="website">
+    <meta property="og:url" content="https://unionyxx.github.io/uniOS/">
+    <meta property="og:image" content="https://unionyxx.github.io/uniOS/assets/site/og_image.png">
+    <meta name="twitter:card" content="summary_large_image">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="assets/site/base.css">
     <link rel="stylesheet" href="style.css">
-    <link rel="icon" href="assets/site/favicon.ico">
+    <link rel="icon" href="assets/site/favicon.ico" sizes="16x16 32x32 48x48">
+    <link rel="apple-touch-icon" href="assets/site/apple-touch-icon.png">
     <script>
-        if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
-            document.documentElement.setAttribute('data-theme', 'dark');
-        }
+        (function () {
+            var saved = null;
+            try { saved = localStorage.getItem('theme'); } catch (e) {}
+            var dark = saved ? saved === 'dark'
+                : window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+            document.documentElement.setAttribute('data-theme', dark ? 'dark' : 'light');
+            var meta = document.querySelector('meta[name="theme-color"]');
+            if (meta) meta.setAttribute('content', dark ? '#000000' : '#ffffff');
+        })();
     </script>
 </head>
 
 <body>
-    <nav>
+    <a class="skip-link" href="#content">Skip to content</a>
+    <nav aria-label="Primary">
         <div class="nav-content">
-            <div class="logo">uniOS</div>
+            <a class="logo" href="index.html">uniOS</a>
             <div class="nav-links">
                 <a href="https://github.com/unionyxx/uniOS/tree/main/docs/reference">Docs</a>
                 <a href="wiki/">Wiki</a>
-                <a href="https://github.com/unionyxx/uniOS" class="nav-github">
+                <div class="theme-switch mini" role="group" aria-label="Color theme">
+                    <button type="button" data-theme-btn="dark" aria-pressed="false">Dark</button>
+                    <button type="button" data-theme-btn="light" aria-pressed="false">Light</button>
+                </div>
+                <a href="https://github.com/unionyxx/uniOS" class="nav-github" aria-label="GitHub">
                     <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
                         <path
                             d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z" />
                     </svg>
-                    GitHub
+                    <span class="gh-label">GitHub</span>
                 </a>
             </div>
         </div>
     </nav>
 
-    <div class="wrapper">
-        <header class="hero">
-            <h1>Custom x86-64<br>operating system.</h1>
-            <p>uniOS boots with the Meridian UEFI loader and starts a native desktop session with a window manager,
-                dock, menubar, terminal, and apps.</p>
-            <div class="hero-actions">
-                <a href="https://github.com/unionyxx/uniOS" class="btn-primary">View Source</a>
-                <a href="https://github.com/unionyxx/uniOS/tree/main/docs/reference" class="btn-link">Read Docs <span
-                        class="chevron">&rsaquo;</span></a>
-            </div>
-        </header>
-    </div>
-
-    <section class="showcase" aria-label="Desktop screenshots">
-        <div class="screenshot-container">
-            <img class="desktop-shot light" src="assets/site/screenshot_light.png"
-                alt="uniOS desktop session in light mode">
-            <img class="desktop-shot dark" src="assets/site/screenshot_dark.png"
-                alt="uniOS desktop session in dark mode">
+    <main id="content">
+        <div class="wrapper">
+            <header class="hero">
+                <h1>Custom x86-64 operating system.</h1>
+                <p>uniOS boots with the Meridian UEFI loader and starts a native desktop session with a window manager,
+                    dock, menubar, terminal, and apps.</p>
+                <div class="hero-actions">
+                    <a href="https://github.com/unionyxx/uniOS" class="btn-primary">View Source</a>
+                    <a href="wiki/" class="btn-link">Read Docs <span class="chevron">&rsaquo;</span></a>
+                </div>
+            </header>
         </div>
-        <div class="theme-controls">
-            <div class="theme-switch" id="theme-switch">
-                <button class="theme-btn" id="btn-dark" type="button">Dark</button>
-                <button class="theme-btn" id="btn-light" type="button">Light</button>
-            </div>
-        </div>
-    </section>
 
-    <div class="wrapper">
-        <main id="features">
-            <h2 class="section-title">Current System</h2>
-            <div class="feature-grid">
-                <div class="feature-item">
-                    <h3>Boot</h3>
-                    <p>Meridian loads the kernel and root filesystem from an EFI system partition, then passes boot data
-                        through uniOS BootInfo.</p>
-                </div>
-                <div class="feature-item">
-                    <h3>Desktop</h3>
-                    <p>Userspace init starts the window manager, menubar, dock, terminal, Files, Preferences, Latitude,
-                        Clock, Calendar, Calculator, and Image Viewer.</p>
-                </div>
-                <div class="feature-item">
-                    <h3>Storage</h3>
-                    <p>The raw disk image contains a writable FAT32 UNI_DATA partition mounted at /data for settings and
-                        user files.</p>
-                </div>
-                <div class="feature-item">
-                    <h3>Kernel</h3>
-                    <p>The kernel includes SMP scheduling, paging, heap allocation, syscalls, VFS, FAT32, uniFS, display,
-                        input, USB, TCP/IP networking, and audio paths.</p>
+        <section class="showcase wide" aria-label="Desktop screenshots">
+            <div class="screenshot-container">
+                <img class="desktop-shot light" src="assets/site/screenshot_light.webp" width="2014" height="1518"
+                    alt="uniOS desktop session in light mode" decoding="async" fetchpriority="high">
+                <img class="desktop-shot dark" src="assets/site/screenshot_dark.webp" width="2014" height="1518"
+                    alt="uniOS desktop session in dark mode" decoding="async" fetchpriority="high">
+            </div>
+        </section>
+
+        <section class="system" aria-labelledby="system-title">
+            <div class="wrapper">
+                <h2 class="section-label" id="system-title">Current System</h2>
+                <div class="feature-grid">
+                    <div class="feature-item">
+                        <h3>Boot</h3>
+                        <p>Meridian loads the kernel and root filesystem from an EFI system partition, then passes
+                            boot data through uniOS BootInfo.</p>
+                    </div>
+                    <div class="feature-item">
+                        <h3>Desktop</h3>
+                        <p>Userspace init starts the window manager, menubar, dock, terminal, Files, Preferences,
+                            Latitude, Clock, Calendar, Calculator, and Image Viewer.</p>
+                    </div>
+                    <div class="feature-item">
+                        <h3>Storage</h3>
+                        <p>The raw disk image contains a writable FAT32 UNI_DATA partition mounted at /data for
+                            settings and user files.</p>
+                    </div>
+                    <div class="feature-item">
+                        <h3>Kernel</h3>
+                        <p>The kernel includes SMP scheduling, paging, heap allocation, syscalls, VFS, FAT32, uniFS,
+                            display, input, USB, TCP/IP networking, and audio paths.</p>
+                    </div>
                 </div>
             </div>
-        </main>
-        <footer>
+        </section>
+
+    </main>
+
+    <div class="site-footer-wrap">
+        <footer class="site-footer">
             <div class="footer-logo">uniOS</div>
-            <div class="footer-legal">MIT License &bull; 2026</div>
+            <div>MIT License &bull; 2026</div>
         </footer>
     </div>
 
-    <script>
-        const root = document.documentElement;
-        const btnLight = document.getElementById('btn-light');
-        const btnDark = document.getElementById('btn-dark');
-
-        function updateActiveBtn(theme) {
-            btnLight.classList.toggle('active', theme === 'light');
-            btnDark.classList.toggle('active', theme === 'dark');
-        }
-
-        function setTheme(theme) {
-            root.setAttribute('data-theme', theme);
-            updateActiveBtn(theme);
-            localStorage.setItem('theme', theme);
-        }
-
-        btnLight.addEventListener('click', () => setTheme('light'));
-        btnDark.addEventListener('click', () => setTheme('dark'));
-
-        const savedTheme = localStorage.getItem('theme');
-        if (savedTheme) {
-            setTheme(savedTheme);
-        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
-            setTheme('dark');
-        } else {
-            setTheme('light');
-        }
-    </script>
+    <script src="assets/site/theme.js"></script>
 </body>
 
 </html>
