@@ -190,6 +190,10 @@ typedef struct Registry
     volatile bool mb_menu_dismiss_requested;
     volatile bool cp_toggle_requested;
     volatile bool dk_clicked;
+    // Mean luma (0..255) of the wallpaper strip behind the menubar, published
+    // by the WM whenever the wallpaper changes. The bar is a transparent
+    // overlay, so the menubar picks its label colour from this value.
+    volatile uint8_t mb_backdrop_luma;
     volatile uint32_t dk_click_x, dk_click_y;
     volatile bool cp_open;
 

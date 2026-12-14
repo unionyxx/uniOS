@@ -114,82 +114,66 @@ static inline int logo_button_end_x()
     return logo_x() + gui_measure_text(gui_font_title(), "uniOS") + menubar_button_pad() * 2;
 }
 
-static inline int menubar_scaled_offset(int px)
+// The bar is transparent, so its labels sit straight on the wallpaper and
+// take their colour from it rather than from the theme. That is what keeps
+// them readable over any picture: light text over a dark strip, dark text
+// over a bright one.
+static constexpr uint8_t MENUBAR_DARK_TEXT_MIN_LUMA = 160;
+static constexpr uint32_t MENUBAR_LIGHT_TEXT_COLOR = 0xFFFFFFFFu;
+static constexpr uint32_t MENUBAR_DARK_TEXT_COLOR = 0xFF1C1C1Eu;
+
+static inline bool menubar_text_is_light(const Registry *reg)
 {
-    return px < 0 ? -gui_scaled_metric(-px) : gui_scaled_metric(px);
+    return !reg || reg->mb_backdrop_luma < MENUBAR_DARK_TEXT_MIN_LUMA;
 }
 
-static inline int menubar_text_shadow_outset_x()
+// Light text carries two stacked shadows: a tight core that keeps thin
+// strokes from washing out and a wide, faint bloom that settles the whole
+// label against busy backgrounds. Dark text is only used over a bright
+// strip, where it needs none; a light shadow there just reads as a smudge.
+static constexpr int MENUBAR_SHADOW_CORE_RADIUS = 1;
+static constexpr int MENUBAR_SHADOW_BLOOM_RADIUS = 5;
+
+// How far the bloom reaches past the ink: the halo is 3 * radius pixels.
+static inline int menubar_text_shadow_spread()
 {
-    return gui_scaled_metric(3);
+    return MENUBAR_SHADOW_BLOOM_RADIUS * 3;
 }
 
-static inline uint32_t menubar_text_shadow_color(uint8_t alpha)
+static void draw_menubar_text_shadow(Surface *canvas, const GuiFont *font, int32_t x, int32_t y, int32_t max_width,
+                                     const char *text, bool light_text)
 {
-    return (uint32_t)alpha << 24;
-}
-
-struct MenubarTextShadowPass
-{
-    int8_t dx;
-    int8_t dy;
-    uint8_t alpha;
-};
-
-// A light drop shadow below the glyphs, not a halo: the menubar is
-// transparent, so a dense multi-directional outline would read as black
-// fringing around every letter.
-static constexpr MenubarTextShadowPass k_menubar_text_shadow_passes[] = {
-    {-1, 1, 6},
-    {0, 1, 8},
-    {1, 1, 6},
-    {0, 2, 4},
-};
-
-static void draw_menubar_text_shadow(Surface *canvas, const GuiFont *font, int32_t x, int32_t y, const char *text,
-                                     bool is_light)
-{
-    if (!canvas || !font || !text || text[0] == '\0' || is_light)
+    if (!light_text)
         return;
 
-    for (size_t i = 0; i < sizeof(k_menubar_text_shadow_passes) / sizeof(k_menubar_text_shadow_passes[0]); i++) {
-        const MenubarTextShadowPass &pass = k_menubar_text_shadow_passes[i];
-        gui_draw_text(canvas, font, x + menubar_scaled_offset(pass.dx), y + menubar_scaled_offset(pass.dy), text,
-                      menubar_text_shadow_color(pass.alpha), TRANSPARENT_BG);
-    }
-}
-
-static void draw_menubar_text_shadow_clipped(Surface *canvas, const GuiFont *font, int32_t x, int32_t y,
-                                             int32_t max_width, const char *text, bool is_light)
-{
-    if (!canvas || !font || !text || text[0] == '\0' || max_width <= 0 || is_light)
-        return;
-
-    for (size_t i = 0; i < sizeof(k_menubar_text_shadow_passes) / sizeof(k_menubar_text_shadow_passes[0]); i++) {
-        const MenubarTextShadowPass &pass = k_menubar_text_shadow_passes[i];
-        gui_draw_text_clipped(canvas, font, x + menubar_scaled_offset(pass.dx), y + menubar_scaled_offset(pass.dy),
-                              max_width, text, menubar_text_shadow_color(pass.alpha), TRANSPARENT_BG);
-    }
+    // The shadows are limited to the bar's rows: the canvas continues
+    // downward for dropdown menus, but only the bar is on screen while no
+    // menu is open, and the halo fades out over the bar's last rows.
+    Surface bar = *canvas;
+    bar.height = static_cast<uint32_t>(menubar_h());
+    const int drop = gui_scaled_metric(1);
+    gui_draw_text_shadow(&bar, font, x, y + drop, max_width, text, 0x4D000000u, MENUBAR_SHADOW_BLOOM_RADIUS);
+    gui_draw_text_shadow(&bar, font, x, y + drop, max_width, text, 0x73000000u, MENUBAR_SHADOW_CORE_RADIUS);
 }
 
 static void draw_menubar_text(Surface *canvas, const GuiFont *font, int32_t x, int32_t y, const char *text, uint32_t fg,
-                              bool is_light)
+                              bool light_text)
 {
-    draw_menubar_text_shadow(canvas, font, x, y, text, is_light);
+    draw_menubar_text_shadow(canvas, font, x, y, 0, text, light_text);
     gui_draw_text(canvas, font, x, y, text, fg, TRANSPARENT_BG);
 }
 
 static void draw_menubar_text_clipped(Surface *canvas, const GuiFont *font, int32_t x, int32_t y, int32_t max_width,
-                                      const char *text, uint32_t fg, bool is_light)
+                                      const char *text, uint32_t fg, bool light_text)
 {
-    draw_menubar_text_shadow_clipped(canvas, font, x, y, max_width, text, is_light);
+    draw_menubar_text_shadow(canvas, font, x, y, max_width, text, light_text);
     gui_draw_text_clipped(canvas, font, x, y, max_width, text, fg, TRANSPARENT_BG);
 }
 
 static Rect menubar_focus_dirty_rect(uint32_t screen_w)
 {
-    int left = logo_button_end_x() - menubar_text_shadow_outset_x();
-    int right = (int)screen_w - gui_scaled_metric(220) - gui_scaled_metric(24) + menubar_text_shadow_outset_x();
+    int left = logo_button_end_x() - menubar_text_shadow_spread();
+    int right = (int)screen_w - gui_scaled_metric(220) - gui_scaled_metric(24) + menubar_text_shadow_spread();
     if (right < left)
         right = left;
     return {left, 0, right - left, menubar_h()};
@@ -674,16 +658,16 @@ void draw_menubar(Surface *canvas, Registry *reg)
     const GuiFont *app_font = gui_font_title();
     const GuiFont *menu_font = gui_font_default();
 
-    bool is_light = reg ? (reg->theme_mode == GUI_THEME_LIGHT) : false;
-
     // The menubar is a transparent overlay: it draws only its content, so the
     // wallpaper or the focused window stays visible behind the labels. No
     // background, no rim. The dock below is the only shell surface using Glass.
-    uint32_t hover_fill = is_light ? 0x1E000000u : 0x22FFFFFFu;
+    // Labels and hover washes follow the wallpaper strip, not the theme.
+    bool light_text = menubar_text_is_light(reg);
+    uint32_t hover_fill = light_text ? 0x22FFFFFFu : 0x1E000000u;
 
     int app_text_y = gui_align_text_y(app_font, 0, bar_h);
     int menu_text_y = gui_align_text_y(menu_font, 0, bar_h);
-    uint32_t text_color = g_gui_style.text;
+    uint32_t text_color = light_text ? MENUBAR_LIGHT_TEXT_COLOR : MENUBAR_DARK_TEXT_COLOR;
 
     bool logo_hot = false;
     bool date_hot = false;
@@ -717,7 +701,7 @@ void draw_menubar(Surface *canvas, Registry *reg)
         gui_fill_rounded_rect(canvas, g_date_btn_x, logo_y(), g_date_btn_w, logo_h(), gui_radius_sm(), hover_fill);
     }
     int center_x = gui_align_text_x_center(app_font, g_logo_btn_x, g_logo_btn_w, "uniOS");
-    draw_menubar_text_clipped(canvas, app_font, center_x, app_text_y, g_logo_btn_w, "uniOS", text_color, is_light);
+    draw_menubar_text_clipped(canvas, app_font, center_x, app_text_y, g_logo_btn_w, "uniOS", text_color, light_text);
 
     int x = logo_button_end_x() + menubar_strip_gap();
     FocusedWindowInfo focus = {};
@@ -725,8 +709,8 @@ void draw_menubar(Surface *canvas, Registry *reg)
         int title_w = gui_measure_text(app_font, focus.title);
         if (title_w > menubar_title_max_w())
             title_w = menubar_title_max_w();
-        draw_menubar_text_clipped(canvas, app_font, x, app_text_y, menubar_title_max_w(), focus.title, g_gui_style.text,
-                                  is_light);
+        draw_menubar_text_clipped(canvas, app_font, x, app_text_y, menubar_title_max_w(), focus.title, text_color,
+                                  light_text);
         x += title_w + menubar_strip_gap();
     }
 
@@ -743,7 +727,7 @@ void draw_menubar(Surface *canvas, Registry *reg)
                 if (hot)
                     gui_fill_rounded_rect(canvas, bx, logo_y(), bw, logo_h(), gui_radius_sm(), hover_fill);
                 draw_menubar_text_clipped(canvas, menu_font, gui_align_text_x_center(menu_font, bx, bw, cm.names[j]),
-                                          menu_text_y, bw, cm.names[j], text_color, is_light);
+                                          menu_text_y, bw, cm.names[j], text_color, light_text);
             }
         }
     }
@@ -752,7 +736,7 @@ void draw_menubar(Surface *canvas, Registry *reg)
     char time_str[64];
     if (format_menu_bar_time(reg, time_str, sizeof(time_str))) {
         int time_x = gui_align_text_x_center(menu_font, g_date_btn_x, g_date_btn_w, time_str);
-        draw_menubar_text(canvas, menu_font, time_x, menu_text_y, time_str, g_gui_style.text, is_light);
+        draw_menubar_text(canvas, menu_font, time_x, menu_text_y, time_str, text_color, light_text);
     }
 
     if (g_menu_open)
@@ -870,6 +854,7 @@ extern "C" int main(int argc, char **argv)
     uint32_t last_focused_state = 0xFFFFFFFFu;
     uint32_t last_settings_generation = registry->settings_generation;
     bool last_cp_open = registry->cp_open;
+    bool last_light_text = menubar_text_is_light(registry);
     char last_focused_title[64];
     memset(last_focused_title, 0, sizeof(last_focused_title));
 
@@ -985,8 +970,13 @@ extern "C" int main(int argc, char **argv)
         }
 
         bool app_menu_state_changed = (g_open_app_menu != last_open_app_menu);
-        if (clicked || theme_changed || time_changed || hover_changed || g_menu_open != last_menu_open ||
-            app_menu_state_changed || focus_changed || cp_state_changed || model_changed) {
+        // The wallpaper strip can change under the bar (new wallpaper, or the
+        // other theme variant of it) and flip the labels to the other colour.
+        bool light_text = menubar_text_is_light(registry);
+        bool text_polarity_changed = (light_text != last_light_text);
+        if (clicked || theme_changed || text_polarity_changed || time_changed || hover_changed ||
+            g_menu_open != last_menu_open || app_menu_state_changed || focus_changed || cp_state_changed ||
+            model_changed) {
             int target_h = (g_menu_open || g_open_app_menu >= 0) ? menu_total_h() : menubar_h();
             if (registry->windows[0].h != target_h) {
                 registry->windows[0].h = target_h;
@@ -1075,7 +1065,7 @@ extern "C" int main(int argc, char **argv)
                     }
                 }
             }
-            if (theme_changed) {
+            if (theme_changed || text_polarity_changed) {
                 dirty = {0, 0, (int)screen_w, target_h};
                 has_dirty = true;
             }
@@ -1098,6 +1088,7 @@ extern "C" int main(int argc, char **argv)
             last_hovered = current_hovered;
             last_menu_open = g_menu_open;
             last_open_app_menu = g_open_app_menu;
+            last_light_text = light_text;
             last_focused_slot = focused_slot;
             last_focused_state = focused_state;
             if (focus.valid) {

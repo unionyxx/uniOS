@@ -260,6 +260,27 @@ void paint_desktop_base(Surface *surface)
     }
 }
 
+// The menubar is a transparent overlay whose labels take their colour from
+// the wallpaper strip behind them, so sample the finished wallpaper's top
+// rows. Nothing else is laid out over that strip.
+static void publish_menubar_backdrop_luma(Registry *registry)
+{
+    if (!registry || !g_wallpaper.buffer)
+        return;
+    int rows = wm_menubar_h();
+    if (rows > static_cast<int>(g_wallpaper.height))
+        rows = static_cast<int>(g_wallpaper.height);
+    const uint32_t stride = g_wallpaper.pitch / 4u;
+    uint64_t sum = 0;
+    for (int y = 0; y < rows; y++) {
+        const uint32_t *row = &g_wallpaper.buffer[static_cast<size_t>(y) * stride];
+        for (uint32_t x = 0; x < g_wallpaper.width; x++)
+            sum += static_cast<uint64_t>(color_luma(row[x]));
+    }
+    const uint64_t count = static_cast<uint64_t>(rows) * g_wallpaper.width;
+    registry->mb_backdrop_luma = count ? static_cast<uint8_t>(sum / count) : 0;
+}
+
 static void publish_wallpaper_state(Registry *registry, uint32_t status, const char *path)
 {
     if (!registry)
@@ -270,6 +291,7 @@ static void publish_wallpaper_state(Registry *registry, uint32_t status, const c
         strncpy(registry->wallpaper_active, path, sizeof(registry->wallpaper_active) - 1);
         registry->wallpaper_active[sizeof(registry->wallpaper_active) - 1] = '\0';
     }
+    publish_menubar_backdrop_luma(registry);
     asm volatile("sfence" ::: "memory");
 }
 
