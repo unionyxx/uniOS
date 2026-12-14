@@ -207,8 +207,11 @@ void wm_handle_events(Registry *registry, Event &ev)
                     break;
                 }
                 if (point_in_button(w, g_input.mouse_x, g_input.mouse_y, 2)) {
-                    toggle_maximize_window(focus_window(i, true));
-                    hit_idx = -1;
+                    // Maximize keeps the window focused. Leave hit_idx on the
+                    // focused window (fwd_client stays false) so the post-loop
+                    // empty-click path does not clear the focus we just set.
+                    hit_idx = focus_window(i, true);
+                    toggle_maximize_window(hit_idx);
                     break;
                 }
 
