@@ -111,8 +111,6 @@ void ac97_reset()
         return;
     }
 
-    DEBUG_INFO("cleaning playback info");
-
     // Reset buffer info.
     ac97_info.current_buffer_entry = 0;
     ac97_info.buffer_entry_offset = 0;
@@ -159,8 +157,6 @@ void ac97_set_volume(uint8_t volume)
         volume = ((100 - volume) * AC97_NAM_PCM_OUT_VOLUME_STEPS / 100);
         outw(ac97_info.nam + AC97_NAM_MASTER_VOLUME, ((volume) | (volume << 8)));
     }
-
-    DEBUG_INFO("set volume to %d", ac97_info.sound_volume);
 }
 
 // Get master volume set previously.
@@ -281,8 +277,6 @@ static void ac97_reset_stream_registers()
     // Reset stream.
     outb(ac97_info.nabm + AC97_NABM_PCM_OUT_CONTROL, AC97_NABM_PCM_OUT_CONTROL_RESET);
 
-    DEBUG_INFO("waiting for reset");
-
     // Wait for reset.
     {
         // Bounded wait: a wedged codec must not hang playback/stop forever.
@@ -303,8 +297,6 @@ static void ac97_reset_stream_registers()
 // audio data.
 static void ac97_begin_playback()
 {
-    DEBUG_INFO("filling buffer entries");
-
     // Fill entries.
     uint64_t mem_offset = 0;
     for (uint32_t i = 0; i < AC97_BUFFER_ENTRY_COUNT; i++) {
@@ -323,8 +315,6 @@ static void ac97_begin_playback()
 
     // Start stream.
     outb(ac97_info.nabm + AC97_NABM_PCM_OUT_CONTROL, AC97_NABM_PCM_OUT_CONTROL_START);
-
-    DEBUG_INFO("started playback");
 
     // Let everyone know audio is playing.
     ac97_info.is_paused = false;
@@ -346,8 +336,6 @@ void ac97_play(uint8_t *data, uint32_t size)
     }
 
     ac97_reset_stream_registers();
-
-    DEBUG_INFO("playing sound data ptr: %p | data size: %d", data, size);
 
     // Set sound data source.
     ac97_info.sound_data = data;
@@ -465,21 +453,16 @@ void ac97_stop()
         return;
     }
 
-    // Nothing to stop?
-    if (!ac97_info.is_playing) {
-        DEBUG_WARN("trying to stop playback, but nothing is played!");
+    // Nothing to stop: a routine no-op (the seek path stops from both the
+    // UI and the feeder), not a warning worth a serial line.
+    if (!ac97_info.is_playing)
         return;
-    }
-
-    DEBUG_INFO("trying to reset stream");
 
     // Stop stream.
     outb(ac97_info.nabm + AC97_NABM_PCM_OUT_CONTROL, AC97_NABM_PCM_OUT_CONTROL_STOP);
 
     // Reset stream.
     outb(ac97_info.nabm + AC97_NABM_PCM_OUT_CONTROL, AC97_NABM_PCM_OUT_CONTROL_RESET);
-
-    DEBUG_INFO("waiting for reset");
 
     // Wait for reset.
     {
@@ -495,8 +478,6 @@ void ac97_stop()
 
     // Reset playback info.
     ac97_reset();
-
-    DEBUG_INFO("stopped playback");
 }
 
 // Fill one just-consumed BDL slot. Legacy mode copies from the fixed
