@@ -359,6 +359,7 @@ struct WmInputState
     bool have_pending_move = false;
     int pending_mouse_x = 0;
     int pending_mouse_y = 0;
+    uint8_t mouse_buttons = 0; // held button reported by the latest move event
     int snap_edges = RESIZE_NONE;
     DirtyRect snap_preview = {};
     // Client pointer grab: set while a user window holds an active button

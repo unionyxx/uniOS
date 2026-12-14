@@ -580,12 +580,19 @@ int widget_field_event(WidgetField *f, Rect rect, const Event *ev)
 
     if (ev->type == EVT_MOUSE_MOVE) {
         int changed = gui_rect_is_empty(rect) ? WIDGET_NONE : widget_hover_track(&f->hovered, rect, ev);
-        if (f->dragging && f->focused && !gui_rect_is_empty(rect)) {
-            int px = ev->mouse.x - (rect.x + gui_space_1());
-            size_t idx = gui_textedit_index_at(gui_font_default(), te, px);
-            if (idx != te->cursor) {
-                te->cursor = idx; // anchor stays at the press point
-                changed |= WIDGET_CHANGED;
+        if (f->dragging) {
+            // Selection extends only while the button is held. Move events carry
+            // the held button, so a released-button move ends the drag even if the
+            // app never forwarded the mouse-up: plain hover must not select.
+            if (ev->mouse.button != 1) {
+                f->dragging = false; // selection stays as-is until the next click
+            } else if (f->focused && !gui_rect_is_empty(rect)) {
+                int px = ev->mouse.x - (rect.x + gui_space_1());
+                size_t idx = gui_textedit_index_at(gui_font_default(), te, px);
+                if (idx != te->cursor) {
+                    te->cursor = idx; // anchor stays at the press point
+                    changed |= WIDGET_CHANGED;
+                }
             }
         }
         return changed;

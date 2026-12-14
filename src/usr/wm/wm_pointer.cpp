@@ -153,7 +153,8 @@ void apply_mouse_move(Registry *registry, int new_x, int new_y)
     if (g_input.client_grab_entry) {
         int grabbed = find_window_by_entry(g_input.client_grab_entry);
         if (grabbed >= WM_FIRST_USER_WINDOW && is_window_visible(g_windows[grabbed])) {
-            post_mouse_event_to_window(g_windows[grabbed], EVT_MOUSE_MOVE, g_input.mouse_x, g_input.mouse_y, 0);
+            post_mouse_event_to_window(g_windows[grabbed], EVT_MOUSE_MOVE, g_input.mouse_x, g_input.mouse_y,
+                                       g_input.mouse_buttons);
             return;
         }
         g_input.client_grab_entry = nullptr;
@@ -173,7 +174,7 @@ void apply_mouse_move(Registry *registry, int new_x, int new_y)
                 }
                 g_input.move_target_entry = fw.entry;
             }
-            post_mouse_event_to_window(fw, EVT_MOUSE_MOVE, g_input.mouse_x, g_input.mouse_y, 0);
+            post_mouse_event_to_window(fw, EVT_MOUSE_MOVE, g_input.mouse_x, g_input.mouse_y, g_input.mouse_buttons);
             return;
         }
     }

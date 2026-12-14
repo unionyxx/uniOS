@@ -9,6 +9,7 @@ static volatile uint64_t s_gui_focus_pid = 0;
 static int32_t s_last_mx = -1, s_last_my = -1;
 static bool s_prev_left = false;
 static bool s_prev_right = false;
+static uint8_t s_prev_held_button = 0;
 
 void event_init(EventQueue &q)
 {
@@ -133,11 +134,15 @@ void pump_events()
     // waiters a single time.
     bool pushed = false;
 
-    if (ms.x != s_last_mx || ms.y != s_last_my) {
-        pushed |= event_enqueue(wm->event_queue, {EVT_MOUSE_MOVE, {.mouse = {ms.x, ms.y, 0, 0, 0, 0}}});
+    // Move events carry the held button so consumers can tell a drag (button
+    // down) from a hover (button up) without relying on a separate up event.
+    const uint8_t held_button = ms.left ? 1 : (ms.right ? 2 : 0);
+    if (ms.x != s_last_mx || ms.y != s_last_my || held_button != s_prev_held_button) {
+        pushed |= event_enqueue(wm->event_queue, {EVT_MOUSE_MOVE, {.mouse = {ms.x, ms.y, held_button, 0, 0, 0}}});
         s_last_mx = ms.x;
         s_last_my = ms.y;
     }
+    s_prev_held_button = held_button;
 
     // LMB
     if (ms.left && !s_prev_left) {

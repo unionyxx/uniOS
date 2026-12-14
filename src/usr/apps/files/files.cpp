@@ -2457,6 +2457,11 @@ static void files_event(App *app, const Event *ev)
             state->mouse_x = ev->mouse.x;
             state->mouse_y = ev->mouse.y;
             state->have_mouse = true;
+            if (state->dialog_mode != DIALOG_NONE) {
+                // Field hover and selection-drag extension live in the dialog.
+                files_dialog_event(st, ev);
+                break;
+            }
             if (state->menu_kind != MENU_NONE) {
                 if (widget_popup_event(&state->popup, ev) == WIDGET_POPUP_HOVERED)
                     app_invalidate_all(state->app);

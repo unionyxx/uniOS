@@ -38,6 +38,7 @@ void wm_handle_events(Registry *registry, Event &ev)
         if (ev.type == EVT_MOUSE_MOVE) {
             g_input.pending_mouse_x = ev.mouse.x;
             g_input.pending_mouse_y = ev.mouse.y;
+            g_input.mouse_buttons = ev.mouse.button;
             g_input.have_pending_move = true;
             continue;
         }
