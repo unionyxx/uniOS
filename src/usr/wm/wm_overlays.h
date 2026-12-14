@@ -27,6 +27,9 @@ void draw_index_overlay_clipped(const DirtyRect &clip, const Registry *registry)
 
 // Control center.
 DirtyRect control_center_bounds();
+// Union of the control-center panel and the notification-center panel below it,
+// each expanded for shadow; the region to damage when either content changes.
+DirtyRect control_center_damage_bounds();
 void toggle_control_center();
 void close_control_center();
 bool handle_control_center_pointer_down(Registry *registry, int mouse_x, int mouse_y);

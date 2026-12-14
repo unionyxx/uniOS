@@ -40,6 +40,15 @@ void wm_push_notification(const char *title, const char *message)
         g_notifications.count++;
     }
 
+    // With the control center open the toast is suppressed and the arrival is
+    // shown in the notification-center panel below it, so damage that whole
+    // region instead of the (invisible) toast corner.
+    if (g_control_center.open) {
+        DirtyRect d = control_center_damage_bounds();
+        enqueue_damage_rect(d.x, d.y, d.w, d.h);
+        return;
+    }
+
     int toast_w = gui_scaled_metric(320);
     int toast_h = notification_pill_h();
     int margin = gui_space_2();
@@ -66,6 +75,13 @@ void wm_pump_notification_expiry(void)
         idx = (idx - 1 + MAX_NOTIFICATIONS) % MAX_NOTIFICATIONS;
     }
     if (expired) {
+        // Same reasoning as the arrival path: while the control center is open
+        // the expiry is reflected in the notification-center panel, not a toast.
+        if (g_control_center.open) {
+            DirtyRect d = control_center_damage_bounds();
+            enqueue_damage_rect(d.x, d.y, d.w, d.h);
+            return;
+        }
         int toast_w = gui_scaled_metric(320);
         int toast_h = notification_pill_h();
         int margin = gui_space_2();

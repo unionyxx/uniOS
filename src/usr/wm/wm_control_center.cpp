@@ -68,7 +68,7 @@ static DirtyRect control_center_panel_damage_bounds()
     return rect_expand(control_center_bounds(), gui_scaled_metric(14));
 }
 
-static DirtyRect control_center_damage_bounds()
+DirtyRect control_center_damage_bounds()
 {
     DirtyRect cc = control_center_bounds();
     DirtyRect damage = rect_expand(cc, gui_scaled_metric(14));
