@@ -2980,9 +2980,18 @@ extern "C" uint64_t syscall_handler(uint64_t syscall_num, uint64_t arg1, uint64_
                 return static_cast<uint64_t>(-1);
 
             while (true) {
-                pump_events();
                 Event ev = {};
-                if (event_poll(p->event_queue, ev)) {
+                // Fast path: deliver an already-queued event without re-pumping
+                // input. pump_events() drains USB, walks the process list under
+                // the scheduler lock and snapshots the mouse; running it for every
+                // event of a burst multiplied that cost by the burst length. Only
+                // pump when the queue is empty, so delivery order is unchanged.
+                bool have = event_poll(p->event_queue, ev);
+                if (!have) {
+                    pump_events();
+                    have = event_poll(p->event_queue, ev);
+                }
+                if (have) {
                     if (!validate_user_ptr(reinterpret_cast<void *>(arg1), sizeof(Event), true))
                         return static_cast<uint64_t>(-1);
                     STAC();
