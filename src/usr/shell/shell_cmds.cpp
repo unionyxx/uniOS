@@ -2042,28 +2042,18 @@ void cmd_play(const char *filename)
            (unsigned long long)info.data_size);
     // Streaming path: the kernel ring owns the PCM, so the buffer is
     // fully queued (blocking while the ring is full) and the card keeps
-    // draining after the command returns. This replaces the legacy
-    // whole-buffer push, which retained the user pointer and faulted on
-    // payloads past the first card DMA ring.
+    // draining after the command returns. The chunked queue loop and frame
+    // alignment are shared with the threaded MediaPlayer in libmedia.
     if (sound_stream_open(info.sample_rate, (uint32_t)info.channels, 16) != 0) {
         LOG_ERROR("play", "%s: no audio device or bad format", resolved);
         free(data);
         return;
     }
-    const uint32_t frame = (uint32_t)info.channels * 2u;
-    uint64_t left = info.data_size - info.data_size % frame;
-    const uint8_t *p = data + info.data_start;
-    while (left > 0) {
-        uint32_t chunk = left > 0x100000u ? 0x100000u : (uint32_t)left;
-        int64_t written = sound_write(p, chunk);
-        if (written < 0) {
-            LOG_ERROR("play", "%s: stream stopped while playing", resolved);
-            break;
-        }
-        p += written;
-        left -= (uint64_t)written;
-    }
-    if (left == 0)
+    uint64_t left = media_audio_align_to_frame(&info, info.data_size);
+    int64_t queued = media_audio_queue_payload(&info, data + info.data_start);
+    if (queued < 0)
+        LOG_ERROR("play", "%s: stream stopped while playing", resolved);
+    else if ((uint64_t)queued == left)
         sound_stream_end();
     free(data);
 }

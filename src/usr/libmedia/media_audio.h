@@ -28,6 +28,17 @@ struct media_audio_info
 // is untouched on failure.
 bool media_audio_probe(const void *data, size_t size, uint64_t file_size, struct media_audio_info *out);
 
+// Byte offsets handed to the kernel stream must land on whole PCM sample
+// frames: partial-frame writes are rejected. Floors rel_bytes to the frame
+// size (channels * bytes_per_sample).
+uint64_t media_audio_align_to_frame(const struct media_audio_info *info, uint64_t rel_bytes);
+
+// Queue payload bytes into the open kernel stream in bounded chunks, blocking
+// while the ring is full. Returns the total queued, or the first negative
+// sound_write error (stream closed under us: stop, seek restart, takeover).
+// Does not signal EOF; the caller owns sound_stream_end.
+int64_t media_audio_queue_payload(const struct media_audio_info *info, const uint8_t *payload);
+
 #ifdef __cplusplus
 }
 #endif

@@ -310,6 +310,7 @@ libmedia = static_library(
   'uni_libmedia',
   [
     'src/usr/libmedia/media_audio.c',
+    'src/usr/libmedia/media_player.c',
     'src/usr/libmedia/media_image.cpp',
     'src/usr/libmedia/png_codec.cpp',
     'src/usr/libmedia/jpeg_codec.cpp',

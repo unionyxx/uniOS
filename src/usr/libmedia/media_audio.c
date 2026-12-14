@@ -1,6 +1,7 @@
 #include "media_audio.h"
 
 #include "log.h"
+#include "unistd.h"
 
 // Canonical WAV prologue this parser reads: a 12-byte RIFF descriptor, then
 // the fmt chunk at offset 12 whose fields end at offset 36 (audio format at
@@ -108,4 +109,27 @@ bool media_audio_probe(const void *data, size_t size, uint64_t file_size, struct
     out->data_start = data_start;
     out->data_size = data_size;
     return true;
+}
+
+uint64_t media_audio_align_to_frame(const struct media_audio_info *info, uint64_t rel_bytes)
+{
+    const uint64_t frame = (uint64_t)info->channels * (info->bits_per_sample / 8);
+    if (frame == 0)
+        return rel_bytes;
+    return rel_bytes - rel_bytes % frame;
+}
+
+int64_t media_audio_queue_payload(const struct media_audio_info *info, const uint8_t *payload)
+{
+    uint64_t left = media_audio_align_to_frame(info, info->data_size);
+    uint64_t queued = 0;
+    while (left > 0) {
+        uint32_t chunk = left > 0x100000u ? 0x100000u : (uint32_t)left;
+        int64_t written = sound_write(payload + queued, chunk);
+        if (written < 0)
+            return written;
+        queued += (uint64_t)written;
+        left -= (uint64_t)written;
+    }
+    return (int64_t)queued;
 }
