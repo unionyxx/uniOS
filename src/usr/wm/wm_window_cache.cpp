@@ -33,8 +33,11 @@ static void merge_adjacent_regions(DirtyRect *regions, int *count);
 
 static bool subtract_region_list(DirtyRect *regions, int *region_count, const DirtyRect &cut)
 {
-    int initial_count = *region_count;
-    for (int i = 0; i < initial_count;) {
+    // Iterate against the live count: each subtraction swaps the tail region
+    // into slot i and shrinks the list, so a fixed initial bound would revisit
+    // stale slots past the end and could consume a region that does not even
+    // intersect the cut (or read below the array once the list empties).
+    for (int i = 0; i < *region_count;) {
         DirtyRect current = regions[i], overlap = {};
         if (!rect_intersection(current, cut, &overlap)) {
             i++;
