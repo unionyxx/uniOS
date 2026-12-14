@@ -175,6 +175,9 @@ struct E1000Device
     uint8_t *rx_buffers[E1000_NUM_RX_DESC]; // RX packet buffers
     uint64_t rx_buffers_phys[E1000_NUM_RX_DESC];
 
+    uint8_t *tx_buffers[E1000_NUM_TX_DESC]; // one frame buffer per TX descriptor
+    uint64_t tx_buffers_phys[E1000_NUM_TX_DESC];
+
     uint32_t rx_cur; // Current RX descriptor
     uint32_t tx_cur; // Current TX descriptor
 

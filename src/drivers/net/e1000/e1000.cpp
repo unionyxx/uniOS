@@ -134,8 +134,20 @@ static void e1000_read_mac()
     g_e1000.tx_descs = reinterpret_cast<e1000_tx_desc *>(tx_ring.virt);
     g_e1000.tx_descs_phys = tx_ring.phys;
     kstring::zero_memory(g_e1000.tx_descs, E1000_NUM_TX_DESC * sizeof(e1000_tx_desc));
-    for (int i = 0; i < E1000_NUM_TX_DESC; i++)
+    // Each descriptor owns its frame buffer for the driver's whole life.
+    // Nothing is mapped or unmapped per packet: unmapping a DMA page is a
+    // TLB shootdown, which must never run under a spinlock with interrupts
+    // off, and every send holds the network's TX lock there.
+    for (int i = 0; i < E1000_NUM_TX_DESC; i++) {
+        const DMAAllocation buf = vmm_alloc_dma(1);
+        if (!buf.phys) {
+            DEBUG_ERROR("e1000: failed to allocate TX buffer %d", i);
+            return false;
+        }
+        g_e1000.tx_buffers[i] = reinterpret_cast<uint8_t *>(buf.virt);
+        g_e1000.tx_buffers_phys[i] = buf.phys;
         g_e1000.tx_descs[i].status = E1000_TXD_STAT_DD;
+    }
 
     e1000_write_reg(E1000_REG_TDBAL, static_cast<uint32_t>(g_e1000.tx_descs_phys & 0xFFFFFFFF));
     e1000_write_reg(E1000_REG_TDBAH, static_cast<uint32_t>(g_e1000.tx_descs_phys >> 32));
@@ -245,7 +257,8 @@ bool e1000_send(const void *data, uint16_t length)
     // full-size frame and broke bulk TCP.
     if (!g_e1000.initialized || !data || length == 0 || length > 1514)
         return false;
-    e1000_tx_desc *desc = &g_e1000.tx_descs[g_e1000.tx_cur];
+    const uint32_t slot = g_e1000.tx_cur;
+    e1000_tx_desc *desc = &g_e1000.tx_descs[slot];
     int timeout = 10000;
     while (!(desc->status & E1000_TXD_STAT_DD) && timeout-- > 0)
         for (volatile int i = 0; i < 100; i++)
@@ -254,34 +267,25 @@ bool e1000_send(const void *data, uint16_t length)
         DEBUG_WARN("e1000: tX timeout");
         return false;
     }
-    const DMAAllocation buf = vmm_alloc_dma(1);
-    if (!buf.phys) {
-        DEBUG_ERROR("e1000: no TX buf memory");
-        return false;
-    }
-    kstring::memcpy(reinterpret_cast<void *>(buf.virt), data, length);
-    desc->addr = buf.phys;
+    kstring::memcpy(g_e1000.tx_buffers[slot], data, length);
+    desc->addr = g_e1000.tx_buffers_phys[slot];
     desc->length = length;
     desc->cmd = E1000_TXD_CMD_EOP | E1000_TXD_CMD_IFCS | E1000_TXD_CMD_RS;
     desc->status = 0;
-    g_e1000.tx_cur = (g_e1000.tx_cur + 1) % E1000_NUM_TX_DESC;
+    g_e1000.tx_cur = (slot + 1) % E1000_NUM_TX_DESC;
     e1000_write_reg(E1000_REG_TDT, g_e1000.tx_cur);
     timeout = 10000;
     while (!(desc->status & E1000_TXD_STAT_DD) && timeout-- > 0)
         for (volatile int i = 0; i < 100; i++)
             ;
     if (!(desc->status & E1000_TXD_STAT_DD)) {
-        // The NIC may still be DMA-ing this frame: leaking the page (and its
-        // DMA-window mapping) is deliberate; freeing it would hand memory to
-        // someone else while the DMA is live. The descriptor never reports DD
-        // either: retire it locally so the ring slot is not wedged forever
-        // (without this the first wait above failed on every wrap of the
-        // ring).
+        // The NIC may still be DMA-ing from this descriptor's buffer: the
+        // buffer stays where it is either way. Retire the descriptor locally
+        // so the ring slot is not wedged forever.
         desc->status = E1000_TXD_STAT_DD;
-        DEBUG_WARN("e1000: TX completion timeout; leaking the frame to stay safe");
+        DEBUG_WARN("e1000: TX completion timeout");
         return false;
     }
-    vmm_free_dma(buf);
     return true;
 }
 
