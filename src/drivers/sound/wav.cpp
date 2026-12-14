@@ -40,7 +40,7 @@ bool wav_open(const char *filename, uint8_t **data, uint32_t *data_size, uint32_
         return false;
     }
 
-    // Ensure the RIFF descriptor and fmt chunk are actually present before
+    // Ensure the RIFF descriptor and a minimal fmt chunk are present before
     // dereferencing them; a truncated header must not be read past the buffer.
     if (st.size < sizeof(WavRiffDescriptor) + sizeof(WavFmtChunk)) {
         free(file_data);
@@ -48,37 +48,52 @@ bool wav_open(const char *filename, uint8_t **data, uint32_t *data_size, uint32_
         return false;
     }
 
-    WavHeader wav_header;
-    wav_header.riff_descriptor = (WavRiffDescriptor *)file_data;
-    wav_header.fmt_chunk = (WavFmtChunk *)(file_data + sizeof(WavRiffDescriptor));
-
-    char *wave = (char *)wav_header.riff_descriptor->wave;
-    if (wave[0] != 'W' || wave[1] != 'A' || wave[2] != 'V' || wave[3] != 'E') {
+    WavRiffDescriptor *riff = (WavRiffDescriptor *)file_data;
+    if (riff->riff[0] != 'R' || riff->riff[1] != 'I' || riff->riff[2] != 'F' || riff->riff[3] != 'F' ||
+        riff->wave[0] != 'W' || riff->wave[1] != 'A' || riff->wave[2] != 'V' || riff->wave[3] != 'E') {
         free(file_data);
         DEBUG_ERROR("%s: invalid wav header", filename);
         return false;
     }
 
-    // Look for data chunk.
-    WavFmtChunk *fmt_chunk = wav_header.fmt_chunk;
-    wav_header.data_chunk = nullptr;
-    for (uint32_t i = 0; i < 0xFF && (sizeof(WavRiffDescriptor) + i + 4 <= st.size); i++) {
-        uint8_t *byte = ((uint8_t *)fmt_chunk) + i;
-        if (byte[0] == 'd' && byte[1] == 'a' && byte[2] == 't' && byte[3] == 'a') {
-            wav_header.data_chunk = (WavDataChunk *)byte;
-            break;
+    // Walk the RIFF chunk list: writers pad with JUNK/LIST chunks before fmt,
+    // so fmt must not be assumed at offset 12, and a byte scan for the data
+    // magic could match inside another chunk's payload.
+    WavFmtChunk *fmt_chunk = nullptr;
+    uint64_t data_offset = 0;
+    uint32_t payload_size = 0;
+    uint64_t off = sizeof(WavRiffDescriptor);
+    while (off + 8 <= (uint64_t)st.size) {
+        const uint8_t *ch = file_data + off;
+        const uint32_t csz =
+            (uint32_t)ch[4] | ((uint32_t)ch[5] << 8u) | ((uint32_t)ch[6] << 16u) | ((uint32_t)ch[7] << 24u);
+        if (ch[0] == 'f' && ch[1] == 'm' && ch[2] == 't' && ch[3] == ' ') {
+            if (csz < 16 || off + 8 + 16 > (uint64_t)st.size) {
+                free(file_data);
+                DEBUG_ERROR("%s: fmt chunk too small", filename);
+                return false;
+            }
+            fmt_chunk = (WavFmtChunk *)ch;
+        } else if (ch[0] == 'd' && ch[1] == 'a' && ch[2] == 't' && ch[3] == 'a') {
+            data_offset = off + 8;
+            payload_size = csz;
+            break; // the payload runs to the end of the file
         }
+        // Chunks are word-aligned: an odd size carries one pad byte.
+        off += 8 + (uint64_t)csz + (csz & 1u);
     }
-
-    WavDataChunk *data_chunk = wav_header.data_chunk;
-    if (!data_chunk) {
+    if (!fmt_chunk) {
+        free(file_data);
+        DEBUG_ERROR("%s: failed to find fmt chunk", filename);
+        return false;
+    }
+    if (payload_size == 0) {
         free(file_data);
         DEBUG_ERROR("%s: failed to find data chunk", filename);
         return false;
     }
 
-    if (fmt_chunk->audio_format == 0 || fmt_chunk->samples == 0 || fmt_chunk->channels == 0 ||
-        data_chunk->data_size == 0) {
+    if (fmt_chunk->audio_format == 0 || fmt_chunk->samples == 0 || fmt_chunk->channels == 0) {
         free(file_data);
         DEBUG_ERROR("%s: invalid wav data", filename);
         return false;
@@ -101,14 +116,13 @@ bool wav_open(const char *filename, uint8_t **data, uint32_t *data_size, uint32_
     // Clamp the data size to what actually exists in the file: the data_size
     // field is attacker/file-controlled, and a truncated file claiming a large
     // size would otherwise make the audio driver read past the buffer.
-    uint64_t data_offset = (uint64_t)((uint8_t *)&data_chunk->data_ - file_data);
     if (data_offset >= (uint64_t)st.size) {
         free(file_data);
         DEBUG_ERROR("%s: data chunk offset beyond end of file", filename);
         return false;
     }
     uint64_t available = (uint64_t)st.size - data_offset;
-    uint32_t clamped_size = data_chunk->data_size;
+    uint32_t clamped_size = payload_size;
     if ((uint64_t)clamped_size > available)
         clamped_size = (uint32_t)available;
     if (clamped_size == 0) {
@@ -118,7 +132,7 @@ bool wav_open(const char *filename, uint8_t **data, uint32_t *data_size, uint32_
     }
 
     // Set output data.
-    *data = (uint8_t *)&data_chunk->data_;
+    *data = file_data + data_offset;
     *data_size = clamped_size;
     *sample_rate = fmt_chunk->samples;
     *channels = fmt_chunk->channels;

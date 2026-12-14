@@ -21,20 +21,5 @@ struct __attribute__((packed)) WavFmtChunk
     uint16_t bits_per_sample;  // Number of bits per sample
 };
 
-struct __attribute__((packed)) WavDataChunk
-{
-    uint8_t data[4];
-    uint32_t data_size;
-
-    uint8_t data_;
-};
-
-struct WavHeader
-{
-    WavRiffDescriptor *riff_descriptor;
-    WavFmtChunk *fmt_chunk;
-    WavDataChunk *data_chunk;
-};
-
 bool wav_open(const char *filename, uint8_t **data, uint32_t *data_size, uint32_t *sample_rate, uint32_t *channels,
               uint8_t **buffer_out);
