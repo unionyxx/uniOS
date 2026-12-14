@@ -280,7 +280,7 @@ void wm_handle_events(Registry *registry, Event &ev)
                             int px = (ow > 0) ? (g_input.mouse_x - old_x) * restore_w / ow : restore_w / 2;
                             px = px < 0 ? 0 : (px >= restore_w ? restore_w - 1 : px);
                             set_window_bounds(g_windows[hit_idx], g_input.mouse_x - px,
-                                              g_input.mouse_y + gui_headerbar_h() / 2, restore_w, restore_h);
+                                              g_input.mouse_y - gui_headerbar_h() / 2, restore_w, restore_h);
                             drag_size_w = restore_w;
                             drag_size_h = restore_h;
                         }
