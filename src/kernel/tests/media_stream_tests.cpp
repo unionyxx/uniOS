@@ -1,9 +1,12 @@
 #include <drivers/sound/sound.h>
 #include <kernel/fs/vfs.h>
 #include <kernel/ktest.h>
+#include <kernel/mm/heap.h>
 #include <kernel/mm/vmm.h>
 #include <kernel/process.h>
+#include <kernel/scheduler.h>
 #include <kernel/syscall.h>
+#include <kernel/time/timer.h>
 #include <libk/kstring.h>
 #include <uapi/fs.h>
 #include <uapi/sound.h>
@@ -105,8 +108,148 @@ KTEST(media_sound_stream_api)
         KTEST_EXPECT_EQ(st2.owned, 0);
         sound_stream_end();
         KTEST_EXPECT(!sound_stream_active());
+
+        // A second open takes the stream over: the old queue is discarded,
+        // the new format applies, and the same owner may keep writing.
+        KTEST_EXPECT(sound_stream_open(44100, 2, 16));
+        KTEST_EXPECT_EQ(sound_stream_write(pcm, 64), 64);
+        KTEST_EXPECT(sound_stream_open(48000, 1, 16));
+        sound_status st3 = {};
+        KTEST_EXPECT(sound_stream_status(&st3));
+        KTEST_EXPECT_EQ(st3.active, 1);
+        KTEST_EXPECT_EQ(st3.queued_bytes, 0u);
+        KTEST_EXPECT_EQ(st3.sample_rate, 48000u);
+        KTEST_EXPECT_EQ(sound_stream_write(pcm, 64), 64);
+        sound_stream_stop();
+        KTEST_EXPECT(!sound_stream_active());
         // The card-present branch ran: the smoke-audio suite matches this
         // marker to prove the sound assertions were not skipped.
         DEBUG_SUCCESS("soundstream ktest: PASS");
     }
+}
+
+KTEST(media_sound_stream_drain)
+{
+    // Real DMA drain, card required (plain smoke skips this branch): a small
+    // ended stream must start the card, report playing while it drains,
+    // advance played_bytes at the true byte rate, and auto-close at the end
+    // of the payload.
+    if (!sound_stream_open(44100, 2, 16))
+        return;
+
+    constexpr uint32_t payload = 128 * 1024; // ~0.74 s of 44100 Hz stereo 16-bit
+    constexpr uint64_t bytes_per_ms = 44100ull * 2ull * 2ull / 1000ull;
+    uint8_t *pcm = static_cast<uint8_t *>(malloc(payload));
+    KTEST_EXPECT(pcm != nullptr);
+    if (!pcm) {
+        sound_stream_stop();
+        return;
+    }
+    for (uint32_t i = 0; i < payload; i++)
+        pcm[i] = static_cast<uint8_t>(i * 7);
+    KTEST_EXPECT_EQ(sound_stream_write(pcm, payload), static_cast<int64_t>(payload));
+    sound_stream_end();
+
+    // Wait for DMA to start, then measure the position advance over a short
+    // window inside the first BDL entry. The AC97 position register counts
+    // remaining samples; treating it as bytes halves the rate (issue #41's
+    // frozen/jerky timer).
+    bool saw_playing = false;
+    uint64_t played_at_start = 0;
+    uint64_t start_ms = 0;
+    for (uint32_t i = 0; i < 200 && !saw_playing; i++) {
+        sound_poll();
+        sound_status st = {};
+        KTEST_EXPECT(sound_stream_status(&st));
+        if (st.playing) {
+            saw_playing = true;
+            played_at_start = st.played_bytes;
+            start_ms = timer_get_ticks();
+        } else {
+            scheduler_sleep_ms(5);
+        }
+    }
+    KTEST_EXPECT(saw_playing);
+    if (saw_playing) {
+        scheduler_sleep_ms(50);
+        sound_poll();
+        sound_status mid = {};
+        KTEST_EXPECT(sound_stream_status(&mid));
+        const uint64_t elapsed_ms = timer_get_ticks() - start_ms;
+        const uint64_t advanced = mid.played_bytes - played_at_start;
+        const uint64_t expect = elapsed_ms * bytes_per_ms;
+        KTEST_EXPECT(advanced >= expect * 3 / 4);
+        KTEST_EXPECT(advanced <= expect * 3 / 2 + 4096);
+    }
+
+    // Drain to auto-close: progress stays monotonic and reaches the payload
+    // (one entry of poll slack on either side).
+    uint64_t last_played = 0;
+    bool monotonic = true;
+    bool closed = false;
+    for (uint32_t i = 0; i < 400; i++) { // up to ~2 s
+        sound_poll();
+        sound_status st = {};
+        KTEST_EXPECT(sound_stream_status(&st));
+        if (!st.active) {
+            closed = true;
+            break;
+        }
+        if (st.played_bytes < last_played)
+            monotonic = false;
+        last_played = st.played_bytes;
+        scheduler_sleep_ms(5);
+    }
+    KTEST_EXPECT(closed);
+    KTEST_EXPECT(monotonic);
+    KTEST_EXPECT(last_played >= payload - 0x8000u);
+    KTEST_EXPECT(last_played <= payload + 0x8000u);
+    free(pcm);
+    if (closed && monotonic)
+        DEBUG_SUCCESS("sounddrain ktest: PASS");
+}
+
+KTEST(media_sound_stream_mono_drain)
+{
+    // Mono source through the upmix (AC97 DMAs stereo pairs): the write
+    // spans multiple locked copy spans, and played_bytes must come back in
+    // source format. Card required; plain smoke skips this branch.
+    if (!sound_stream_open(44100, 1, 16))
+        return;
+
+    constexpr uint32_t payload = 64 * 1024; // 128 KiB upmixed, ~0.74 s
+    uint8_t *pcm = static_cast<uint8_t *>(malloc(payload));
+    KTEST_EXPECT(pcm != nullptr);
+    if (!pcm) {
+        sound_stream_stop();
+        return;
+    }
+    for (uint32_t i = 0; i < payload; i++)
+        pcm[i] = static_cast<uint8_t>(i * 13);
+    KTEST_EXPECT_EQ(sound_stream_write(pcm, payload), static_cast<int64_t>(payload));
+    sound_stream_end();
+
+    uint64_t last_played = 0;
+    bool monotonic = true;
+    bool closed = false;
+    for (uint32_t i = 0; i < 400; i++) { // up to ~2 s
+        sound_poll();
+        sound_status st = {};
+        KTEST_EXPECT(sound_stream_status(&st));
+        if (!st.active) {
+            closed = true;
+            break;
+        }
+        if (st.played_bytes < last_played)
+            monotonic = false;
+        last_played = st.played_bytes;
+        scheduler_sleep_ms(5);
+    }
+    KTEST_EXPECT(closed);
+    KTEST_EXPECT(monotonic);
+    KTEST_EXPECT(last_played >= payload - 0x8000u);
+    KTEST_EXPECT(last_played <= payload + 0x8000u);
+    free(pcm);
+    if (closed && monotonic)
+        DEBUG_SUCCESS("soundmono ktest: PASS");
 }
