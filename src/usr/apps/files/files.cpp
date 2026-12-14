@@ -1,3 +1,5 @@
+#include <dir.h>
+#include <path.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -255,13 +257,6 @@ static bool storage_is_writable(const AppState *state)
     return state && state->storage_mode == STORAGE_MODE_WRITABLE;
 }
 
-static bool path_is_storage_path(const char *path)
-{
-    if (!path || path[0] == '\0')
-        return false;
-    return strcmp(path, "/data") == 0 || strncmp(path, "/data/", 6) == 0 || strncmp(path, "/vol/", 5) == 0;
-}
-
 static int find_data_volume_index(const AppState *state)
 {
     if (!state)
@@ -305,48 +300,6 @@ static int visible_volume_index_at(const AppState *state, int visible_index)
     return -1;
 }
 
-static void join_path(const char *base, const char *name, char *out, size_t out_size)
-{
-    if (!out || out_size == 0)
-        return;
-    out[0] = '\0';
-    if (!base || base[0] == '\0') {
-        strncpy(out, name ? name : "", out_size - 1);
-        out[out_size - 1] = '\0';
-        return;
-    }
-
-    strncpy(out, base, out_size - 1);
-    out[out_size - 1] = '\0';
-    size_t len = strlen(out);
-    if (len > 0 && out[len - 1] != '/' && len + 1 < out_size) {
-        out[len++] = '/';
-        out[len] = '\0';
-    }
-    if (name)
-        strncat(out, name, out_size - 1 - strlen(out));
-}
-
-static void parent_path(const char *path, char *out, size_t out_size)
-{
-    if (!out || out_size == 0)
-        return;
-    if (!path || path[0] == '\0' || strcmp(path, "/") == 0) {
-        strncpy(out, "/", out_size - 1);
-        out[out_size - 1] = '\0';
-        return;
-    }
-    strncpy(out, path, out_size - 1);
-    out[out_size - 1] = '\0';
-    char *slash = strrchr(out, '/');
-    if (!slash || slash == out) {
-        strncpy(out, "/", out_size - 1);
-        out[out_size - 1] = '\0';
-        return;
-    }
-    *slash = '\0';
-}
-
 static void trim_ascii_whitespace(const char *src, char *out, size_t out_size)
 {
     if (!out || out_size == 0)
@@ -367,16 +320,6 @@ static void trim_ascii_whitespace(const char *src, char *out, size_t out_size)
         len = out_size - 1;
     memcpy(out, src, len);
     out[len] = '\0';
-}
-
-static const char *path_basename(const char *path)
-{
-    if (!path || !path[0])
-        return "";
-    const char *slash = strrchr(path, '/');
-    if (!slash)
-        return path;
-    return slash[1] ? slash + 1 : slash;
 }
 
 // Window title for the browsed location. At a storage root the raw last path
@@ -471,13 +414,13 @@ static bool resolve_destination_path(const AppState *state, const FileRow *row, 
     if (strchr(input, '/'))
         strncpy(dst, input, dst_size - 1);
     else
-        join_path(state->current_path, input, dst, dst_size);
+        path_join(state->current_path, input, dst, dst_size);
     dst[dst_size - 1] = '\0';
 
     VNodeStat st = {};
     if (stat(dst, &st) == 0 && st.is_dir) {
         char nested[512];
-        join_path(dst, path_basename(row->path), nested, sizeof(nested));
+        path_join(dst, path_basename(row->path), nested, sizeof(nested));
         strncpy(dst, nested, dst_size - 1);
         dst[dst_size - 1] = '\0';
     }
@@ -588,43 +531,38 @@ static bool copy_directory_tree(const char *src, const char *dst, int depth, cha
     }
 
     // Open src before stat-ing it: a stat() -> open() sequence on the same
-    // path is a TOCTOU race, so the fd is opened first and its type is
-    // verified afterwards (open() succeeds for directories and files alike).
-    int fd = open(src, O_RDONLY);
-    if (fd < 0) {
+    // path is a TOCTOU race, so the descriptor is opened first and the type
+    // is verified afterwards (open() succeeds for directories and files alike).
+    Dir dir;
+    if (!dir_open(&dir, src)) {
         snprintf(error, error_size, "open failed for %s", src);
         return false;
     }
     VNodeStat st = {};
     if (stat(src, &st) != 0 || !st.is_dir) {
-        close(fd);
+        dir_close(&dir);
         snprintf(error, error_size, "source is not a directory");
         return false;
     }
     VNodeStat dst_st = {};
     if (stat(dst, &dst_st) == 0) {
-        close(fd);
+        dir_close(&dir);
         snprintf(error, error_size, "destination already exists");
         return false;
     }
     if (mkdir(dst) != 0) {
-        close(fd);
+        dir_close(&dir);
         snprintf(error, error_size, "mkdir failed for %s", dst);
         return false;
     }
 
     bool ok = true;
-    while (true) {
-        char name[256] = {};
-        if (syscall3(SYS_GETDENTS, (uint64_t)fd, (uint64_t)name, 0) != 0)
-            break;
-        if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0)
-            continue;
-
+    while (dir_next(&dir)) {
+        const char *name = dir.name;
         char child_src[512];
         char child_dst[512];
-        join_path(src, name, child_src, sizeof(child_src));
-        join_path(dst, name, child_dst, sizeof(child_dst));
+        path_join(src, name, child_src, sizeof(child_src));
+        path_join(dst, name, child_dst, sizeof(child_dst));
 
         VNodeStat child_st = {};
         if (stat(child_src, &child_st) != 0) {
@@ -642,7 +580,7 @@ static bool copy_directory_tree(const char *src, const char *dst, int depth, cha
             break;
         }
     }
-    close(fd);
+    dir_close(&dir);
 
     if (!ok)
         delete_directory_tree(dst, depth, nullptr, 0); // best-effort cleanup
@@ -657,23 +595,17 @@ static bool delete_directory_tree(const char *path, int depth, char *error, size
         return false;
     }
 
-    int fd = open(path, O_RDONLY);
-    if (fd < 0) {
+    Dir dir;
+    if (!dir_open(&dir, path)) {
         if (error)
             snprintf(error, error_size, "open failed for %s", path);
         return false;
     }
 
     bool ok = true;
-    while (true) {
-        char name[256] = {};
-        if (syscall3(SYS_GETDENTS, (uint64_t)fd, (uint64_t)name, 0) != 0)
-            break;
-        if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0)
-            continue;
-
+    while (dir_next(&dir)) {
         char child[512];
-        join_path(path, name, child, sizeof(child));
+        path_join(path, dir.name, child, sizeof(child));
         VNodeStat child_st = {};
         if (stat(child, &child_st) == 0 && child_st.is_dir) {
             if (!delete_directory_tree(child, depth + 1, error, error_size)) {
@@ -687,7 +619,7 @@ static bool delete_directory_tree(const char *path, int depth, char *error, size
             break;
         }
     }
-    close(fd);
+    dir_close(&dir);
 
     if (!ok)
         return false;
@@ -907,22 +839,17 @@ static void load_directory(AppState *state)
         return;
     }
 
-    int fd = open(state->current_path, O_RDONLY);
-    if (fd < 0) {
+    Dir dir;
+    if (!dir_open(&dir, state->current_path)) {
         state->load_failed = true;
         return;
     }
 
-    while (row_count_of(state) < MAX_LIST_ROWS) {
-        char name[256] = {};
-        if (syscall3(SYS_GETDENTS, (uint64_t)fd, (uint64_t)name, 0) != 0)
-            break;
-        if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0)
-            continue;
-
+    while (row_count_of(state) < MAX_LIST_ROWS && dir_next(&dir)) {
+        const char *name = dir.name;
         FileRow row = {};
         strncpy(row.name, name, sizeof(row.name) - 1);
-        join_path(state->current_path, name, row.path, sizeof(row.path));
+        path_join(state->current_path, name, row.path, sizeof(row.path));
         VNodeStat st = {};
         if (stat(row.path, &st) == 0) {
             row.is_dir = st.is_dir;
@@ -933,7 +860,7 @@ static void load_directory(AppState *state)
         if (!state->rows.push(row))
             break;
     }
-    close(fd);
+    dir_close(&dir);
 
     // Deterministic display order (directories, then files, by name) and the
     // selection restored against the sorted rows.
@@ -1037,7 +964,7 @@ static void select_default_location(AppState *state, bool force_data_home)
         return;
     }
 
-    if (state->current_path[0] != '\0' && path_is_storage_path(state->current_path)) {
+    if (state->current_path[0] != '\0' && path_is_storage(state->current_path)) {
         state->volume_home = false;
         load_directory(state);
         return;
@@ -1097,7 +1024,7 @@ static bool confirm_dialog(AppState *state)
             set_status(state, "Enter a valid folder name");
         } else {
             char path[512];
-            join_path(state->current_path, input, path, sizeof(path));
+            path_join(state->current_path, input, path, sizeof(path));
             if (mkdir(path) == 0) {
                 set_status(state, "Folder created");
                 load_directory(state);
@@ -1129,8 +1056,8 @@ static bool confirm_dialog(AppState *state)
         }
         char path[512];
         char parent[512];
-        parent_path(row.path, parent, sizeof(parent));
-        join_path(parent, input, path, sizeof(path));
+        path_parent(row.path, parent, sizeof(parent));
+        path_join(parent, input, path, sizeof(path));
         if (path_equals(row.path, path)) {
             set_status(state, "Name is unchanged");
         } else if (rename(row.path, path) == 0) {
@@ -1905,7 +1832,7 @@ static void navigate_up(AppState *state)
         return;
     }
     char parent[512];
-    parent_path(state->current_path, parent, sizeof(parent));
+    path_parent(state->current_path, parent, sizeof(parent));
     if (strcmp(parent, state->current_path) == 0) {
         state->volume_home = true;
         state->current_path[0] = '\0';
@@ -2208,7 +2135,7 @@ static void files_paste(AppState *state)
     strncpy(row.path, src, sizeof(row.path) - 1);
     row.is_dir = st.is_dir;
     char dst[512];
-    join_path(state->current_path, base, dst, sizeof(dst));
+    path_join(state->current_path, base, dst, sizeof(dst));
     char err[160] = {};
     bool ok;
     if (cut)

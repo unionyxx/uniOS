@@ -1,3 +1,4 @@
+#include <path.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -29,21 +30,11 @@ struct ViewerState
     bool initialized;
 };
 
-const char *base_name(const char *path)
-{
-    const char *name = path;
-    for (const char *p = path; *p; p++) {
-        if (*p == '/')
-            name = p + 1;
-    }
-    return name;
-}
-
 void viewer_update_title(const ViewerState *st)
 {
     char title[64];
     if (st->status == VIEWER_LOADED) {
-        snprintf(title, sizeof(title), "%s - %dx%d - Image Viewer", base_name(st->path), (int)st->image.width,
+        snprintf(title, sizeof(title), "%s - %dx%d - Image Viewer", path_basename(st->path), (int)st->image.width,
                  (int)st->image.height);
     } else {
         snprintf(title, sizeof(title), "Image Viewer");
@@ -169,7 +160,7 @@ void draw_viewer(Surface *s, ViewerState *st)
             y = header_h;
         gui_draw_text_centered(s, gui_font_title(), y, "Could not load image", g_gui_style.text);
         gui_draw_text_centered(s, gui_font_default(), y + gui_font_line_height(gui_font_title()) + gui_space_1(),
-                               base_name(st->path), g_gui_style.text_muted);
+                               path_basename(st->path), g_gui_style.text_muted);
         return;
     }
 

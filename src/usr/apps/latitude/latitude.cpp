@@ -1,3 +1,5 @@
+#include <dir.h>
+#include <path.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -281,68 +283,11 @@ static bool ends_with(const char *s, const char *suffix)
     return strcmp(s + s_len - suffix_len, suffix) == 0;
 }
 
-static const char *path_basename(const char *path)
+// Buffer/window titles fall back to "untitled" for an empty path.
+static const char *title_name(const char *path)
 {
-    if (!path || !path[0])
-        return "untitled";
-    const char *slash = strrchr(path, '/');
-    if (!slash)
-        return path;
-    return slash[1] ? slash + 1 : slash;
-}
-
-static void copy_cstr(char *dst, size_t dst_size, const char *src)
-{
-    if (!dst || dst_size == 0)
-        return;
-
-    const char *safe_src = src ? src : "";
-    size_t i = 0;
-    while (i + 1 < dst_size && safe_src[i]) {
-        dst[i] = safe_src[i];
-        i++;
-    }
-    dst[i] = '\0';
-}
-
-static void join_path(const char *base, const char *name, char *out, size_t out_size)
-{
-    if (!out || out_size == 0)
-        return;
-    out[0] = '\0';
-    if (!base || !base[0]) {
-        copy_cstr(out, out_size, name);
-        return;
-    }
-    copy_cstr(out, out_size, base);
-    size_t len = strlen(out);
-    if (len > 1 && out[len - 1] == '/')
-        out[len - 1] = '\0';
-    if (strcmp(out, "/") != 0)
-        strncat(out, "/", out_size - strlen(out) - 1);
-    strncat(out, name ? name : "", out_size - strlen(out) - 1);
-}
-
-static void parent_path(const char *path, char *out, size_t out_size)
-{
-    if (!out || out_size == 0)
-        return;
-    if (!path || !path[0] || strcmp(path, "/") == 0) {
-        copy_cstr(out, out_size, "/");
-        return;
-    }
-    copy_cstr(out, out_size, path);
-    size_t len = strlen(out);
-    while (len > 1 && out[len - 1] == '/') {
-        out[len - 1] = '\0';
-        len--;
-    }
-    char *slash = strrchr(out, '/');
-    if (!slash || slash == out) {
-        copy_cstr(out, out_size, "/");
-        return;
-    }
-    *slash = '\0';
+    const char *name = path_basename(path);
+    return name[0] ? name : "untitled";
 }
 
 static const char *file_ext(const char *path)
@@ -379,31 +324,16 @@ static bool ext_equals(const char *path, const char *ext)
     return str_equals_ci(file_ext(path), ext);
 }
 
-static bool path_has_prefix(const char *path, const char *prefix)
-{
-    if (!path || !prefix)
-        return false;
-    size_t prefix_len = strlen(prefix);
-    return strncmp(path, prefix, prefix_len) == 0;
-}
-
-static bool path_is_storage_path(const char *path)
-{
-    if (!path || !path[0])
-        return false;
-    return strcmp(path, "/data") == 0 || path_has_prefix(path, "/data/") || path_has_prefix(path, "/vol/");
-}
-
 static bool storage_path_is_read_only(const char *path)
 {
-    return path_is_storage_path(path) && get_storage_mode() != STORAGE_MODE_WRITABLE;
+    return path_is_storage(path) && get_storage_mode() != STORAGE_MODE_WRITABLE;
 }
 
 static bool parent_directory_is_available(const char *path, char *parent, size_t parent_size)
 {
     if (!path || !path[0] || !parent || parent_size == 0)
         return false;
-    parent_path(path, parent, parent_size);
+    path_parent(path, parent, parent_size);
     VNodeStat st = {};
     return stat(parent, &st) == 0 && st.is_dir;
 }
@@ -574,7 +504,7 @@ static void set_status(AppState *state, const char *status)
 {
     if (!state)
         return;
-    copy_cstr(state->status, sizeof(state->status), status);
+    strlcpy(state->status, status, sizeof(state->status));
 }
 
 static void sync_path_input(AppState *state)
@@ -594,7 +524,7 @@ static void clear_field_focus(AppState *state)
 
 static bool ensure_writable_storage(AppState *state, const char *path)
 {
-    if (!path_is_storage_path(path))
+    if (!path_is_storage(path))
         return true;
     if (get_storage_mode() == STORAGE_MODE_WRITABLE)
         return true;
@@ -633,10 +563,10 @@ static bool resolve_input_path(AppState *state, const char *input, char *out, si
     trimmed[copy_len] = '\0';
 
     if (trimmed[0] == '/') {
-        copy_cstr(out, out_size, trimmed);
+        strlcpy(out, trimmed, out_size);
     } else {
         const char *base = state->project_path[0] ? state->project_path : "/data";
-        join_path(base, trimmed, out, out_size);
+        path_join(base, trimmed, out, out_size);
     }
     return out[0] != '\0';
 }
@@ -646,8 +576,8 @@ static void set_buffer_path(AppState *state, const char *path, bool mark_dirty)
     if (!state || !state->buffer || !path || !path[0])
         return;
     bool changed = strcmp(state->buffer->path, path) != 0;
-    copy_cstr(state->buffer->path, sizeof(state->buffer->path), path);
-    copy_cstr(state->buffer->title, sizeof(state->buffer->title), path_basename(state->buffer->path));
+    strlcpy(state->buffer->path, path, sizeof(state->buffer->path));
+    strlcpy(state->buffer->title, title_name(state->buffer->path), sizeof(state->buffer->title));
     state->buffer->language = detect_language(state->buffer->path);
     sync_path_input(state);
     if (mark_dirty && changed)
@@ -692,8 +622,8 @@ static void reset_buffer(TextBuffer *buffer, const char *path)
     buffer->line_count = 1;
     buffer->lines[0].len = 0;
     buffer->lines[0].text[0] = '\0';
-    copy_cstr(buffer->path, sizeof(buffer->path), path);
-    copy_cstr(buffer->title, sizeof(buffer->title), path_basename(buffer->path));
+    strlcpy(buffer->path, path, sizeof(buffer->path));
+    strlcpy(buffer->title, title_name(buffer->path), sizeof(buffer->title));
     buffer->language = detect_language(buffer->path);
     buffer->modified = false;
     buffer->truncated = false;
@@ -1708,7 +1638,7 @@ static bool save_file(AppState *state)
         char default_path[512];
         const char *base =
             state->project_path[0] && strcmp(state->project_path, "/") != 0 ? state->project_path : "/data";
-        join_path(base, "untitled.txt", default_path, sizeof(default_path));
+        path_join(base, "untitled.txt", default_path, sizeof(default_path));
         set_buffer_path(state, default_path, false);
     }
 
@@ -1761,14 +1691,14 @@ static bool save_file(AppState *state)
     }
 
     state->buffer->modified = false;
-    copy_cstr(state->buffer->title, sizeof(state->buffer->title), path_basename(state->buffer->path));
+    strlcpy(state->buffer->title, title_name(state->buffer->path), sizeof(state->buffer->title));
     char status[160];
     snprintf(status, sizeof(status), "Saved %s", state->buffer->title);
     set_status(state, status);
     gui_notify("Latitude", status);
     sync_path_input(state);
     char folder[512];
-    parent_path(state->buffer->path, folder, sizeof(folder));
+    path_parent(state->buffer->path, folder, sizeof(folder));
     if (strcmp(folder, state->project_path) == 0)
         load_project(state, state->project_path);
     app_invalidate_all(state->app);
@@ -1781,7 +1711,7 @@ static void new_file(AppState *state)
         return;
     char path[512];
     const char *base = state->project_path[0] && strcmp(state->project_path, "/") != 0 ? state->project_path : "/data";
-    join_path(base, "untitled.txt", path, sizeof(path));
+    path_join(base, "untitled.txt", path, sizeof(path));
     reset_buffer(state->buffer, path);
     sync_path_input(state);
     clear_field_focus(state);
@@ -1919,7 +1849,7 @@ static bool load_file(AppState *state, const char *path)
 
     state->buffer->modified = false;
     state->buffer->language = detect_language(path);
-    copy_cstr(state->buffer->title, sizeof(state->buffer->title), path_basename(path));
+    strlcpy(state->buffer->title, title_name(path), sizeof(state->buffer->title));
     state->cursor_line = 0;
     state->cursor_col = 0;
     state->desired_col = 0;
@@ -1974,7 +1904,7 @@ static void load_project(AppState *state, const char *path)
     if (stat(target, &st) != 0 || !st.is_dir)
         target = "/";
 
-    copy_cstr(state->project_path, sizeof(state->project_path), target);
+    strlcpy(state->project_path, target, sizeof(state->project_path));
     state->project_rows.clear();
     state->project_selected = -1;
     state->project_hovered = -1;
@@ -1982,28 +1912,26 @@ static void load_project(AppState *state, const char *path)
 
     if (strcmp(state->project_path, "/") != 0 && project_count_of(state) < MAX_PROJECT_ROWS) {
         ProjectRow row = {};
-        copy_cstr(row.name, sizeof(row.name), "..");
-        parent_path(state->project_path, row.path, sizeof(row.path));
+        strlcpy(row.name, "..", sizeof(row.name));
+        path_parent(state->project_path, row.path, sizeof(row.path));
         row.kind = FILE_KIND_UNKNOWN;
         row.is_dir = true;
         row.parent = true;
         state->project_rows.push(row);
     }
 
-    int fd = open(state->project_path, O_RDONLY);
-    if (fd < 0) {
+    Dir dir;
+    if (!dir_open(&dir, state->project_path)) {
         set_status(state, "Project folder unavailable");
         app_invalidate_all(state->app);
         return;
     }
 
-    char name[256];
-    while (project_count_of(state) < MAX_PROJECT_ROWS && syscall3(SYS_GETDENTS, (uint64_t)fd, (uint64_t)name, 0) == 0) {
-        if (strcmp(name, ".") == 0 || strcmp(name, "..") == 0)
-            continue;
+    while (project_count_of(state) < MAX_PROJECT_ROWS && dir_next(&dir)) {
+        const char *name = dir.name;
         ProjectRow row = {};
-        copy_cstr(row.name, sizeof(row.name), name);
-        join_path(state->project_path, name, row.path, sizeof(row.path));
+        strlcpy(row.name, name, sizeof(row.name));
+        path_join(state->project_path, name, row.path, sizeof(row.path));
         VNodeStat row_stat = {};
         bool has_stat = stat(row.path, &row_stat) == 0;
         row.is_dir = has_stat && row_stat.is_dir;
@@ -2012,7 +1940,7 @@ static void load_project(AppState *state, const char *path)
         if (!state->project_rows.push(row))
             break;
     }
-    close(fd);
+    dir_close(&dir);
     sort_project_rows(state);
     if (state->buffer && state->buffer->path[0]) {
         for (int i = 0; i < project_count_of(state); i++) {
@@ -2396,8 +2324,8 @@ static void push_outline(AppState *state, const char *badge, const char *label, 
     if (!state || outline_count_of(state) >= MAX_OUTLINE_ROWS || !label || !label[0])
         return;
     OutlineRow row = {};
-    copy_cstr(row.badge, sizeof(row.badge), badge ? badge : "SYM");
-    copy_cstr(row.label, sizeof(row.label), label);
+    strlcpy(row.badge, badge ? badge : "SYM", sizeof(row.badge));
+    strlcpy(row.label, label, sizeof(row.label));
     row.line = line;
     state->outline_rows.push(row);
 }

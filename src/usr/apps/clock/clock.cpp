@@ -305,13 +305,6 @@ static bool clock_rtc_fallback(const SysTime *t)
     return t->year == 2026 && t->month == 1 && t->day == 1 && t->hour == 0 && t->minute == 0 && t->second == 0;
 }
 
-static inline uint64_t clock_read_tsc()
-{
-    uint32_t lo = 0, hi = 0;
-    asm volatile("rdtsc" : "=a"(lo), "=d"(hi));
-    return static_cast<uint64_t>(lo) | (static_cast<uint64_t>(hi) << 32);
-}
-
 static double wrap_dial_seconds(double v)
 {
     if (v >= 0.0 && v < 43200.0)
@@ -493,9 +486,9 @@ static double clock_servo_tick(App *app, ClockApp *st, double dt)
     // the observation instant. Both samples must come from the same source:
     // mixing TSC counts with scheduler ticks underflows the uint64 midpoint and
     // corrupts every downstream phase computation (anchor, boundary bracket).
-    uint64_t now_counter = st->use_tsc ? clock_read_tsc() : get_ticks();
+    uint64_t now_counter = st->use_tsc ? get_tsc() : get_ticks();
     bool rtc_ok = get_time(&st->current_os_time) == 0 && !clock_rtc_fallback(&st->current_os_time);
-    uint64_t after_counter = st->use_tsc ? clock_read_tsc() : now_counter;
+    uint64_t after_counter = st->use_tsc ? get_tsc() : now_counter;
     uint64_t obs_counter = now_counter + (after_counter - now_counter) / 2;
 
     if (rtc_ok) {
@@ -672,7 +665,7 @@ static void clock_draw(App *app, Surface *canvas)
 {
     ClockApp *st = (ClockApp *)app_user(app);
 
-    uint64_t now_counter = st->use_tsc ? clock_read_tsc() : get_ticks();
+    uint64_t now_counter = st->use_tsc ? get_tsc() : get_ticks();
     double dt = 0.0;
     if (now_counter > st->last_counter)
         dt = (double)(now_counter - st->last_counter) / st->counter_hz;
@@ -797,7 +790,7 @@ extern "C" int main()
     bool rtc_valid = get_time(&st.current_os_time) == 0 && !clock_rtc_fallback(&st.current_os_time);
 
     st.counter_hz = st.use_tsc ? (double)tsc_mhz * 1000000.0 : (double)nominal_tick_hz;
-    st.anchor_counter = st.use_tsc ? clock_read_tsc() : get_ticks();
+    st.anchor_counter = st.use_tsc ? get_tsc() : get_ticks();
     st.anchor_seconds = rtc_valid ? os_dial_seconds(&st.current_os_time) : 0.0;
     st.anchored = rtc_valid;
     st.prev_rtc_seconds = st.anchor_seconds;

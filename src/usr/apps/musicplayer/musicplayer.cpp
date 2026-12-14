@@ -1,3 +1,4 @@
+#include <path.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -63,16 +64,6 @@ struct PlayerState
     WidgetSlider seek;
     WidgetSlider volume;
 };
-
-const char *base_name(const char *path)
-{
-    const char *name = path;
-    for (const char *p = path; *p; p++) {
-        if (*p == '/')
-            name = p + 1;
-    }
-    return name;
-}
 
 void format_time(char *out, size_t cap, uint64_t seconds)
 {
@@ -594,7 +585,7 @@ void musicplayer_draw(App *app, Surface *canvas)
     gui_draw_glyph(canvas, content_x + (art - gs) / 2, y + (art - gs) / 2, gs, GUI_GLYPH_MUSIC, g_gui_style.text_muted);
     int text_x = content_x + art + gui_space_2();
     int text_w = content_w - art - gui_space_2();
-    gui_draw_text_clipped(canvas, gui_font_title(), text_x, y, text_w, base_name(st->path), g_gui_style.text, 0);
+    gui_draw_text_clipped(canvas, gui_font_title(), text_x, y, text_w, path_basename(st->path), g_gui_style.text, 0);
     if (meta_line[0])
         gui_draw_text_clipped(canvas, gui_font_default(), text_x, y + title_h + gui_space_0_5(), text_w, meta_line,
                               g_gui_style.text_muted, 0);
