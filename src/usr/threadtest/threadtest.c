@@ -919,6 +919,26 @@ static int exec_image_check(int argc, char **argv)
     if (seed == 0)
         return 14;
 
+    /* Process group and session: inherited from the parent through fork and
+     * exec. The parent is the group leader, so signal 0 reaches it by pid,
+     * by group and through the caller's own group. */
+    pid_t parent = getppid();
+    pid_t pgrp = getpgrp();
+    if (pgrp <= 0 || pgrp != parent || getpgid(0) != pgrp || getpgid(parent) != pgrp || getsid(0) != pgrp)
+        return 16;
+    errno = 0;
+    if (kill(0, 0) != 0 || kill(-pgrp, 0) != 0 || kill(parent, 0) != 0)
+        return 17;
+    errno = 0;
+    if (kill(-999999, 0) != -1 || errno != ESRCH || kill(999999, 0) != -1 || errno != ESRCH)
+        return 18;
+    /* Not a group leader, so this process may start a session of its own. */
+    errno = 0;
+    if (setsid() != getpid() || getsid(0) != getpid() || getpgrp() != getpid())
+        return 19;
+    if (kill(-pgrp, 0) != 0) // the parent still leads the old group
+        return 20;
+
     return stack_probe(63) == 192 ? 0 : 15;
 }
 

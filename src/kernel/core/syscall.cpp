@@ -932,7 +932,11 @@ extern "C" [[noreturn]] void asm_iret_to_user(const InterruptFrame *frame);
     return static_cast<uint64_t>(-1);
 }
 
-[[nodiscard]] static int64_t sys_kill(uint64_t pid, int sig)
+// kill(2). A positive pid names a process, 0 the caller's process group,
+// -1 every process the caller may signal except init and itself, and a
+// negative pid the process group -pid. The signal lands on the leader of
+// the thread group; the group's exit or signal path takes it from there.
+[[nodiscard]] int64_t sys_kill(int64_t pid, int sig)
 {
     if (sig < 0 || sig > 31)
         return -EINVAL;
@@ -941,27 +945,49 @@ extern "C" [[noreturn]] void asm_iret_to_user(const InterruptFrame *frame);
     if (!current)
         return -EPERM;
 
+    bool found = false;   // some process matched the selector
+    bool allowed = false; // ...that the caller may signal
     // Find-and-deliver under the scheduler lock: an unlocked
     // process_find_by_pid() could hand back a Process that another core reaps
     // and frees (or reuses for a different process) before the signal lands.
     const uint64_t sched_flags = scheduler_big_lock_irqsave();
-    Process *target = process_find_by_pid_locked(pid);
-    if (!target) {
-        scheduler_big_unlock_irqrestore(sched_flags);
-        return -ESRCH;
-    }
+    Process *scan = scheduler_get_process_list();
+    if (scan) {
+        const uint64_t group = pid < -1 ? static_cast<uint64_t>(-(pid + 1)) + 1 : 0;
+        do {
+            Process *target = scan;
+            scan = scan->next;
+            // The kernel task, and a thread: its group's leader takes the signal.
+            if (target->pid == 0 || target->pid != target->leader_pid)
+                continue;
 
-    if (current->uid != 0 && current->pid != target->pid && current->uid != target->uid) {
-        scheduler_big_unlock_irqrestore(sched_flags);
-        return -EPERM;
-    }
+            bool selected = false;
+            if (pid > 0)
+                selected = target->pid == static_cast<uint64_t>(pid);
+            else if (pid == 0)
+                selected = target->pgid == current->pgid;
+            else if (pid == -1)
+                selected = target->pid != 1 && target != current;
+            else
+                selected = target->pgid == group;
+            if (!selected)
+                continue;
 
-    if (sig != 0)
-        signal_send_locked(target, sig);
+            found = true;
+            if (current->uid != 0 && current->uid != target->uid)
+                continue;
+            allowed = true;
+            if (sig != 0)
+                signal_send_locked(target, sig);
+        } while (scan != scheduler_get_process_list());
+    }
     scheduler_big_unlock_irqrestore(sched_flags);
-    if (sig != 0)
+    if (sig != 0 && allowed)
         scheduler_notify_idle_cpus();
-    return 0;
+
+    if (!found)
+        return -ESRCH;
+    return allowed ? 0 : -EPERM;
 }
 
 #include <kernel/terminal.h>
@@ -1389,6 +1415,7 @@ static void exec_free_loader(Process *loader_proc)
         // The teardown window is over: the old members are dead and the new
         // image is a group of one, so thread creation is legal again.
         p->exec_in_progress = false;
+        p->execed = true; // the parent may no longer move this process between groups
         // Drop any signal the old group's death cascade left pending on the
         // survivor: each killed member's process_exit group-signals its
         // surviving members, so the exec'ing thread carries a SIGKILL aimed
@@ -1528,6 +1555,7 @@ static void exec_free_loader(Process *loader_proc)
     child->vmalist->head = loader_proc->vmalist->head;
     child->exec_entry = info.entry;
     child->exec_sp = sp;
+    child->execed = true;
 
     // The TLS state rides the handoff with the address space. The TCB was
     // written with the throwaway loader's pid; fix tid in place through
@@ -2595,7 +2623,17 @@ extern "C" uint64_t syscall_handler(uint64_t syscall_num, uint64_t arg1, uint64_
             return 0;
         }
         case SYS_KILL:
-            return static_cast<uint64_t>(sys_kill(arg1, (int)arg2));
+            return static_cast<uint64_t>(sys_kill(static_cast<int64_t>(arg1), (int)arg2));
+        case SYS_SETPGID:
+            return static_cast<uint64_t>(process_setpgid(arg1, arg2));
+        case SYS_SETSID:
+            return static_cast<uint64_t>(process_setsid());
+        case SYS_GETPGID:
+            return static_cast<uint64_t>(process_getpgid(arg1));
+        case SYS_GETSID:
+            return static_cast<uint64_t>(process_getsid(arg1));
+        case SYS_GETPGRP:
+            return static_cast<uint64_t>(process_getpgid(0));
         case SYS_FORK:
             return process_fork(frame);
         case SYS_EXIT:

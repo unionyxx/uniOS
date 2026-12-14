@@ -18,6 +18,11 @@
 #define SYS_DUP 32
 #define SYS_YIELD 24
 #define SYS_GETPID 39
+#define SYS_SETPGID 109
+#define SYS_SETSID 112
+#define SYS_GETPGID 121
+#define SYS_GETSID 124
+#define SYS_GETPGRP 132
 #define SYS_FORK 57
 #define SYS_EXEC 59
 #define SYS_EXIT 60

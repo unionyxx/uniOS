@@ -252,9 +252,34 @@ pid_t gettid(void)
     return (pid_t)syscall0(SYS_GETTID);
 }
 
+int setpgid(pid_t pid, pid_t pgid)
+{
+    return ret_int((int64_t)syscall2(SYS_SETPGID, (uint64_t)(int64_t)pid, (uint64_t)(int64_t)pgid));
+}
+
+pid_t getpgid(pid_t pid)
+{
+    return (pid_t)ret_int((int64_t)syscall1(SYS_GETPGID, (uint64_t)(int64_t)pid));
+}
+
+pid_t getpgrp(void)
+{
+    return (pid_t)ret_int((int64_t)syscall0(SYS_GETPGRP));
+}
+
+pid_t setsid(void)
+{
+    return (pid_t)ret_int((int64_t)syscall0(SYS_SETSID));
+}
+
+pid_t getsid(pid_t pid)
+{
+    return (pid_t)ret_int((int64_t)syscall1(SYS_GETSID, (uint64_t)(int64_t)pid));
+}
+
 pid_t getppid(void)
 {
-    return (pid_t)syscall0(SYS_GETPPID);
+    return (pid_t)ret_int((int64_t)syscall0(SYS_GETPPID));
 }
 
 pid_t waitpid(pid_t pid, int *status, int options)

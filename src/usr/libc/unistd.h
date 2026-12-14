@@ -35,6 +35,15 @@ int execlp(const char *file, const char *arg, ...);
 pid_t getpid(void);
 pid_t gettid(void);
 pid_t getppid(void);
+/* Process groups and sessions: a fork inherits both; setsid starts a session
+ * (a process group leader may not), setpgid moves the caller or a child of it
+ * that has not exec'd yet into a group of the caller's session. A pid of 0
+ * names the caller. */
+int setpgid(pid_t pid, pid_t pgid);
+pid_t getpgid(pid_t pid);
+pid_t getpgrp(void);
+pid_t setsid(void);
+pid_t getsid(pid_t pid);
 /* Status encoding and WUNTRACED-style options: see <sys/wait.h>. Blocking
  * waits fail with EINTR when a signal is delivered; retry the wait after
  * the handler runs. */

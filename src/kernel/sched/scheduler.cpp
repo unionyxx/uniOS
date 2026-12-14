@@ -2144,10 +2144,12 @@ bool g_ktest_fail_vma_list_alloc = false;
 
     child->pid = __atomic_fetch_add(&g_next_pid, 1, __ATOMIC_SEQ_CST);
     child->leader_pid = child->pid;
-    // A forked child leads its own process group inside the parent's session,
-    // and inherits the parent's identity, umask and working directory.
-    child->pgid = child->pid;
+    // A forked child stays in its parent's process group and session, and
+    // inherits the parent's identity, umask and working directory. Its
+    // parent may still move it to another group until it execs.
+    child->pgid = current_proc()->pgid;
     child->sid = current_proc()->sid;
+    child->execed = false;
     child->parent_pid = current_proc()->pid;
     child->uid = current_proc()->uid;
     child->gid = current_proc()->gid;
@@ -2766,6 +2768,7 @@ static void thread_create_unwind(Process *thread)
     thread->pgid = parent->pgid;
     thread->sid = parent->sid;
     thread->parent_pid = create_detached ? 0 : parent->pid;
+    thread->execed = parent->execed;
     thread->thread_detached = create_detached;
     thread->user_stack_lo = stack_lo;
     thread->user_stack_size = stack_size;
@@ -2971,6 +2974,130 @@ int process_set_cwd(Process *self, const char *path)
     spinlock_release(&g_sched_lock);
     interrupts_restore(flags);
     return 0;
+}
+
+int64_t process_setpgid(uint64_t pid, uint64_t pgid)
+{
+    Process *self = current_proc();
+    if (!self)
+        return -EPERM;
+    const uint64_t target_pid = pid != 0 ? pid : self->pid;
+
+    // Lookup, the rules and the rewrite under one lock hold: the target
+    // cannot exit and be reaped, and no member can appear or disappear,
+    // while its group is being changed.
+    const uint64_t flags = scheduler_big_lock_irqsave();
+    Process *target = process_find_by_pid_locked(target_pid);
+    if (!target) {
+        scheduler_big_unlock_irqrestore(flags);
+        return -ESRCH;
+    }
+
+    // The caller may move itself, or a child of its own that has not run
+    // exec yet: that is how a shell puts a freshly forked job into its
+    // own group. The target must stay in the caller's session.
+    const bool fresh_child = target->parent_pid == self->pid && !target->execed;
+    if (target_pid != self->pid && !fresh_child) {
+        scheduler_big_unlock_irqrestore(flags);
+        return -ESRCH;
+    }
+    if (target->sid != self->sid) {
+        scheduler_big_unlock_irqrestore(flags);
+        return -EPERM;
+    }
+
+    // 0 names the target itself. Any other group must already have a
+    // member in this session.
+    if (pgid == 0) {
+        pgid = target_pid;
+    } else if (pgid != target_pid) {
+        bool exists = false;
+        Process *scan = g_proc_list;
+        if (scan) {
+            do {
+                exists = scan->pgid == pgid && scan->sid == self->sid;
+                scan = scan->next;
+            } while (!exists && scan != g_proc_list);
+        }
+        if (!exists) {
+            scheduler_big_unlock_irqrestore(flags);
+            return -EPERM;
+        }
+    }
+
+    Process *scan = g_proc_list;
+    if (scan) {
+        do {
+            if (scan->leader_pid == target->leader_pid)
+                scan->pgid = pgid;
+            scan = scan->next;
+        } while (scan != g_proc_list);
+    }
+    scheduler_big_unlock_irqrestore(flags);
+    return 0;
+}
+
+[[nodiscard]] int64_t process_getpgid(uint64_t pid)
+{
+    Process *self = current_proc();
+    if (!self)
+        return -EPERM;
+    if (pid == 0)
+        return static_cast<int64_t>(self->pgid);
+
+    const uint64_t flags = scheduler_big_lock_irqsave();
+    Process *target = process_find_by_pid_locked(pid);
+    const int64_t pgid = target ? static_cast<int64_t>(target->pgid) : -ESRCH;
+    scheduler_big_unlock_irqrestore(flags);
+    return pgid;
+}
+
+[[nodiscard]] int64_t process_getsid(uint64_t pid)
+{
+    Process *self = current_proc();
+    if (!self)
+        return -EPERM;
+    if (pid == 0)
+        return static_cast<int64_t>(self->sid);
+
+    const uint64_t flags = scheduler_big_lock_irqsave();
+    Process *target = process_find_by_pid_locked(pid);
+    int64_t sid = -ESRCH;
+    if (target)
+        sid = target->sid == self->sid ? static_cast<int64_t>(target->sid) : -EPERM;
+    scheduler_big_unlock_irqrestore(flags);
+    return sid;
+}
+
+[[nodiscard]] int64_t process_setsid(void)
+{
+    Process *self = current_proc();
+    if (!self)
+        return -EPERM;
+
+    const uint64_t flags = scheduler_big_lock_irqsave();
+    // A process group leader keeps its group: POSIX refuses to make it a
+    // session leader as well. (A forked child is not a group leader, which
+    // is what lets a daemon call setsid right after forking.)
+    if (self->pgid == self->leader_pid) {
+        scheduler_big_unlock_irqrestore(flags);
+        return -EPERM;
+    }
+
+    // The session is named after the process; the group it starts is its own.
+    const uint64_t sid = self->leader_pid;
+    Process *scan = g_proc_list;
+    if (scan) {
+        do {
+            if (scan->leader_pid == sid) {
+                scan->sid = sid;
+                scan->pgid = sid;
+            }
+            scan = scan->next;
+        } while (scan != g_proc_list);
+    }
+    scheduler_big_unlock_irqrestore(flags);
+    return static_cast<int64_t>(sid);
 }
 
 int64_t sys_thread_detach(uint64_t tid)

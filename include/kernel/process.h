@@ -113,8 +113,9 @@ struct Process
 
     uint32_t gid;  // real, effective and saved group id (one id, like uid)
     mode_t umask;  // bits cleared from the mode of every created file
-    uint64_t pgid; // process group: the leader's pid, or the group it joined
-    uint64_t sid;  // session id
+    uint64_t pgid; // process group, inherited from the parent or set by setpgid
+    uint64_t sid;  // session id, inherited from the parent or started by setsid
+    bool execed;   // the image was replaced since the fork that made this process
 
     uint64_t cursor_x;
     uint64_t cursor_y;
@@ -225,6 +226,21 @@ int64_t sys_thread_detach(uint64_t tid);
 
 // Change the working directory of the caller's whole thread group.
 int process_set_cwd(Process *self, const char *path);
+
+// ---- Process groups and sessions -------------------------------------------------
+// Every thread of a group carries the group's pgid and sid. A fork inherits
+// both; setsid starts a session and setpgid moves the caller or a child of
+// it that has not exec'd yet into a group of the caller's session.
+
+// pid 0 names the caller; pgid 0 names the target itself. 0, or -errno.
+[[nodiscard]] int64_t process_setpgid(uint64_t pid, uint64_t pgid);
+// pid 0 names the caller. The group id, or -ESRCH.
+[[nodiscard]] int64_t process_getpgid(uint64_t pid);
+// pid 0 names the caller. The session id, or -ESRCH (-EPERM for another session).
+[[nodiscard]] int64_t process_getsid(uint64_t pid);
+// Makes the caller session and group leader, unless it already leads a
+// group. The new session id, or -EPERM.
+[[nodiscard]] int64_t process_setsid(void);
 
 // Wait for a joinable thread created by the caller and collect its 64-bit
 // exit value. Returns 0, or -errno (-ECHILD when tid is not a joinable child
