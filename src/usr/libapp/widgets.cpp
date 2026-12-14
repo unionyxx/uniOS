@@ -564,7 +564,9 @@ int widget_field_event(WidgetField *f, Rect rect, const Event *ev)
         return WIDGET_NONE;
     TextEdit *te = &f->edit;
 
-    if (event_clears_hover(ev)) {
+    // Losing window focus blurs; the pointer merely leaving the window only
+    // clears hover (keyboard focus and an active selection drag survive).
+    if (ev->type == EVT_UNFOCUS) {
         int changed = widget_hover_track(&f->hovered, rect, ev);
         f->dragging = false;
         if (f->focused) {
@@ -574,6 +576,8 @@ int widget_field_event(WidgetField *f, Rect rect, const Event *ev)
         }
         return changed;
     }
+    if (ev->type == EVT_MOUSE_LEAVE)
+        return widget_hover_track(&f->hovered, rect, ev);
 
     if (ev->type == EVT_MOUSE_MOVE) {
         int changed = gui_rect_is_empty(rect) ? WIDGET_NONE : widget_hover_track(&f->hovered, rect, ev);

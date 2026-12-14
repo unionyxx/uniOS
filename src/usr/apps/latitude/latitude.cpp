@@ -186,10 +186,14 @@ struct AppState
     HoverTarget hovered;
     char path_input[512];
     char search[96];
-    bool path_focused;
-    bool search_focused;
+    WidgetField path_field;   // bound to path_input
+    WidgetField search_field; // bound to search
 
     AppDoubleClick project_click;
+    // Editor multi-click tracking: double-click selects the word, triple the line.
+    uint64_t editor_click_ticks;
+    int editor_click_line;
+    int editor_click_count;
 
     // Transient interaction state: brief pressed flash for the toolbar
     // buttons and a two-step confirm before discarding unsaved changes.
@@ -577,15 +581,15 @@ static void sync_path_input(AppState *state)
 {
     if (!state || !state->buffer)
         return;
-    copy_cstr(state->path_input, sizeof(state->path_input), state->buffer->path);
+    widget_field_set(&state->path_field, state->buffer->path);
 }
 
 static void clear_field_focus(AppState *state)
 {
     if (!state)
         return;
-    state->path_focused = false;
-    state->search_focused = false;
+    state->path_field.focused = false;
+    state->search_field.focused = false;
 }
 
 static bool ensure_writable_storage(AppState *state, const char *path)
@@ -1166,6 +1170,88 @@ static void move_cursor(AppState *state, int line_delta, int col_delta, bool pre
     app_invalidate_all(state->app);
 }
 
+// Ctrl+arrow word movement, sharing the TextEdit word-boundary definition with
+// every single-line field. At a line edge it crosses into the neighbor line.
+static void move_cursor_word(AppState *state, int dir, bool extend)
+{
+    if (!state || !state->buffer)
+        return;
+    TextLine *line = current_line(state);
+    if (!line)
+        return;
+    if (extend && !selection_active(state)) {
+        state->anchor_line = state->cursor_line;
+        state->anchor_col = state->cursor_col;
+    }
+    int col = state->cursor_col;
+    if (dir < 0) {
+        if (col == 0) {
+            if (state->cursor_line > 0) {
+                state->cursor_line--;
+                col = state->buffer->lines[state->cursor_line].len;
+            }
+        } else {
+            col = (int)textedit_word_start(line->text, line->len, (size_t)col);
+        }
+    } else {
+        if (col >= line->len) {
+            if (state->cursor_line + 1 < state->buffer->line_count) {
+                state->cursor_line++;
+                col = 0;
+            }
+        } else {
+            col = (int)textedit_word_end(line->text, line->len, (size_t)col);
+        }
+    }
+    state->cursor_col = col;
+    state->desired_col = col;
+    if (!extend)
+        collapse_selection(state);
+    ensure_cursor_visible(state);
+    app_invalidate_all(state->app);
+}
+
+// Ctrl+Backspace / Ctrl+Delete word delete; at a line edge it joins lines like
+// the plain backspace/delete does.
+static void delete_word(AppState *state, int dir)
+{
+    if (!state || !state->buffer)
+        return;
+    if (selection_active(state)) {
+        delete_selection(state);
+        return;
+    }
+    TextLine *line = current_line(state);
+    if (!line)
+        return;
+    if (dir < 0) {
+        if (state->cursor_col == 0) {
+            backspace(state);
+            return;
+        }
+        size_t start = textedit_word_start(line->text, line->len, (size_t)state->cursor_col);
+        UndoEntry *edit = record_edit_begin(state, state->cursor_line, state->cursor_line, false);
+        line_delete_range(line, (int)start, state->cursor_col - (int)start);
+        record_edit_end(state, edit, 1);
+        state->cursor_col = (int)start;
+    } else {
+        if (state->cursor_col >= line->len) {
+            delete_forward(state);
+            return;
+        }
+        size_t end = textedit_word_end(line->text, line->len, (size_t)state->cursor_col);
+        UndoEntry *edit = record_edit_begin(state, state->cursor_line, state->cursor_line, false);
+        line_delete_range(line, state->cursor_col, (int)end - state->cursor_col);
+        record_edit_end(state, edit, 1);
+    }
+    state->desired_col = state->cursor_col;
+    collapse_selection(state);
+    mark_modified(state);
+    build_outline(state);
+    ensure_cursor_visible(state);
+    app_invalidate_all(state->app);
+}
+
 static void undo_free_entry(UndoEntry *e)
 {
     if (e && e->lines) {
@@ -1616,7 +1702,7 @@ static bool save_file(AppState *state)
 {
     if (!state || !state->buffer)
         return false;
-    if (state->path_focused && !set_buffer_path_from_input(state, false))
+    if (state->path_field.focused && !set_buffer_path_from_input(state, false))
         return false;
     if (!state->buffer->path[0]) {
         char default_path[512];
@@ -2453,10 +2539,10 @@ static uint32_t editor_bg()
     return dark ? 0xFF1A1A1Eu : 0xFFFFFFFFu;
 }
 
-// Translucent accent wash for the editor text selection.
+// Translucent accent wash for the editor text selection (shared with fields).
 static uint32_t editor_selection_color()
 {
-    return 0x55000000u | (g_gui_style.accent & 0x00FFFFFFu);
+    return gui_text_selection_color();
 }
 
 static int latitude_view_width(Surface *win)
@@ -2595,23 +2681,35 @@ static void draw_latitude(Surface *win, AppState *state, LatitudeRects *rects)
 
     int header_span = view_w - left_x;
     int search_w = min_int(gui_scaled_metric(210), max_int(gui_scaled_metric(120), header_span / 5));
-    if (state->search_focused)
+    if (state->search_field.focused)
         search_w = max_int(search_w, gui_scaled_metric(240));
     rects->search_field = gui_rect_make(view_w - right_pad - search_w, button_y, search_w, gui_app_control_h());
-    const char *search_value = (state->search[0] || state->search_focused) ? state->search : "Search";
-    gui_app_draw_text_field(win, rects->search_field.x, rects->search_field.y, rects->search_field.w,
-                            rects->search_field.h, search_value, state->search_focused, state->hovered == HOVER_SEARCH);
+    state->search_field.hovered = state->hovered == HOVER_SEARCH;
+    widget_field_draw(win, &state->search_field, rects->search_field.x, rects->search_field.y, rects->search_field.w,
+                      rects->search_field.h);
+    if (!state->search[0] && !state->search_field.focused) {
+        int ph_y = gui_align_text_y(gui_font_default(), rects->search_field.y, rects->search_field.h);
+        gui_draw_text_clipped(win, gui_font_default(), rects->search_field.x + gui_space_1(), ph_y,
+                              rects->search_field.w - gui_space_2(), "Search", g_gui_style.text_muted,
+                              g_gui_style.app_bg);
+    }
 
     // Center slot: the tab pill, or the path field while it is focused. The
     // window min width keeps this slot wide enough, so it always renders.
     int center_left = rects->reload_button.x + rects->reload_button.w + gui_space_2();
     int center_right = rects->search_field.x - gui_space_2();
     int center_w = center_right - center_left;
-    if (state->path_focused || state->path_input[0]) {
+    if (state->path_field.focused || state->path_input[0]) {
         rects->path_field = gui_rect_make(center_left, button_y, center_w, gui_app_control_h());
-        const char *path_value = (state->path_input[0] || state->path_focused) ? state->path_input : "File path";
-        gui_app_draw_text_field(win, rects->path_field.x, rects->path_field.y, rects->path_field.w, rects->path_field.h,
-                                path_value, state->path_focused, state->hovered == HOVER_PATH);
+        state->path_field.hovered = state->hovered == HOVER_PATH;
+        widget_field_draw(win, &state->path_field, rects->path_field.x, rects->path_field.y, rects->path_field.w,
+                          rects->path_field.h);
+        if (!state->path_input[0] && !state->path_field.focused) {
+            int ph_y = gui_align_text_y(gui_font_default(), rects->path_field.y, rects->path_field.h);
+            gui_draw_text_clipped(win, gui_font_default(), rects->path_field.x + gui_space_1(), ph_y,
+                                  rects->path_field.w - gui_space_2(), "File path", g_gui_style.text_muted,
+                                  g_gui_style.app_bg);
+        }
     } else {
         rects->path_field = gui_rect_make(0, 0, 0, 0);
         int tab_w = min_int(gui_scaled_metric(260), max_int(gui_scaled_metric(130), center_w));
@@ -3018,6 +3116,35 @@ static void click_editor(AppState *state, LatitudeRects *rects, int x, int y)
     state->desired_col = col;
     state->anchor_line = line;
     state->anchor_col = col;
+
+    // Multi-click: double selects the word at the click, triple the whole line.
+    uint64_t now = get_ticks();
+    if (state->editor_click_count >= 1 && line == state->editor_click_line && now - state->editor_click_ticks < 450)
+        state->editor_click_count++;
+    else
+        state->editor_click_count = 1;
+    state->editor_click_ticks = now;
+    state->editor_click_line = line;
+    TextLine &clicked = state->buffer->lines[line];
+    if (state->editor_click_count == 2) {
+        // Same word semantics as the single-line fields' double-click.
+        TextEdit word;
+        word.text = clicked.text;
+        word.capacity = clicked.len + 1;
+        word.len = clicked.len;
+        word.cursor = word.anchor = (size_t)col;
+        word.view = 0;
+        textedit_select_word(&word, (size_t)col);
+        state->anchor_col = (int)word.anchor;
+        state->cursor_col = (int)word.cursor;
+        state->desired_col = state->cursor_col;
+    } else if (state->editor_click_count >= 3) {
+        state->anchor_col = 0;
+        state->cursor_col = clicked.len;
+        state->desired_col = state->cursor_col;
+        state->editor_click_count = 0; // next click starts a fresh sequence
+    }
+
     state->selecting = true;
     state->focus = FOCUS_EDITOR;
     clear_field_focus(state);
@@ -3085,11 +3212,11 @@ static void commit_path_input_for_open(AppState *state)
     app_invalidate_all(state->app);
 }
 
-static void handle_path_key(AppState *state, uint8_t c)
+static void handle_path_key(AppState *state, const LatitudeRects *rects, const Event *ev)
 {
     if (!state)
         return;
-    size_t len = strlen(state->path_input);
+    const uint8_t c = (uint8_t)ev->key.c;
     if (c == 19) { // Ctrl+S
         if (set_buffer_path_from_input(state, false))
             save_file(state);
@@ -3097,19 +3224,18 @@ static void handle_path_key(AppState *state, uint8_t c)
     }
     if (c == '\n' || c == '\r') {
         commit_path_input_for_open(state);
-    } else if (c == 27) {
+        return;
+    }
+    if (c == 27) {
         sync_path_input(state);
         clear_field_focus(state);
         state->focus = FOCUS_EDITOR;
         app_invalidate_all(state->app);
-    } else if ((c == '\b' || c == 127) && len > 0) {
-        state->path_input[len - 1] = '\0';
-        app_invalidate_all(state->app);
-    } else if (c >= 32 && c <= 126 && len + 1 < sizeof(state->path_input)) {
-        state->path_input[len] = (char)c;
-        state->path_input[len + 1] = '\0';
-        app_invalidate_all(state->app);
+        return;
     }
+    // Full editing (caret, selection, clipboard, word ops) via the shared field.
+    if (widget_field_event(&state->path_field, rects->path_field, ev) & WIDGET_CHANGED)
+        app_invalidate_all(state->app);
 }
 
 static void move_project_selection(AppState *state, int delta)
@@ -3138,24 +3264,24 @@ static void move_project_selection(AppState *state, int delta)
 
 static void latitude_handle_menu_command(AppState *state, uint32_t cmd);
 
-static void handle_key(AppState *state, uint8_t c)
+static void handle_key(AppState *state, const LatitudeRects *rects, const Event *ev)
 {
-    if (!state || !state->buffer || c == 0)
+    if (!state || !state->buffer || ev->key.c == 0)
         return;
+    const uint8_t c = (uint8_t)ev->key.c;
 
-    if (state->path_focused) {
-        handle_path_key(state, c);
+    if (state->path_field.focused) {
+        handle_path_key(state, rects, ev);
         return;
     }
 
-    if (state->search_focused) {
-        size_t len = strlen(state->search);
+    if (state->search_field.focused) {
         if (c == 19) { // Ctrl+S
             save_file(state);
         } else if (c == 12) { // Ctrl+L
             sync_path_input(state);
-            state->path_focused = true;
-            state->search_focused = false;
+            state->path_field.focused = true;
+            state->search_field.focused = false;
             state->focus = FOCUS_PATH;
             app_invalidate_all(state->app);
         } else if (c == '\n' || c == '\r') {
@@ -3164,12 +3290,7 @@ static void handle_key(AppState *state, uint8_t c)
             clear_field_focus(state);
             state->focus = FOCUS_EDITOR;
             app_invalidate_all(state->app);
-        } else if ((c == '\b' || c == 127) && len > 0) {
-            state->search[len - 1] = '\0';
-            app_invalidate_all(state->app);
-        } else if (c >= 32 && c <= 126 && len + 1 < sizeof(state->search)) {
-            state->search[len] = (char)c;
-            state->search[len + 1] = '\0';
+        } else if (widget_field_event(&state->search_field, rects->search_field, ev) & WIDGET_CHANGED) {
             app_invalidate_all(state->app);
         }
         return;
@@ -3184,16 +3305,17 @@ static void handle_key(AppState *state, uint8_t c)
         return;
     }
     if (c == 6) { // Ctrl+F
-        state->path_focused = false;
-        state->search_focused = true;
+        state->path_field.focused = false;
+        state->search_field.focused = true;
         state->focus = FOCUS_SEARCH;
+        textedit_select_all(&state->search_field.edit); // typing replaces the old query
         app_invalidate_all(state->app);
         return;
     }
     if (c == 12) { // Ctrl+L
         sync_path_input(state);
-        state->path_focused = true;
-        state->search_focused = false;
+        state->path_field.focused = true;
+        state->search_field.focused = false;
         state->focus = FOCUS_PATH;
         app_invalidate_all(state->app);
         return;
@@ -3207,10 +3329,7 @@ static void handle_key(AppState *state, uint8_t c)
     if (state->focus == FOCUS_EDITOR) {
         // Route the standard edit shortcuts through the shared command
         // handler so menu and keyboard paths stay in one place.
-        Event key_ev = {};
-        key_ev.type = EVT_KEY_DOWN;
-        key_ev.key.c = (char)c;
-        uint32_t cmd = app_edit_shortcut(&key_ev);
+        uint32_t cmd = app_edit_shortcut(ev);
         if (cmd != 0) {
             latitude_handle_menu_command(state, cmd);
             return;
@@ -3239,7 +3358,7 @@ static void handle_key(AppState *state, uint8_t c)
     }
 
     bool extend = (c == KEY_SHIFT_UP || c == KEY_SHIFT_DOWN || c == KEY_SHIFT_LEFT || c == KEY_SHIFT_RIGHT ||
-                   c == KEY_SHIFT_HOME || c == KEY_SHIFT_END);
+                   c == KEY_SHIFT_HOME || c == KEY_SHIFT_END || c == KEY_CTRL_SHIFT_LEFT || c == KEY_CTRL_SHIFT_RIGHT);
     if (extend && !selection_active(state)) {
         state->anchor_line = state->cursor_line;
         state->anchor_col = state->cursor_col;
@@ -3291,6 +3410,28 @@ static void handle_key(AppState *state, uint8_t c)
         move_cursor(state, -max_int(1, state->visible_lines - 1), 0, true);
     } else if (c == KEY_PAGEDOWN) {
         move_cursor(state, max_int(1, state->visible_lines - 1), 0, true);
+    } else if (c == KEY_CTRL_LEFT || c == KEY_CTRL_SHIFT_LEFT) {
+        move_cursor_word(state, -1, c == KEY_CTRL_SHIFT_LEFT);
+    } else if (c == KEY_CTRL_RIGHT || c == KEY_CTRL_SHIFT_RIGHT) {
+        move_cursor_word(state, 1, c == KEY_CTRL_SHIFT_RIGHT);
+    } else if (c == KEY_CTRL_HOME) {
+        state->cursor_line = 0;
+        state->cursor_col = 0;
+        state->desired_col = 0;
+        collapse_selection(state);
+        ensure_cursor_visible(state);
+        app_invalidate_all(state->app);
+    } else if (c == KEY_CTRL_END) {
+        state->cursor_line = state->buffer->line_count - 1;
+        state->cursor_col = state->buffer->lines[state->cursor_line].len;
+        state->desired_col = state->cursor_col;
+        collapse_selection(state);
+        ensure_cursor_visible(state);
+        app_invalidate_all(state->app);
+    } else if (c == KEY_CTRL_BACKSPACE) {
+        delete_word(state, -1);
+    } else if (c == KEY_CTRL_DELETE) {
+        delete_word(state, 1);
     } else if (c == KEY_DELETE) {
         if (selection_active(state)) {
             delete_selection(state);
@@ -3564,6 +3705,17 @@ static void latitude_event(App *app, const Event *ev)
                 drag_editor(state, rects, ev->mouse.x, ev->mouse.y);
                 break;
             }
+            // Header field selection drags extend while the button is held.
+            if (state->path_field.dragging) {
+                if (widget_field_event(&state->path_field, rects->path_field, ev) & WIDGET_CHANGED)
+                    app_invalidate_all(state->app);
+                break;
+            }
+            if (state->search_field.dragging) {
+                if (widget_field_event(&state->search_field, rects->search_field, ev) & WIDGET_CHANGED)
+                    app_invalidate_all(state->app);
+                break;
+            }
             // Sidebar scrollbar thumb drag / hover.
             int sb_rc = widget_scroll_view_event(&state->project_scroll, ev) |
                         widget_scroll_view_event(&state->outline_scroll, ev);
@@ -3600,6 +3752,10 @@ static void latitude_event(App *app, const Event *ev)
                 state->selecting = false;
                 app_invalidate_all(state->app);
             }
+            if (state->path_field.dragging)
+                widget_field_event(&state->path_field, rects->path_field, ev);
+            if (state->search_field.dragging)
+                widget_field_event(&state->search_field, rects->search_field, ev);
             break;
         }
 
@@ -3668,7 +3824,7 @@ static void latitude_event(App *app, const Event *ev)
                     new_file(state);
                 }
             } else if (target == HOVER_SAVE) {
-                bool path_ok = !state->path_focused || set_buffer_path_from_input(state, false);
+                bool path_ok = !state->path_field.focused || set_buffer_path_from_input(state, false);
                 clear_field_focus(state);
                 state->button_pressed = 2;
                 state->button_pressed_ticks = get_ticks();
@@ -3698,16 +3854,18 @@ static void latitude_event(App *app, const Event *ev)
                 // Clicking the already-focused path field must keep the
                 // user's in-progress edits (place the caret, do not re-copy
                 // the buffer path over the field).
-                if (!state->path_focused)
+                if (!state->path_field.focused)
                     sync_path_input(state);
-                state->path_focused = true;
-                state->search_focused = false;
+                state->path_field.focused = true;
+                state->search_field.focused = false;
                 state->focus = FOCUS_PATH;
+                widget_field_event(&state->path_field, rects->path_field, ev);
                 app_invalidate_all(state->app);
             } else if (target == HOVER_SEARCH) {
-                state->path_focused = false;
-                state->search_focused = true;
+                state->path_field.focused = false;
+                state->search_field.focused = true;
                 state->focus = FOCUS_SEARCH;
+                widget_field_event(&state->search_field, rects->search_field, ev);
                 app_invalidate_all(state->app);
             } else if (target == HOVER_PROJECT_ROW && state->project_hovered >= 0) {
                 uint64_t now = get_ticks();
@@ -3736,7 +3894,7 @@ static void latitude_event(App *app, const Event *ev)
                     app_invalidate_all(state->app);
                 break;
             }
-            handle_key(state, (uint8_t)ev->key.c);
+            handle_key(state, rects, ev);
             break;
         }
 
@@ -3752,6 +3910,8 @@ extern "C" int main()
     TextBuffer *buffer = &lat.buffer;
 
     state->buffer = buffer;
+    widget_field_init(&state->path_field, state->path_input, sizeof(state->path_input));
+    widget_field_init(&state->search_field, state->search, sizeof(state->search));
     state->project_selected = -1;
     state->project_hovered = -1;
     state->outline_hovered = -1;
