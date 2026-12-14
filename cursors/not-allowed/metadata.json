@@ -1,8 +1,8 @@
 [
     {
         "filename": "not-allowed.svg",
-        "hotspot_x": 7,
-        "hotspot_y": 4,
+        "hotspot_x": 12,
+        "hotspot_y": 12,
         "nominal_size": 24
     }
 ]

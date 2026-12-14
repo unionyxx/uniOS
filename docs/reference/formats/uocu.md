@@ -64,12 +64,15 @@ Cursor files are staged under:
 
 ## Generation
 
-Cursor source SVG files and metadata live under `cursors/`:
+Cursor source SVG files and metadata live under `cursors/`, one directory per cursor. Each SVG uses a 256×256 `viewBox` and two colors: `#000000` for the base and `#FFFFFF` for the outline. Hotspots in `metadata.json` are in 24 px grid units and scale with the rendered size.
+
+Shadows are ordinary SVG drop-shadow filters (the `feOffset`/`feGaussianBlur`/`feColorMatrix` chain Figma exports, or `feDropShadow`). Neither QtSvg nor CairoSVG renders filters, so `cursor_rasterize.py` rasterizes each shadow's source shape, blurs and offsets it, and composites it behind its layer in paint order. Any other filter is rejected.
 
 ```sh
 python3 tools/cursor_rasterize.py \
     --source-root cursors \
-    --output-root rootfs/usr/share/cursors
+    --output-root rootfs/usr/share/cursors \
+    --sizes 16 20 24 32 40 48 64
 ```
 
 Generated binaries are committed; keep binaries and sources in sync in the same change.

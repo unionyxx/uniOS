@@ -1,8 +1,8 @@
 [
     {
         "filename": "text.svg",
-        "hotspot_x": 11,
-        "hotspot_y": 10,
+        "hotspot_x": 10,
+        "hotspot_y": 12,
         "nominal_size": 24
     }
 ]
