@@ -881,7 +881,7 @@ void hda_play(uint8_t *data, uint32_t size)
     hda_begin_playback();
 }
 
-void hda_stream_start(uint32_t (*refill)(uint8_t *dst, uint32_t len))
+void hda_stream_start(uint32_t (*refill)(uint8_t *dst, uint32_t len, bool *drained))
 {
     if (!hda_info.is_initialized) {
         DEBUG_ERROR("hd audio device is not initialized");
@@ -911,16 +911,17 @@ void hda_stream_start(uint32_t (*refill)(uint8_t *dst, uint32_t len))
     hda_info.played_bytes = 0;
 
     // Pre-fill the whole DMA ring through the callback so playback starts
-    // with real data instead of a ring of silence.
+    // with real data instead of a ring of silence. Underrun gaps count as
+    // supplied playback; only the trailing silence after a true drain does
+    // not, so the stop position lands on the last real byte.
     uint8_t *ring = (uint8_t *)hda_info.sound_buffers_dma.virt;
     for (uint32_t i = 0; i < HDA_BUFFER_ENTRY_COUNT; i++) {
         uint8_t *dst = ring + (uint64_t)i * HDA_BUFFER_ENTRY_SOUND_BUFFER_SIZE;
-        uint32_t got = refill(dst, HDA_BUFFER_ENTRY_SOUND_BUFFER_SIZE);
-        if (got < HDA_BUFFER_ENTRY_SOUND_BUFFER_SIZE) {
-            memset(dst + got, 0, HDA_BUFFER_ENTRY_SOUND_BUFFER_SIZE - got);
+        bool drained = false;
+        uint32_t got = refill(dst, HDA_BUFFER_ENTRY_SOUND_BUFFER_SIZE, &drained);
+        hda_info.stream_valid_bytes += drained ? got : HDA_BUFFER_ENTRY_SOUND_BUFFER_SIZE;
+        if (drained)
             hda_info.stream_exhausted = true;
-        }
-        hda_info.stream_valid_bytes += got;
     }
 
     hda_begin_playback();
@@ -1023,12 +1024,12 @@ void hda_stop()
 static void hda_refill_entry(uint8_t *dst, uint32_t src_offset)
 {
     if (hda_info.stream_mode) {
-        uint32_t got = hda_info.stream_refill ? hda_info.stream_refill(dst, HDA_BUFFER_ENTRY_SOUND_BUFFER_SIZE) : 0;
-        if (got < HDA_BUFFER_ENTRY_SOUND_BUFFER_SIZE) {
-            memset(dst + got, 0, HDA_BUFFER_ENTRY_SOUND_BUFFER_SIZE - got);
+        bool drained = false;
+        uint32_t got =
+            hda_info.stream_refill ? hda_info.stream_refill(dst, HDA_BUFFER_ENTRY_SOUND_BUFFER_SIZE, &drained) : 0;
+        hda_info.stream_valid_bytes += drained ? got : HDA_BUFFER_ENTRY_SOUND_BUFFER_SIZE;
+        if (drained)
             hda_info.stream_exhausted = true;
-        }
-        hda_info.stream_valid_bytes += got;
         return;
     }
     sound_fill_dma_buffer(dst, hda_info.sound_data, hda_info.sound_data_size, src_offset,
@@ -1055,33 +1056,27 @@ void hda_poll()
         return;
     }
 
-    // Get current stream position directly (inline for speed)
+    // Get current stream position directly (inline for speed). A garbage
+    // position must not run the refill loop past the ring.
+    constexpr uint32_t ring_bytes = HDA_BUFFER_ENTRY_COUNT * HDA_BUFFER_ENTRY_SOUND_BUFFER_SIZE;
     uint32_t stream_pos = mmio_read32((void *)(hda_info.output_stream + HDA_STREAM_DESCRIPTOR_BUFFER_ENTRY_POSITION));
-    uint32_t stream_curr_buffer_entry = stream_pos / HDA_BUFFER_ENTRY_SOUND_BUFFER_SIZE;
+    if (stream_pos >= ring_bytes)
+        stream_pos %= ring_bytes;
+    uint32_t hw_entry = stream_pos / HDA_BUFFER_ENTRY_SOUND_BUFFER_SIZE;
 
-    // Reset current buffer entry and increase offset if sound card moved back to first entry.
-    if (stream_curr_buffer_entry == 0 && hda_info.current_buffer_entry > 0) {
-        hda_info.current_buffer_entry = 0;
-        hda_info.buffer_entry_offset++;
-
-        uint32_t src_offset = HDA_BUFFER_ENTRY_SOUND_BUFFER_SIZE *
-                              (HDA_BUFFER_ENTRY_COUNT * hda_info.buffer_entry_offset + (HDA_BUFFER_ENTRY_COUNT - 1));
-        uint8_t *dst = (uint8_t *)(hda_info.sound_buffers_dma.virt +
-                                   (HDA_BUFFER_ENTRY_SOUND_BUFFER_SIZE * (HDA_BUFFER_ENTRY_COUNT - 1)));
-        hda_refill_entry(dst, src_offset);
-    }
-
-    // Refill previous buffer with fresh data.
-    if (stream_pos > (HDA_BUFFER_ENTRY_SOUND_BUFFER_SIZE * (hda_info.current_buffer_entry + 1))) {
+    // Refill every entry the card consumed since the previous poll, not just
+    // one: a delayed poll (busy system) must catch up across the ring wrap
+    // instead of leaving stale entries behind to be replayed.
+    while (hda_info.current_buffer_entry != hw_entry) {
+        uint32_t entry = hda_info.current_buffer_entry;
         uint32_t src_offset =
-            HDA_BUFFER_ENTRY_SOUND_BUFFER_SIZE *
-            (HDA_BUFFER_ENTRY_COUNT * (hda_info.buffer_entry_offset + 1) + hda_info.current_buffer_entry);
-        uint8_t *dst = (uint8_t *)(hda_info.sound_buffers_dma.virt +
-                                   (HDA_BUFFER_ENTRY_SOUND_BUFFER_SIZE * hda_info.current_buffer_entry));
+            HDA_BUFFER_ENTRY_SOUND_BUFFER_SIZE * (HDA_BUFFER_ENTRY_COUNT * (hda_info.buffer_entry_offset + 1) + entry);
+        uint8_t *dst =
+            (uint8_t *)(hda_info.sound_buffers_dma.virt + ((uint64_t)HDA_BUFFER_ENTRY_SOUND_BUFFER_SIZE * entry));
         hda_refill_entry(dst, src_offset);
-
-        // Now we can move to next entry.
-        hda_info.current_buffer_entry++;
+        hda_info.current_buffer_entry = (entry + 1) & (HDA_BUFFER_ENTRY_COUNT - 1u);
+        if (hda_info.current_buffer_entry == 0)
+            hda_info.buffer_entry_offset++;
     }
 
     hda_info.played_bytes =

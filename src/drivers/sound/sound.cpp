@@ -345,24 +345,34 @@ void stream_push_bytes(const uint8_t *src, uint32_t len)
 }
 
 // BDL refill callback handed to the card drivers. Runs from sound_poll().
-uint32_t stream_refill(uint8_t *dst, uint32_t len)
+// Copies what the ring holds and pads the rest with silence. *drained is
+// set only when the writer promised EOF and the ring is now empty: a short
+// return on a live stream is a transient underrun, not the end, and the
+// card must keep clocking (the silence gap counts as supplied playback).
+uint32_t stream_refill(uint8_t *dst, uint32_t len, bool *drained)
 {
     uint64_t flags = spinlock_acquire_irqsave(&g_stream.lock);
-    if (!g_stream.open || !g_stream.ring || g_stream.count == 0) {
-        spinlock_release_irqrestore(&g_stream.lock, flags);
-        return 0;
+    uint32_t take = 0;
+    bool end_of_source = false;
+    if (g_stream.open && g_stream.ring) {
+        take = g_stream.count < len ? g_stream.count : len;
+        uint32_t tail = STREAM_RING_SIZE - g_stream.read_pos;
+        uint32_t first = tail < take ? tail : take;
+        kstring::memcpy(dst, g_stream.ring + g_stream.read_pos, first);
+        if (take > first)
+            kstring::memcpy(dst + first, g_stream.ring, take - first);
+        g_stream.read_pos = (g_stream.read_pos + take) % STREAM_RING_SIZE;
+        g_stream.count -= take;
+        end_of_source = g_stream.ended && g_stream.count == 0;
     }
-    uint32_t take = g_stream.count < len ? g_stream.count : len;
-    uint32_t tail = STREAM_RING_SIZE - g_stream.read_pos;
-    uint32_t first = tail < take ? tail : take;
-    kstring::memcpy(dst, g_stream.ring + g_stream.read_pos, first);
-    if (take > first)
-        kstring::memcpy(dst + first, g_stream.ring, take - first);
-    g_stream.read_pos = (g_stream.read_pos + take) % STREAM_RING_SIZE;
-    g_stream.count -= take;
     spinlock_release_irqrestore(&g_stream.lock, flags);
+    if (take < len)
+        kstring::memset(dst + take, 0, len - take);
+    if (drained)
+        *drained = end_of_source;
     // Consuming data frees ring space; unblock writers.
-    scheduler_wake_all(&g_stream.space_wait);
+    if (take > 0)
+        scheduler_wake_all(&g_stream.space_wait);
     return take;
 }
 

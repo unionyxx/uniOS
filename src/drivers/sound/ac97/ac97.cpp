@@ -371,7 +371,7 @@ void ac97_play(uint8_t *data, uint32_t size)
     ac97_begin_playback();
 }
 
-void ac97_stream_start(uint32_t (*refill)(uint8_t *dst, uint32_t len))
+void ac97_stream_start(uint32_t (*refill)(uint8_t *dst, uint32_t len, bool *drained))
 {
     if (!ac97_info.is_initialized) {
         DEBUG_ERROR("ac97 device is not initialized");
@@ -401,16 +401,17 @@ void ac97_stream_start(uint32_t (*refill)(uint8_t *dst, uint32_t len))
     ac97_info.played_bytes = 0;
 
     // Pre-fill the whole DMA ring through the callback so playback starts
-    // with real data instead of a ring of silence.
+    // with real data instead of a ring of silence. Underrun gaps count as
+    // supplied playback; only the trailing silence after a true drain does
+    // not, so the stop position lands on the last real byte.
     uint8_t *ring = (uint8_t *)ac97_info.sound_buffers_dma.virt;
     for (uint32_t i = 0; i < AC97_BUFFER_ENTRY_COUNT; i++) {
         uint8_t *dst = ring + (uint64_t)i * AC97_BUFFER_ENTRY_SOUND_BUFFER_SIZE;
-        uint32_t got = refill(dst, AC97_BUFFER_ENTRY_SOUND_BUFFER_SIZE);
-        if (got < AC97_BUFFER_ENTRY_SOUND_BUFFER_SIZE) {
-            memset(dst + got, 0, AC97_BUFFER_ENTRY_SOUND_BUFFER_SIZE - got);
+        bool drained = false;
+        uint32_t got = refill(dst, AC97_BUFFER_ENTRY_SOUND_BUFFER_SIZE, &drained);
+        ac97_info.stream_valid_bytes += drained ? got : AC97_BUFFER_ENTRY_SOUND_BUFFER_SIZE;
+        if (drained)
             ac97_info.stream_exhausted = true;
-        }
-        ac97_info.stream_valid_bytes += got;
     }
 
     ac97_begin_playback();
@@ -503,12 +504,12 @@ void ac97_stop()
 static void ac97_refill_entry(uint8_t *dst, uint32_t src_offset)
 {
     if (ac97_info.stream_mode) {
-        uint32_t got = ac97_info.stream_refill ? ac97_info.stream_refill(dst, AC97_BUFFER_ENTRY_SOUND_BUFFER_SIZE) : 0;
-        if (got < AC97_BUFFER_ENTRY_SOUND_BUFFER_SIZE) {
-            memset(dst + got, 0, AC97_BUFFER_ENTRY_SOUND_BUFFER_SIZE - got);
+        bool drained = false;
+        uint32_t got =
+            ac97_info.stream_refill ? ac97_info.stream_refill(dst, AC97_BUFFER_ENTRY_SOUND_BUFFER_SIZE, &drained) : 0;
+        ac97_info.stream_valid_bytes += drained ? got : AC97_BUFFER_ENTRY_SOUND_BUFFER_SIZE;
+        if (drained)
             ac97_info.stream_exhausted = true;
-        }
-        ac97_info.stream_valid_bytes += got;
         return;
     }
     sound_fill_dma_buffer(dst, ac97_info.sound_data, ac97_info.sound_data_size, src_offset,
@@ -536,38 +537,29 @@ void ac97_poll()
     }
 
     // Get current stream position (between buffer entries) and buffer entry.
+    // A garbage position must not run the refill loop past the ring.
+    constexpr uint32_t ring_bytes = AC97_BUFFER_ENTRY_COUNT * AC97_BUFFER_ENTRY_SOUND_BUFFER_SIZE;
     uint32_t stream_pos = ac97_get_stream_position();
-    uint32_t stream_curr_buffer_entry = inb(ac97_info.nabm + AC97_NABM_PCM_OUT_CURRENTLY_PROCESSED_ENTRY);
+    if (stream_pos >= ring_bytes)
+        stream_pos %= ring_bytes;
+    uint32_t hw_entry = stream_pos / AC97_BUFFER_ENTRY_SOUND_BUFFER_SIZE;
 
-    // Update last valid buffer entry.
-    outb(ac97_info.nabm + AC97_NABM_PCM_OUT_LAST_VALID_ENTRY,
-         (stream_curr_buffer_entry - 1) & (AC97_BUFFER_ENTRY_COUNT - 1));
+    // Keep the last valid index one behind the card so DMA never parks.
+    outb(ac97_info.nabm + AC97_NABM_PCM_OUT_LAST_VALID_ENTRY, (hw_entry - 1) & (AC97_BUFFER_ENTRY_COUNT - 1u));
 
-    stream_curr_buffer_entry = stream_pos / AC97_BUFFER_ENTRY_SOUND_BUFFER_SIZE;
-
-    // Reset current buffer entry and increase offset if sound card moved back to first entry.
-    if (stream_curr_buffer_entry == 0 && ac97_info.current_buffer_entry > 0) {
-        ac97_info.current_buffer_entry = 0;
-        ac97_info.buffer_entry_offset++;
-
+    // Refill every entry the card consumed since the previous poll, not just
+    // one: a delayed poll (busy system) must catch up across the ring wrap
+    // instead of leaving stale entries behind to be replayed.
+    while (ac97_info.current_buffer_entry != hw_entry) {
+        uint32_t entry = ac97_info.current_buffer_entry;
         uint32_t src_offset = AC97_BUFFER_ENTRY_SOUND_BUFFER_SIZE *
-                              (AC97_BUFFER_ENTRY_COUNT * ac97_info.buffer_entry_offset + (AC97_BUFFER_ENTRY_COUNT - 1));
-        uint8_t *dst = (uint8_t *)(ac97_info.sound_buffers_dma.virt +
-                                   (AC97_BUFFER_ENTRY_SOUND_BUFFER_SIZE * (AC97_BUFFER_ENTRY_COUNT - 1)));
+                              (AC97_BUFFER_ENTRY_COUNT * (ac97_info.buffer_entry_offset + 1) + entry);
+        uint8_t *dst =
+            (uint8_t *)(ac97_info.sound_buffers_dma.virt + ((uint64_t)AC97_BUFFER_ENTRY_SOUND_BUFFER_SIZE * entry));
         ac97_refill_entry(dst, src_offset);
-    }
-
-    // Refill previous buffer with fresh data.
-    if (stream_pos > (AC97_BUFFER_ENTRY_SOUND_BUFFER_SIZE * (ac97_info.current_buffer_entry + 1))) {
-        uint32_t src_offset =
-            AC97_BUFFER_ENTRY_SOUND_BUFFER_SIZE *
-            (AC97_BUFFER_ENTRY_COUNT * (ac97_info.buffer_entry_offset + 1) + ac97_info.current_buffer_entry);
-        uint8_t *dst = (uint8_t *)(ac97_info.sound_buffers_dma.virt +
-                                   (AC97_BUFFER_ENTRY_SOUND_BUFFER_SIZE * ac97_info.current_buffer_entry));
-        ac97_refill_entry(dst, src_offset);
-
-        // Now we can move to next entry.
-        ac97_info.current_buffer_entry++;
+        ac97_info.current_buffer_entry = (entry + 1) & (AC97_BUFFER_ENTRY_COUNT - 1u);
+        if (ac97_info.current_buffer_entry == 0)
+            ac97_info.buffer_entry_offset++;
     }
 
     ac97_info.played_bytes =

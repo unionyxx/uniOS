@@ -92,9 +92,12 @@ struct Ac97Device
     // Streaming playback: the dispatcher feeds PCM incrementally through
     // stream_refill instead of one big sound_data buffer.
     bool stream_mode;
-    uint32_t (*stream_refill)(uint8_t *dst, uint32_t len); // returns bytes supplied (< len = source draining)
-    uint32_t stream_valid_bytes;                           // real data bytes fed so far (rest is silence)
-    bool stream_exhausted;                                 // source drained; stop once valid bytes consumed
+    // Returns real bytes supplied; the callback pads the rest with silence.
+    // *drained marks the true end of the source (EOF promised, ring empty);
+    // a short return without it is a transient underrun the card plays through.
+    uint32_t (*stream_refill)(uint8_t *dst, uint32_t len, bool *drained);
+    uint32_t stream_valid_bytes; // playback bytes supplied (real data + underrun gaps, not trailing silence)
+    bool stream_exhausted;       // source drained; stop once valid bytes consumed
 };
 
 bool ac97_is_initialized();
@@ -116,8 +119,8 @@ void ac97_play_pcm_file(const char *filename);
 
 void ac97_play(uint8_t *data, uint32_t size);
 // Streaming variant: DMA ring is filled (and refilled) through `refill`.
-// The ring is pre-filled at start; a short return from `refill` pads silence.
-void ac97_stream_start(uint32_t (*refill)(uint8_t *dst, uint32_t len));
+// The ring is pre-filled at start; the callback pads silence itself.
+void ac97_stream_start(uint32_t (*refill)(uint8_t *dst, uint32_t len, bool *drained));
 void ac97_resume();
 void ac97_pause();
 void ac97_stop();
