@@ -17,10 +17,13 @@ void mark_cursor_transition_damage(int old_x, int old_y, GuiCursorKind old_kind,
     DirtyRect orct = {}, nrect = {};
     gui_get_cursor_bounds(old_kind, old_x, old_y, &orct.x, &orct.y, &orct.w, &orct.h);
     gui_get_cursor_bounds(new_kind, new_x, new_y, &nrect.x, &nrect.y, &nrect.w, &nrect.h);
-    enqueue_damage_rect(orct.x - CURSOR_DAMAGE_PAD, orct.y - CURSOR_DAMAGE_PAD, orct.w + CURSOR_DAMAGE_PAD * 2,
-                        orct.h + CURSOR_DAMAGE_PAD * 2);
-    enqueue_damage_rect(nrect.x - CURSOR_DAMAGE_PAD, nrect.y - CURSOR_DAMAGE_PAD, nrect.w + CURSOR_DAMAGE_PAD * 2,
-                        nrect.h + CURSOR_DAMAGE_PAD * 2);
+    // The cursor draws strictly inside these bounds, and the software-cursor
+    // erase paths (previous-frame rect, identity-alias baked rect) already use
+    // the same exact bounds. Padding here only inflated the recomposed and
+    // copied area (~78% more pixels for the default 24px cursor), so damage the
+    // exact rects.
+    enqueue_damage_rect(orct.x, orct.y, orct.w, orct.h);
+    enqueue_damage_rect(nrect.x, nrect.y, nrect.w, nrect.h);
 }
 
 static void clear_move_target_with_leave()

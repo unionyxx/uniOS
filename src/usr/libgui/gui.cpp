@@ -3657,7 +3657,9 @@ static int cursor_pick_asset_size_index(const CursorAssetDescriptor *descriptor)
         int distance = target_size - k_cursor_asset_sizes[i];
         if (distance < 0)
             distance = -distance;
-        if (distance < best_distance) {
+        // Ties go to the larger size, matching uocu_select_entry's tie-break, so
+        // the bounds reported before the asset loads equal the size actually drawn.
+        if (distance <= best_distance) {
             best_distance = distance;
             best_index = i;
         }
@@ -3804,28 +3806,6 @@ static void draw_cursor_bitmap(Surface *s, int32_t x, int32_t y, const uint8_t d
     }
 }
 
-static inline uint32_t blend_premultiplied_over_opaque(uint32_t dst, uint32_t src)
-{
-    uint32_t alpha = src >> 24;
-    if (alpha == 0)
-        return dst;
-    if (alpha == 255)
-        return 0xFF000000u | (src & 0x00FFFFFFu);
-
-    uint32_t inv = 255u - alpha;
-    uint32_t dr = (dst >> 16) & 0xFFu;
-    uint32_t dg = (dst >> 8) & 0xFFu;
-    uint32_t db = dst & 0xFFu;
-    uint32_t sr = (src >> 16) & 0xFFu;
-    uint32_t sg = (src >> 8) & 0xFFu;
-    uint32_t sb = src & 0xFFu;
-
-    uint32_t r = sr + (dr * inv + 127u) / 255u;
-    uint32_t g = sg + (dg * inv + 127u) / 255u;
-    uint32_t b = sb + (db * inv + 127u) / 255u;
-    return 0xFF000000u | (r << 16) | (g << 8) | b;
-}
-
 static void draw_cursor_surface(Surface *s, int32_t x, int32_t y, const Surface *cursor)
 {
     if (!s || !s->buffer || !cursor || !cursor->buffer)
@@ -3842,20 +3822,16 @@ static void draw_cursor_surface(Surface *s, int32_t x, int32_t y, const Surface 
     int32_t end_row = (y + cursor_h > (int32_t)s->height) ? ((int32_t)s->height - y) : cursor_h;
     uint32_t dst_stride = s->pitch / 4;
     uint32_t src_stride = cursor->pitch / 4;
+    uint32_t span = (uint32_t)(end_col - start_col);
 
+    // Cursor assets are premultiplied and the scene is opaque, so the SSE2
+    // opaque-destination row blend applies directly. It is bit-exact with the
+    // former per-pixel scalar blend (the /255 rounding matches) and skips the
+    // three divisions per pixel.
     for (int32_t row = start_row; row < end_row; row++) {
         uint32_t *dst = &s->buffer[(y + row) * dst_stride + x + start_col];
         const uint32_t *src = &cursor->buffer[(size_t)row * src_stride + start_col];
-        for (int32_t col = start_col; col < end_col; col++) {
-            uint32_t pixel = *src++;
-            uint32_t alpha = pixel >> 24;
-            if (alpha == 0) {
-                dst++;
-                continue;
-            }
-            *dst = blend_premultiplied_over_opaque(*dst, pixel);
-            dst++;
-        }
+        pix_blend_row_premultiplied_opaque_dst(dst, src, span);
     }
 }
 
