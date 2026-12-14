@@ -537,8 +537,7 @@ static int field_key(WidgetField *f, const Event *ev)
         case 22: // Ctrl+V
             return field_paste(f) ? WIDGET_CHANGED : WIDGET_NONE;
         case 26: // Ctrl+Z (Ctrl+Shift+Z redoes)
-            return field_undo_swap(f) ? WIDGET_CHANGED : WIDGET_NONE;
-        case 25: // Ctrl+Y
+        case 25: // Ctrl+Y — single-level undo toggles both ways
             return field_undo_swap(f) ? WIDGET_CHANGED : WIDGET_NONE;
         case 21: // Ctrl+U
             field_undo_snapshot(f);

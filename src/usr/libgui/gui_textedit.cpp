@@ -75,7 +75,7 @@ void gui_textedit_scroll_to_cursor(const GuiFont *font, TextEdit *te, int budget
     size_t off = 0;
     while (gui_text_walk_next(&walk, &cp, &pos26, &consumed) != nullptr) {
         off += consumed;
-        if (((walk.pen26 + 32) >> 6) >= need)
+        if ((int)(((uint32_t)walk.pen26 + 32u) >> 6) >= need)
             break;
     }
     te->view += off;
