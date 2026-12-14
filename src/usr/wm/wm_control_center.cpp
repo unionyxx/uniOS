@@ -81,9 +81,8 @@ DirtyRect control_center_damage_bounds()
     return damage;
 }
 
-DirtyRect control_panel_item_rect(ControlPanelItem item)
+static DirtyRect control_panel_item_rect_in_box(ControlPanelItem item, const DirtyRect &box)
 {
-    DirtyRect box = control_center_bounds();
     int pad = cc_pad();
     int gap = cc_tile_gap();
     int tile_h = cc_tile_h();
@@ -128,15 +127,22 @@ DirtyRect control_panel_item_rect(ControlPanelItem item)
     return {0, 0, 0, 0};
 }
 
+DirtyRect control_panel_item_rect(ControlPanelItem item)
+{
+    return control_panel_item_rect_in_box(item, control_center_bounds());
+}
+
 static ControlPanelItem control_panel_item_at(int mouse_x, int mouse_y)
 {
-    if (!point_in_rect(control_center_bounds(), mouse_x, mouse_y))
+    // Compute the panel box once per hit test; every item rect derives from it.
+    DirtyRect box = control_center_bounds();
+    if (!point_in_rect(box, mouse_x, mouse_y))
         return CONTROL_ITEM_NONE;
     ControlPanelItem items[] = {CONTROL_ITEM_NETWORK,       CONTROL_ITEM_DARK_MODE,  CONTROL_ITEM_DESKTOP_GRID,
                                 CONTROL_ITEM_CLOCK_SECONDS, CONTROL_ITEM_ANIMATIONS, CONTROL_ITEM_TRANSPARENCY,
                                 CONTROL_ITEM_VOLUME,        CONTROL_ITEM_STORAGE,    CONTROL_ITEM_SETTINGS};
     for (unsigned i = 0; i < sizeof(items) / sizeof(items[0]); i++)
-        if (point_in_rect(control_panel_item_rect(items[i]), mouse_x, mouse_y))
+        if (point_in_rect(control_panel_item_rect_in_box(items[i], box), mouse_x, mouse_y))
             return items[i];
     return CONTROL_ITEM_NONE;
 }

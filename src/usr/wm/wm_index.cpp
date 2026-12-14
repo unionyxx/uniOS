@@ -161,18 +161,22 @@ static DirtyRect index_damage_bounds()
 
 static int wm_index_result_item_h();
 static int wm_index_results_start_y();
+static int wm_index_results_start_y_in_box(const DirtyRect &box);
 
 static int index_result_at(int mouse_x, int mouse_y)
 {
-    if (!g_index.active || !point_in_rect(index_overlay_bounds(), mouse_x, mouse_y))
+    if (!g_index.active)
+        return -1;
+    // One box per hit test; the search/result rows derive from it.
+    DirtyRect box = index_overlay_bounds();
+    if (!point_in_rect(box, mouse_x, mouse_y))
         return -1;
     // The hit rows must match the drawn rows exactly (same height and gap), so
     // reuse the same helpers the draw path uses.
-    int y = wm_index_results_start_y();
+    int y = wm_index_results_start_y_in_box(box);
     int h = wm_index_result_item_h();
     int row_gap = gui_app_row_gap();
     int pad = gui_space_2();
-    DirtyRect box = index_overlay_bounds();
     int bottom = box.y + box.h - pad;
     for (int i = 0; i < g_index.result_count; i++) {
         DirtyRect row = {box.x + pad, y, box.w - pad * 2, h};
@@ -360,18 +364,27 @@ static int wm_index_result_item_h()
     return gui_app_row_tall_h();
 }
 
-static DirtyRect wm_index_search_bounds()
+static DirtyRect wm_index_search_bounds_in_box(const DirtyRect &box)
 {
-    DirtyRect box = index_overlay_bounds();
     int pad = gui_space_2();
     int h = gui_scaled_metric(44);
     return {box.x + pad, box.y + pad, box.w - pad * 2, h};
 }
 
+static DirtyRect wm_index_search_bounds()
+{
+    return wm_index_search_bounds_in_box(index_overlay_bounds());
+}
+
+static int wm_index_results_start_y_in_box(const DirtyRect &box)
+{
+    DirtyRect search = wm_index_search_bounds_in_box(box);
+    return search.y + search.h + gui_space_1();
+}
+
 static int wm_index_results_start_y()
 {
-    DirtyRect search = wm_index_search_bounds();
-    return search.y + search.h + gui_space_1();
+    return wm_index_results_start_y_in_box(index_overlay_bounds());
 }
 
 void draw_index_overlay_clipped(const DirtyRect &clip, const Registry *registry)
