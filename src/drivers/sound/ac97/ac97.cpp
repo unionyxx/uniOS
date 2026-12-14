@@ -590,6 +590,10 @@ uint32_t ac97_get_stream_position()
     uint8_t current_buffer = inb(ac97_info.nabm + AC97_NABM_PCM_OUT_CURRENTLY_PROCESSED_ENTRY);
     uint16_t buffer_offset = inw(ac97_info.nabm + AC97_NABM_PCM_OUT_CURRENT_ENTRY_POSITION);
 
+    // The position register counts remaining 16-bit samples, not bytes
+    // (the BDL entries are programmed with SIZE/2 samples for the same
+    // reason): convert to bytes so the position advances linearly instead
+    // of half-speed with a jump at every entry boundary.
     return current_buffer * AC97_BUFFER_ENTRY_SOUND_BUFFER_SIZE +
-           (AC97_BUFFER_ENTRY_SOUND_BUFFER_SIZE / 2 - buffer_offset);
+           (AC97_BUFFER_ENTRY_SOUND_BUFFER_SIZE / 2 - buffer_offset) * 2;
 }
