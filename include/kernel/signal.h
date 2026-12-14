@@ -1,0 +1,59 @@
+#pragma once
+#include <kernel/panic.h>
+#include <stddef.h>
+#include <stdint.h>
+
+struct Process;
+struct SyscallFrame;
+
+// ---- generation --------------------------------------------------------------
+// A generated signal sets its bit in a thread's pending set. An ignored
+// signal (SIG_IGN, or the default action where that is to ignore) is dropped
+// when generated. `locked` variants run under the scheduler lock, which the
+// caller holds across a find-and-act.
+
+// Queue `sig` for thread `p`, waking it if it is blocked.
+void signal_send(Process *p, int sig);
+void signal_send_locked(Process *p, int sig);
+// Same, recording who sent it, and the wait status for SIGCHLD.
+void signal_send_from_locked(Process *p, int sig, const Process *sender, int32_t status);
+extern "C" void signal_send_current(int sig);
+
+// The thread that takes a signal sent to the thread group `leader_pid`: the
+// leader, or any live member once the leader has exited. Caller holds the
+// scheduler lock. Null when the group has no live member.
+Process *signal_group_target_locked(uint64_t leader_pid);
+
+// A new thread starts with its creator's dispositions and mask. A forked
+// child keeps ignored dispositions; caught ones return to the default.
+void signal_inherit(Process *child, const Process *parent, bool forked);
+// The image is being replaced: caught dispositions return to the default.
+// The mask and pending signals carry over.
+void signal_reset_for_exec(Process *p);
+
+// kill(2): a positive pid names a process, 0 the caller's process group, -1
+// every process the caller may signal, a negative pid the group -pid.
+[[nodiscard]] int64_t sys_kill(int64_t pid, int sig);
+// rt_sigaction(2). `sigsetsize` must be sizeof(sigset_t).
+[[nodiscard]] int64_t sys_rt_sigaction(int sig, const struct sigaction *act, struct sigaction *oldact,
+                                       size_t sigsetsize);
+// rt_sigreturn(2): restores the context a handler's frame saved.
+[[nodiscard]] int64_t sys_rt_sigreturn(SyscallFrame *frame);
+
+// ---- delivery ----------------------------------------------------------------
+// Delivery happens where a thread returns to user mode, on the thread itself.
+// signal_check runs after a syscall (syscall_num names the call, or is
+// SYS_SIGRETURN when the frame was just restored by one) and
+// signal_check_interrupt before an interrupt return to user mode.
+extern "C" void signal_check(uint64_t syscall_num, SyscallFrame *frame);
+extern "C" void signal_check_interrupt(InterruptFrame *frame);
+
+// True when the signal's default disposition terminates the process.
+bool signal_default_fatal(int sig);
+// True when a pending signal would take its default-fatal action; blocking
+// loops use this to bail out with -EINTR instead of sleeping through kill.
+bool scheduler_fatal_signal_pending(const Process *p);
+// True when any signal this thread can take is pending. Blocking I/O loops
+// use this to return -EINTR so the return-to-user path can run an installed
+// handler (the shell's SIGINT) instead of sleeping through it.
+bool scheduler_signal_pending(const Process *p);

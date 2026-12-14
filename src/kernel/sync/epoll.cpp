@@ -4,6 +4,7 @@
 #include <kernel/mm/heap.h>
 #include <kernel/process.h>
 #include <kernel/scheduler.h>
+#include <kernel/signal.h>
 #include <kernel/sync/epoll.h>
 #include <kernel/sync/spinlock.h>
 #include <kernel/time/timer.h>

@@ -5,6 +5,7 @@
 #include <kernel/mm/vmm.h>
 #include <kernel/process.h>
 #include <kernel/scheduler.h>
+#include <kernel/signal.h>
 #include <kernel/sync/futex.h>
 #include <kernel/syscall.h>
 #include <kernel/tls.h>
@@ -12,8 +13,6 @@
 #include <uapi/syscalls.h>
 #include <uapi/syscalls_ext.h>
 #include <uapi/tcb.h>
-
-void signal_send(Process *p, int sig);
 
 namespace {
 

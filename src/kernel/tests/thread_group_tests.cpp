@@ -5,6 +5,7 @@
 #include <kernel/mm/vmm.h>
 #include <kernel/process.h>
 #include <kernel/scheduler.h>
+#include <kernel/signal.h>
 #include <kernel/sync/futex.h>
 #include <kernel/syscall.h>
 #include <kernel/time/timer.h>
@@ -14,7 +15,6 @@
 #include <uapi/syscalls_ext.h>
 
 extern "C" int64_t sys_fd_transfer(uint64_t target_pid, int fd);
-void signal_send(Process *p, int sig);
 
 namespace {
 

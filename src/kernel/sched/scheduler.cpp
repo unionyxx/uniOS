@@ -13,6 +13,7 @@
 #include <kernel/panic.h>
 #include <kernel/process.h>
 #include <kernel/scheduler.h>
+#include <kernel/signal.h>
 #include <kernel/sync/spinlock.h>
 #include <kernel/time/timer.h>
 #include <kernel/tls.h>
@@ -1296,48 +1297,6 @@ void scheduler_wake_process(Process *p)
     scheduler_notify_idle_cpus();
 }
 
-// Fatal-signal escape hatch for kernel wait loops: a pending SIGKILL-class
-// default-fatal signal should break an otherwise endless block instead of
-// being delivered only when some unrelated event wakes the process.
-// The pending read is unlocked by design: every caller either is the waiter
-// itself re-checking between its condition scan and its park (racing
-// senders only SET bits, so a late bit just wins on the next check or the
-// queued recheck inside scheduler_wait_rechecked), or already holds
-// g_sched_lock while scanning targets.
-// Signals whose default disposition terminates the process. Until the full
-// default-action table lands this is the historical fatal set plus SIGPIPE,
-// which a write to a reader-less pipe raises.
-bool signal_default_fatal(int sig)
-{
-    return sig == SIGINT || sig == SIGTERM || sig == SIGQUIT || sig == SIGKILL || sig == SIGSEGV || sig == SIGPIPE;
-}
-
-bool scheduler_fatal_signal_pending(const Process *p)
-{
-    if (!p)
-        return false;
-    const uint64_t pending = __atomic_load_n(&p->signals.pending, __ATOMIC_ACQUIRE);
-    for (int i = 1; i < 32; i++) {
-        if ((pending & (1ULL << i)) && p->signals.handlers[i] == SIG_DFL && signal_default_fatal(i))
-            return true;
-    }
-    return false;
-}
-
-bool scheduler_signal_pending(const Process *p)
-{
-    if (!p)
-        return false;
-    const uint64_t pending = __atomic_load_n(&p->signals.pending, __ATOMIC_ACQUIRE);
-    if (pending == 0)
-        return false;
-    for (int i = 1; i < 32; i++) {
-        if ((pending & (1ULL << i)) && p->signals.handlers[i] != SIG_IGN)
-            return true;
-    }
-    return false;
-}
-
 uint64_t scheduler_big_lock_irqsave()
 {
     const uint64_t flags = interrupts_save_disable();
@@ -2150,6 +2109,7 @@ bool g_ktest_fail_vma_list_alloc = false;
     child->pgid = current_proc()->pgid;
     child->sid = current_proc()->sid;
     child->execed = false;
+    signal_inherit(child, current_proc(), true);
     child->parent_pid = current_proc()->pid;
     child->uid = current_proc()->uid;
     child->gid = current_proc()->gid;
@@ -2777,6 +2737,7 @@ static void thread_create_unwind(Process *thread)
     thread->parent_pid = create_detached ? 0 : parent->pid;
     thread->execed = parent->execed;
     thread->thread_detached = create_detached;
+    signal_inherit(thread, parent, false);
     thread->user_stack_lo = stack_lo;
     thread->user_stack_size = stack_size;
     thread->uid = parent->uid;

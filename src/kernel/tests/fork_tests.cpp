@@ -6,6 +6,7 @@
 #include <kernel/mm/vmm.h>
 #include <kernel/process.h>
 #include <kernel/scheduler.h>
+#include <kernel/signal.h>
 #include <kernel/sync/futex.h>
 #include <libk/kstring.h>
 #include <uapi/errno.h>
@@ -21,7 +22,6 @@
 extern bool g_ktest_fail_fd_table_copy;
 extern bool g_ktest_fail_vma_list_alloc;
 
-void signal_send(Process *p, int sig);
 extern "C" int64_t sys_memfd_create(const char *name, unsigned int flags);
 
 #define FORK_CHECK(cond)                                                                                               \

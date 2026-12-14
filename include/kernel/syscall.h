@@ -50,18 +50,7 @@ extern "C" uint64_t syscall_handler(uint64_t syscall_num, uint64_t arg1, uint64_
                                     SyscallFrame *frame);
 // Return-to-user check after a syscall: delivers the signals pending for the
 // caller. syscall_num names the call the frame is returning from.
-extern "C" void signal_check(uint64_t syscall_num, SyscallFrame *frame);
-extern "C" void signal_send_current(int sig);
-
 struct Process;
-// Signal delivery under the caller-held scheduler lock (group-kill path):
-// wakes Blocked/Waiting targets so a fatal signal cannot be slept through.
-void signal_send_locked(Process *p, int sig);
-
-// kill(2): a positive pid names a process, 0 the caller's process group, -1
-// every process the caller may signal, a negative pid the group -pid.
-[[nodiscard]] int64_t sys_kill(int64_t pid, int sig);
-
 // Unmap a user range (VMA nodes, PTEs, frames, futex-waiter notification).
 // Returns false on protected/invalid ranges.
 [[nodiscard]] bool munmap_process_range(Process *p, uint64_t addr, size_t length);

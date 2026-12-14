@@ -12,6 +12,9 @@ extern "C" uint32_t g_xsave_mask_lo;
 extern "C" uint32_t g_xsave_mask_hi;
 uint32_t g_xsave_mask_lo = 0;
 uint32_t g_xsave_mask_hi = 0;
+// Bytes xsave writes for the enabled features, in the standard format: what
+// a signal frame carries next to the integer registers.
+uint32_t g_xsave_area_size = 0;
 
 PerCpu g_cpus[CONFIG_SMP_MAX_CPUS] = {};
 volatile int g_cpu_online_count = 1;
@@ -197,6 +200,7 @@ uint32_t cpu_bsp_apic_id()
     g_use_xsave = 0;
     g_xsave_mask_lo = 0;
     g_xsave_mask_hi = 0;
+    g_xsave_area_size = 0;
 
     cpuid(0, 0, eax, ebx, ecx, edx);
     const uint32_t max_basic_leaf = eax;
@@ -246,6 +250,8 @@ uint32_t cpu_bsp_apic_id()
         g_xsave_mask_lo = static_cast<uint32_t>(xcr0);
         g_xsave_mask_hi = static_cast<uint32_t>(xcr0 >> 32);
         g_use_xsave = 1;
+        cpuid(0x0DU, 1, eax, ebx, ecx, edx);
+        g_xsave_area_size = ebx;
     } else {
         g_cpu_features.has_xsave = false;
         g_cpu_features.has_avx = false;

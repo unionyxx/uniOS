@@ -3,6 +3,7 @@
 #include <kernel/mm/vma.h>
 #include <kernel/mm/vmm.h>
 #include <kernel/scheduler.h>
+#include <kernel/signal.h>
 #include <kernel/sync/futex.h>
 #include <kernel/time/timer.h>
 #include <kernel/user_ptr.h>

@@ -5,13 +5,12 @@
 #include <kernel/mm/vmm.h>
 #include <kernel/process.h>
 #include <kernel/scheduler.h>
+#include <kernel/signal.h>
 #include <kernel/sync/futex.h>
 #include <libk/kstring.h>
 #include <uapi/errno.h>
 #include <uapi/signal.h>
 #include <uapi/syscalls.h>
-
-void signal_send(Process *p, int sig);
 
 namespace {
 

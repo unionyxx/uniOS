@@ -3,6 +3,7 @@
 #include <kernel/fs/vfs.h>
 #include <kernel/mm/heap.h>
 #include <kernel/scheduler.h>
+#include <kernel/signal.h>
 #include <kernel/sync/spinlock.h>
 #include <libk/kstring.h>
 #include <uapi/errno.h>

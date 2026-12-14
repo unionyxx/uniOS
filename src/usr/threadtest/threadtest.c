@@ -23,6 +23,7 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <uapi/fs.h>
+#include <uapi/signal.h>
 #include <uapi/tcb.h>
 
 #include "../libmedia/media_audio.h"
@@ -1215,10 +1216,53 @@ static const uint64_t k_signal_reg_values[10] = {
 
 void signal_raise_preserving(int pid, int sig);
 
+/* SA_SIGINFO arguments of the last handler run. */
+static volatile int g_signal_info_signo;
+static volatile siginfo_t *g_signal_info;
+static volatile ucontext_t *g_signal_ucontext;
+
 static void record_signal(int sig)
 {
     g_signal_last = sig;
     g_signal_count++;
+}
+
+static void record_signal_info(int sig, siginfo_t *info, void *ucontext)
+{
+    record_signal(sig);
+    g_signal_info_signo = info->si_signo;
+    g_signal_info = info;
+    g_signal_ucontext = ucontext;
+}
+
+/* The write end of the pipe the interrupt scenario reads from. */
+static volatile int g_signal_pipe;
+
+/* Puts one byte in that pipe: a handler that changes what its interrupted
+ * call finds when it runs again. */
+static void feed_pipe(int sig)
+{
+    (void)sig;
+    record_signal(sig);
+    (void)write(g_signal_pipe, "x", 1);
+}
+
+/* Raises `sig` on the process once the caller has had time to block. */
+static void *raise_later(void *arg)
+{
+    sleep_ms(50);
+    kill(getpid(), (int)(intptr_t)arg);
+    return NULL;
+}
+
+static bool raise_in_a_thread(int sig, pthread_t *thread)
+{
+    const int rc = pthread_create(thread, NULL, raise_later, (void *)(intptr_t)sig);
+    if (rc != 0) {
+        LOG_ERROR(LOG_SCOPE, "scenario sig: pthread_create of the raiser failed: %d", rc);
+        return false;
+    }
+    return true;
 }
 
 static bool scenario_signal(void)
@@ -1269,6 +1313,79 @@ static bool scenario_signal(void)
                   (unsigned long long)g_signal_regs[12]);
         return false;
     }
+
+    /* An SA_SIGINFO handler also gets how the signal was raised and the
+     * context it interrupted. */
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_sigaction = record_signal_info;
+    sa.sa_flags = SA_SIGINFO;
+    if (sigaction(SIGUSR1, &sa, NULL) != 0) {
+        LOG_ERROR(LOG_SCOPE, "scenario sig: SA_SIGINFO sigaction failed, errno %d", errno);
+        return false;
+    }
+    if (kill(self, SIGUSR1) != 0 || g_signal_count != 3) {
+        LOG_ERROR(LOG_SCOPE, "scenario sig: %d handlers ran after the SA_SIGINFO raise, expected 3", g_signal_count);
+        return false;
+    }
+    if (g_signal_info_signo != SIGUSR1 || g_signal_info == NULL || g_signal_ucontext == NULL ||
+        g_signal_ucontext->uc_mcontext.gregs[REG_RIP] == 0) {
+        LOG_ERROR(LOG_SCOPE, "scenario sig: SA_SIGINFO arguments are signo %d, info %p, ucontext %p",
+                  g_signal_info_signo, (const void *)g_signal_info, (const void *)g_signal_ucontext);
+        return false;
+    }
+
+    /* A blocking call interrupted by a handler reports EINTR. With
+     * SA_RESTART it runs again instead, and here finds the byte the handler
+     * put in the pipe. */
+    int fds[2];
+    if (pipe(fds) != 0) {
+        LOG_ERROR(LOG_SCOPE, "scenario sig: pipe failed, errno %d", errno);
+        return false;
+    }
+    g_signal_pipe = fds[1];
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = feed_pipe;
+    if (sigaction(SIGUSR1, &sa, NULL) != 0) {
+        LOG_ERROR(LOG_SCOPE, "scenario sig: sigaction failed, errno %d", errno);
+        return false;
+    }
+    pthread_t raiser;
+    if (!raise_in_a_thread(SIGUSR1, &raiser)) {
+        close(fds[0]);
+        close(fds[1]);
+        return false;
+    }
+    char byte = 0;
+    errno = 0;
+    ssize_t got = read(fds[0], &byte, 1);
+    if (got != -1 || errno != EINTR) {
+        LOG_ERROR(LOG_SCOPE, "scenario sig: the interrupted read answered %d with errno %d, expected EINTR", (int)got,
+                  errno);
+        return false;
+    }
+    (void)pthread_join(raiser, NULL);
+    /* The handler's byte is still waiting: the interrupted read moved nothing. */
+    got = read(fds[0], &byte, 1);
+    if (got != 1 || byte != 'x') {
+        LOG_ERROR(LOG_SCOPE, "scenario sig: the byte the handler wrote is %d bytes, 0x%x", (int)got, byte);
+        return false;
+    }
+
+    sa.sa_flags = SA_RESTART;
+    if (sigaction(SIGUSR1, &sa, NULL) != 0 || !raise_in_a_thread(SIGUSR1, &raiser)) {
+        LOG_ERROR(LOG_SCOPE, "scenario sig: SA_RESTART setup failed, errno %d", errno);
+        return false;
+    }
+    errno = 0;
+    got = read(fds[0], &byte, 1);
+    if (got != 1 || byte != 'x') {
+        LOG_ERROR(LOG_SCOPE, "scenario sig: the restarted read answered %d with errno %d, expected the byte", (int)got,
+                  errno);
+        return false;
+    }
+    (void)pthread_join(raiser, NULL);
+    close(fds[0]);
+    close(fds[1]);
 
     /* The default disposition: a child killed by a signal reports that
      * signal through wait, not an exit code. */

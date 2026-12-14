@@ -9,6 +9,7 @@
 #include <kernel/net/udp.h>
 #include <kernel/process.h>
 #include <kernel/scheduler.h>
+#include <kernel/signal.h>
 #include <kernel/syscall.h>
 #include <kernel/time/timer.h>
 #include <libk/kstring.h>

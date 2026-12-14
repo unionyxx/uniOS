@@ -633,12 +633,21 @@ extern void __sigret(void);
 
 int sigaction(int signum, const struct sigaction *act, struct sigaction *oldact)
 {
+    /* The kernel returns into the restorer the caller names, so the library
+     * supplies its own: the handler's return lands in a sigreturn call. */
     if (act) {
         struct sigaction k_act = *act;
+        k_act.sa_flags |= SA_RESTORER;
         k_act.sa_restorer = __sigret;
-        return ret_int((int64_t)syscall3(SYS_SIGACTION, (uint64_t)signum, (uint64_t)&k_act, (uint64_t)oldact));
+        const int64_t rc =
+            (int64_t)syscall4(SYS_SIGACTION, (uint64_t)signum, (uint64_t)&k_act, (uint64_t)oldact, sizeof(sigset_t));
+        if (rc == 0 && oldact) {
+            oldact->sa_flags &= ~SA_RESTORER;
+            oldact->sa_restorer = NULL;
+        }
+        return ret_int(rc);
     }
-    return ret_int((int64_t)syscall3(SYS_SIGACTION, (uint64_t)signum, 0, (uint64_t)oldact));
+    return ret_int((int64_t)syscall4(SYS_SIGACTION, (uint64_t)signum, 0, (uint64_t)oldact, sizeof(sigset_t)));
 }
 
 int epoll_create(int size)

@@ -68,17 +68,25 @@ Each user thread owns one anonymous RW mapping holding its static TLS block and 
 
 ## Signals
 
-Defined signals: SIGHUP 1, SIGINT 2, SIGQUIT 3, SIGILL 4, SIGTRAP 5, SIGABRT 6, SIGBUS 7, SIGFPE 8, SIGKILL 9, SIGUSR1 10, SIGSEGV 11, SIGUSR2 12, SIGPIPE 13, SIGALRM 14, SIGTERM 15. `SIG_DFL = 0`, `SIG_IGN = 1`.
+The 31 standard signals are defined in `include/uapi/signal.h`, with the usual dispositions: `SIG_DFL`, `SIG_IGN`, or a handler. Each signal's default action is to terminate, to terminate with a core dump, to ignore, to stop, or to continue.
+
+State and generation (`src/kernel/sched/signal.cpp`):
+
+- A thread carries a pending set, a blocked mask, the disposition table and, per signal, a record of how it was raised. Standard signals merge: two pending `SIGTERM`s are one. A signal whose disposition ignores it is dropped when raised.
+- Signals sent to a process are queued on the thread group's leader, or on any live member once the leader has exited. `SYS_KILL` finds the target under the scheduler lock (lookup-while-reap safe) and checks uid (root, self, or same uid). Signal 0 is an existence check.
+- The scheduler big lock is held around set-pending and wake, so a sender can never lose the wake of a target that is between its condition check and its wait-queue push.
+- Every thread of a group carries the same dispositions. `SYS_SIGACTION` (`rt_sigaction`; arg4 is `sizeof(sigset_t)`) writes each member's copy under the scheduler lock. It refuses `SIGKILL` and `SIGSTOP`, a handler outside user memory, and a handler without the `SA_RESTORER` address it returns into. A forked child keeps ignored dispositions and loses caught ones, and so does an exec; a new thread inherits its creator's table and mask.
 
 Delivery:
 
-- `SYS_KILL` finds the target under the scheduler lock (lookup-while-reap safe) and checks uid (root, self, or same uid). Signal 0 is an existence check.
-- A pending bit is OR'd into the target's signal mask and blocking states are interrupted. Every delivery path takes the scheduler big lock (irqsave) around the pending set + state + wake, so a sender can never lose the wake of a target that is between its condition check and its wait-queue push; the unlocked readers left in the signal path (the target's own `signal_check`/fatal rechecks) read bits that senders only ever set.
-- Signals are checked on every return to ring 3 — after syscalls and after interrupts that interrupted user mode.
-- Default-fatal signals (SIGINT/SIGTERM/SIGQUIT/SIGKILL/SIGSEGV) exit the whole thread group with a negative signal-number status.
-- Custom handlers run on the user stack with a saved context (interrupt frame + FPU state + magic). `SYS_SIGRETURN` validates the magic, forces user CS/SS, sanitizes RFLAGS, restores FPU state with masked MXCSR/xstate bits, and returns via `iretq`.
-- `SYS_SIGACTION` rejects SIGKILL and non-canonical handler/restorer addresses. libc installs the `__sigret` trampoline as the restorer.
-- Blocking kernel paths (stdin, pipes, futex waits, event waits) return `-EINTR` when a default-fatal signal is pending.
+- A signal is delivered where its thread returns to ring 3, after a syscall or after an interrupt, on that thread. The thread alone clears its pending bits, so delivery takes no lock. The lowest-numbered deliverable signal goes first and one handler runs per return; the rest follow its `sigreturn`.
+- A handler runs on a frame built on the thread's own stack, below the red zone: the restorer address, then a `ucontext_t` (the machine context, the mask from before the handler and a pointer to the floating point state), then the `siginfo_t`, then the state itself. The handler is called with the signal number, and under `SA_SIGINFO` with the addresses of the `siginfo_t` and the `ucontext_t`. It runs with the direction flag clear.
+- `sa_mask` and, unless `SA_NODEFER` is set, the signal itself are blocked while the handler runs. `SA_RESETHAND` returns the disposition to the default after one run.
+- `SYS_SIGRETURN` (`rt_sigreturn`) is what the restorer calls, with the stack pointer on the `ucontext_t`. It resumes only in user memory, forces user CS and SS, keeps only the status, trap, direction and alignment-check flags, and restores the floating point state with masked MXCSR and xstate bits. Its result is the restored `rax`, because the syscall entry path stores every call's result there. libc installs `__sigret` as the restorer.
+- A blocking call interrupted by a signal returns `-EINTR`. With `SA_RESTART`, or when no handler ran, a restartable call is rewound to its `syscall` instruction and runs again after the handler. `poll`, `epoll_wait` and `sigreturn` always report `EINTR`.
+- A signal with a default action of terminate or core dump ends the whole thread group; the wait status is the signal number. Stop signals (`SIGSTOP`, `SIGTSTP`, `SIGTTIN`, `SIGTTOU`) have no effect yet.
+
+Blocking kernel paths (stdin, pipes, sockets, `waitpid`, event waits) return `-EINTR` when a signal the thread can take is pending. Futex waits do so when a default-fatal one is.
 
 ## UID Model
 

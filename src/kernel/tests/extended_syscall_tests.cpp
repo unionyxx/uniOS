@@ -8,6 +8,7 @@
 #include <kernel/panic.h>
 #include <kernel/process.h>
 #include <kernel/scheduler.h>
+#include <kernel/signal.h>
 #include <kernel/sync/epoll.h>
 #include <kernel/sync/futex.h>
 #include <kernel/sync/mutex.h>
@@ -22,7 +23,6 @@
 #include <uapi/syscalls_ext.h>
 
 extern "C" int64_t sys_mprotect(void *addr, size_t len, int prot);
-void signal_send(Process *p, int sig);
 
 static int test_find_free_fd(Process *p)
 {
@@ -951,24 +951,11 @@ KTEST(extended_syscalls_mmap_offset)
     p->vmalist->head = orig_vma_list;
 }
 
-struct alignas(64) TestSignalContext
-{
-    InterruptFrame frame;
-    // Must mirror the kernel's SignalContext (FPU_STATE_SIZE).
-    alignas(64) uint8_t fpu_state[FPU_STATE_SIZE];
-    uint64_t old_mask;
-    uint32_t magic;
-};
-
-constexpr uint32_t TEST_SIG_CONTEXT_MAGIC = 0x51644374; // 'SigC'
-
-extern "C" void signal_check_interrupt(InterruptFrame *frame);
-
 // A failed expectation jumps to the cleanup label instead of returning
 // mid-test: the surgery this test performs (page table, VMA list, signal
-// handlers, a user mapping) must be undone even on failure, or the next
-// ktest inherits a poisoned pid-0 task — a stale SIGUSR1 handler pointing
-// into nowhere, which a later signal delivery follows straight into
+// dispositions, a user mapping) must be undone even on failure, or the next
+// ktest inherits a poisoned pid-0 task: a stale handler pointing into
+// nowhere, which a later signal delivery follows straight into
 // process_exit.
 #define SIG_CTX_CHECK(cond)                                                                                            \
     do {                                                                                                               \
@@ -979,6 +966,17 @@ extern "C" void signal_check_interrupt(InterruptFrame *frame);
     } while (0)
 #define SIG_CTX_CHECK_EQ(a, b) SIG_CTX_CHECK((a) == (b))
 
+// Reads back a structure the kernel wrote into the scratch mapping.
+#define SIG_CTX_READ(type, dst, addr)                                                                                  \
+    do {                                                                                                               \
+        KSTAC();                                                                                                       \
+        kstring::memcpy(&(dst), reinterpret_cast<const void *>(addr), sizeof(type));                                   \
+        KCLAC();                                                                                                       \
+    } while (0)
+
+// A handler runs on the frame signal.cpp builds on the thread's stack, and
+// sigreturn restores that frame. Both are driven here from kernel context
+// over a scratch mapping, the way the return-to-user path drives them.
 KTEST(extended_syscalls_signal_context)
 {
     Process *p = process_get_current();
@@ -1000,115 +998,216 @@ KTEST(extended_syscalls_signal_context)
         p->page_table = vmm_get_kernel_pml4();
     }
 
-    // Allocate user memory to use as the user stack. The kernel signal frame
-    // carries the full FPU_STATE_SIZE xsave area now, so one page is not
-    // enough for the frame + red zone.
+    // Three pages of user memory: the stack a frame is built on, and the
+    // disposition the syscall reads, which has to live in user memory.
+    mmap_res = syscall_handler(SYS_MMAP, 0, 12288, PROT_READ | PROT_WRITE, &mmap_frame);
+    SIG_CTX_CHECK(mmap_res != static_cast<uint64_t>(-1));
     {
-        mmap_res = syscall_handler(SYS_MMAP, 0, 12288, PROT_READ | PROT_WRITE, &mmap_frame);
-        SIG_CTX_CHECK(mmap_res != static_cast<uint64_t>(-1));
+        constexpr uint64_t kHandler = 0x123456;
+        constexpr uint64_t kRestorer = 0x7890;
+        constexpr uint64_t kRip = 0x9999;
+        constexpr uint64_t kSigsetBytes = sizeof(sigset_t);
+        const uint64_t stack_top = mmap_res + 12288;
+        const uint64_t act_page = mmap_res + 8192;
 
-        // Set up signal handler and restorer
-        p->signals.handlers[SIGUSR1] = reinterpret_cast<sighandler_t>(0x123456ULL);
-        p->signals.restorer = 0x7890ULL;
-        p->signals.pending = (1ULL << SIGUSR1);
-        p->signals.blocked = 0x112233ULL;
+        // Installs a disposition through the syscall, from its user-memory copy.
+        const auto install = [&](int sig, uint64_t handler, uint64_t flags) {
+            struct sigaction action = {};
+            action.sa_handler = reinterpret_cast<sighandler_t>(handler);
+            action.sa_flags = flags | SA_RESTORER;
+            action.sa_restorer = reinterpret_cast<void (*)(void)>(kRestorer);
+            KSTAC();
+            kstring::memcpy(reinterpret_cast<void *>(act_page), &action, sizeof(action));
+            KCLAC();
+            return sys_rt_sigaction(sig, reinterpret_cast<const struct sigaction *>(act_page), nullptr, kSigsetBytes);
+        };
+        // A syscall frame the way a thread returning to user mode carries it.
+        const auto make_frame = [&]() {
+            SyscallFrame frame = {};
+            frame.rip = kRip;
+            frame.rsp = stack_top;
+            frame.cs = 0x23;
+            frame.ss = 0x1B;
+            frame.rflags = 0x202;
+            return frame;
+        };
+        // Leaves a handler the way its restorer does: a sigreturn on the
+        // frame it was entered with. Its result is the rax the thread
+        // resumes with, which is how the interrupted call reported itself.
+        const auto leave_handler = [&](const SyscallFrame &entered) {
+            SyscallFrame resumed = {};
+            resumed.rsp = entered.rdx; // past the return address
+            return static_cast<int64_t>(syscall_handler(SYS_SIGRETURN, 0, 0, 0, &resumed));
+        };
 
-        // Set up mock register state
-        SyscallFrame tf = {};
-        tf.rax = 0xAAABBBULL;
-        tf.rip = 0x9999ULL;
-        tf.rsp = mmap_res + 12288; // Top of the mapped region
-        tf.cs = 0x23ULL;
-        tf.ss = 0x1BULL;
-        tf.rflags = 0x202ULL;
-        tf.rbx = 0x11ULL;
-        tf.rbp = 0x22ULL;
-        tf.r12 = 0x33ULL;
-        tf.r13 = 0x44ULL;
-        tf.r14 = 0x55ULL;
-        tf.r15 = 0x66ULL;
+        SIG_CTX_CHECK_EQ(install(SIGUSR1, kHandler, SA_SIGINFO), 0);
 
-        // Run signal check (this should deliver SIGUSR1)
-        signal_check(SYS_GETPID, &tf);
+        // --- a handler is entered over a frame it can return from ---
+        {
+            p->signals.blocked = 1ULL << SIGTERM;
+            signal_send_locked(p, SIGUSR1); // raised from inside the kernel
+            SIG_CTX_CHECK_EQ(p->signals.pending, 1ULL << SIGUSR1);
 
-        // Verify signal check side effects:
-        // RIP should point to the signal handler
-        SIG_CTX_CHECK_EQ(tf.rip, 0x123456ULL);
-        // RSP should have decreased
-        SIG_CTX_CHECK(tf.rsp < mmap_res + 12288);
-        // The signal should no longer be pending
-        SIG_CTX_CHECK_EQ(p->signals.pending & (1ULL << SIGUSR1), 0ULL);
+            SyscallFrame frame = make_frame();
+            frame.rax = 7; // a syscall that succeeded: nothing to rewind
+            frame.rdi = 1;
+            frame.rsi = 2;
+            frame.rdx = 3;
+            frame.arg4 = 4;
+            frame.arg5 = 5;
+            frame.arg6 = 6;
 
-        // Verify the data pushed to the user stack. Read through the
-        // virtual mapping: the mapping's pages are independently allocated
-        // frames, so reconstructing field addresses from one translated
-        // physical base would assume the mapping is physically contiguous.
-        // The ktest runs in kernel context on the mapping's own page tables
-        // (page_table surgery above), so a direct read sees exactly what
-        // the interrupted user thread would see — a raw user-page access,
-        // guarded like every other test-side one. The trampoline is pushed
-        // at RSP; the SignalContext starts at RSP + 8.
-        uint64_t tramp_phys = vmm_virt_to_phys(tf.rsp);
-        SIG_CTX_CHECK(tramp_phys != 0);
-        uint64_t ctx_phys = vmm_virt_to_phys(tf.rsp + 8);
-        SIG_CTX_CHECK(ctx_phys != 0);
+            signal_check(SYS_GETPID, &frame);
 
-        uint64_t tramp_val = 0;
-        TestSignalContext *u_ctx = reinterpret_cast<TestSignalContext *>(tf.rsp + 8);
-        uint64_t u_rax = 0, u_old_mask = 0, u_magic = 0;
-        KSTAC();
-        tramp_val = *reinterpret_cast<volatile uint64_t *>(tf.rsp);
-        u_rax = u_ctx->frame.rax;
-        u_old_mask = u_ctx->old_mask;
-        u_magic = u_ctx->magic;
-        KCLAC();
-        SIG_CTX_CHECK_EQ(tramp_val, 0x7890ULL);
-        SIG_CTX_CHECK_EQ(u_rax, 0xAAABBBULL);
-        SIG_CTX_CHECK_EQ(u_old_mask, 0x112233ULL);
-        SIG_CTX_CHECK_EQ(u_magic, TEST_SIG_CONTEXT_MAGIC);
+            // Entry state: the address, the three arguments, and the stack.
+            SIG_CTX_CHECK_EQ(frame.rip, kHandler);
+            SIG_CTX_CHECK_EQ(frame.rdi, SIGUSR1);
+            const uint64_t uc_addr = frame.rdx;
+            const uint64_t info_addr = frame.rsi;
+            SIG_CTX_CHECK_EQ(uc_addr, frame.rsp + 8);
+            SIG_CTX_CHECK_EQ(info_addr, uc_addr + sizeof(ucontext_t));
+            SIG_CTX_CHECK_EQ(frame.rsp & 15, 8ULL);     // as after a call
+            SIG_CTX_CHECK(frame.rsp < stack_top - 128); // below the red zone
+            SIG_CTX_CHECK_EQ(frame.rflags, 0x202ULL);
+            // The signal is taken, and it blocks itself for the handler's run.
+            SIG_CTX_CHECK_EQ(p->signals.pending, 0ULL);
+            SIG_CTX_CHECK_EQ(p->signals.blocked, (1ULL << SIGTERM) | (1ULL << SIGUSR1));
 
-        // Now simulate userspace returning from the signal handler:
-        // The trampoline would execute SYS_SIGRETURN.
-        // The user stack pointer would point to the SignalContext (i.e. tramp address is popped)
-        tf.rsp += 8;
+            // The frame on the stack.
+            SIG_CTX_CHECK_EQ(*reinterpret_cast<volatile uint64_t *>(frame.rsp), kRestorer);
+            ucontext_t uc = {};
+            SIG_CTX_READ(ucontext_t, uc, uc_addr);
+            SIG_CTX_CHECK_EQ(static_cast<uint64_t>(uc.uc_sigmask), (1ULL << SIGTERM) >> 1); // the mask from before
+            greg_t *g = uc.uc_mcontext.gregs;
+            SIG_CTX_CHECK_EQ(g[REG_RIP], static_cast<greg_t>(kRip));
+            SIG_CTX_CHECK_EQ(g[REG_RAX], 7);
+            SIG_CTX_CHECK_EQ(g[REG_RDI], 1);
+            SIG_CTX_CHECK_EQ(g[REG_RSI], 2);
+            SIG_CTX_CHECK_EQ(g[REG_RDX], 3);
+            SIG_CTX_CHECK_EQ(g[REG_R10], 4);
+            SIG_CTX_CHECK_EQ(g[REG_R8], 5);
+            SIG_CTX_CHECK_EQ(g[REG_R9], 6);
+            SIG_CTX_CHECK_EQ(g[REG_RSP], static_cast<greg_t>(stack_top));
+            SIG_CTX_CHECK_EQ(g[REG_TRAPNO], -1); // interrupted by a syscall, not a trap
+            SIG_CTX_CHECK(uc.uc_mcontext.fpregs != nullptr);
+            SIG_CTX_CHECK_EQ(reinterpret_cast<uint64_t>(uc.uc_mcontext.fpregs) & 63, 0ULL);
+            SIG_CTX_CHECK(reinterpret_cast<uint64_t>(uc.uc_mcontext.fpregs) > info_addr + sizeof(siginfo_t));
 
-        // sigreturn rewrites the syscall frame it is handed, so the test
-        // frame is restored exactly as a real one would be.
-        const int64_t returned_rax = static_cast<int64_t>(syscall_handler(SYS_SIGRETURN, 0, 0, 0, &tf));
+            siginfo_t info = {};
+            SIG_CTX_READ(siginfo_t, info, info_addr);
+            SIG_CTX_CHECK_EQ(info.si_signo, SIGUSR1);
+            SIG_CTX_CHECK_EQ(info.si_code, SI_KERNEL);
 
-        // Verify context restoration:
-        // The caller sees the saved RAX again
-        SIG_CTX_CHECK_EQ(returned_rax, 0xAAABBBULL);
-        SIG_CTX_CHECK_EQ(tf.rax, 0xAAABBBULL);
-        // RIP and RSP should be restored
-        SIG_CTX_CHECK_EQ(tf.rip, 0x9999ULL);
-        SIG_CTX_CHECK_EQ(tf.rsp, mmap_res + 12288);
-        // Callee-saved registers should be restored
-        SIG_CTX_CHECK_EQ(tf.rbx, 0x11ULL);
-        SIG_CTX_CHECK_EQ(tf.rbp, 0x22ULL);
-        SIG_CTX_CHECK_EQ(tf.r12, 0x33ULL);
-        SIG_CTX_CHECK_EQ(tf.r13, 0x44ULL);
-        SIG_CTX_CHECK_EQ(tf.r14, 0x55ULL);
-        SIG_CTX_CHECK_EQ(tf.r15, 0x66ULL);
-        // Signal mask should be restored
-        SIG_CTX_CHECK_EQ(p->signals.blocked, 0x112233ULL);
+            // --- sigreturn restores what the frame saved ---
+            g[REG_RAX] = 0x5A5A; // the handler changed the saved context
+            KSTAC();
+            kstring::memcpy(reinterpret_cast<void *>(uc_addr), &uc, sizeof(uc));
+            KCLAC();
 
-        // --- Test signal_check_interrupt ---
-        p->signals.pending = (1ULL << SIGUSR1);
+            // The restorer runs with the stack pointer just past the return
+            // address, which the handler's return popped.
+            SyscallFrame resumed = {};
+            resumed.rsp = uc_addr;
+            // Through the dispatcher, like the real call: its result is what
+            // the entry path leaves in rax.
+            SIG_CTX_CHECK_EQ(syscall_handler(SYS_SIGRETURN, 0, 0, 0, &resumed), 0x5A5AULL);
+            SIG_CTX_CHECK_EQ(resumed.rax, 0x5A5AULL);
+            SIG_CTX_CHECK_EQ(resumed.rip, kRip);
+            SIG_CTX_CHECK_EQ(resumed.rsp, stack_top);
+            SIG_CTX_CHECK_EQ(resumed.rdi, 1ULL);
+            SIG_CTX_CHECK_EQ(resumed.rsi, 2ULL);
+            SIG_CTX_CHECK_EQ(resumed.rdx, 3ULL);
+            SIG_CTX_CHECK_EQ(resumed.arg4, 4ULL);
+            SIG_CTX_CHECK_EQ(resumed.cs, 0x23ULL);
+            SIG_CTX_CHECK_EQ(resumed.ss, 0x1BULL);
+            SIG_CTX_CHECK((resumed.rflags & 0x200) != 0);
+            SIG_CTX_CHECK_EQ(p->signals.blocked, 1ULL << SIGTERM); // the mask from before the handler
+        }
 
-        InterruptFrame int_frame = {};
-        int_frame.rip = 0xaaaaULL;
-        int_frame.rsp = mmap_res + 12288;
-        int_frame.cs = 0x23ULL; // Ring 3
-        int_frame.ss = 0x1BULL;
-        int_frame.rflags = 0x202ULL;
-        int_frame.rax = 0x5555ULL;
+        // --- a syscall that gave up with EINTR ---
+        {
+            ucontext_t uc = {};
 
-        signal_check_interrupt(&int_frame);
+            // With SA_RESTART the interrupted call is rewound to its
+            // instruction and runs again once the handler returns.
+            SIG_CTX_CHECK_EQ(install(SIGUSR1, kHandler, SA_SIGINFO | SA_RESTART), 0);
+            p->signals.pending = 1ULL << SIGUSR1;
+            SyscallFrame frame = make_frame();
+            frame.rax = static_cast<uint64_t>(-EINTR);
+            signal_check(SYS_READ, &frame);
+            SIG_CTX_CHECK_EQ(frame.rip, kHandler);
+            SIG_CTX_READ(ucontext_t, uc, frame.rdx);
+            SIG_CTX_CHECK_EQ(uc.uc_mcontext.gregs[REG_RIP], static_cast<greg_t>(kRip - 2));
+            SIG_CTX_CHECK_EQ(uc.uc_mcontext.gregs[REG_RAX], SYS_READ);
+            SIG_CTX_CHECK_EQ(leave_handler(frame), static_cast<int64_t>(SYS_READ)); // the call number: it runs again
 
-        // Verify it delivered the signal
-        SIG_CTX_CHECK_EQ(int_frame.rip, 0x123456ULL);
-        SIG_CTX_CHECK_EQ(p->signals.pending & (1ULL << SIGUSR1), 0ULL);
+            // Without it the caller is told instead.
+            SIG_CTX_CHECK_EQ(install(SIGUSR1, kHandler, SA_SIGINFO | SA_RESETHAND), 0);
+            // Asking what is installed reads the same disposition back,
+            // without the restorer the library supplied.
+            SIG_CTX_CHECK_EQ(
+                sys_rt_sigaction(SIGUSR1, nullptr, reinterpret_cast<struct sigaction *>(act_page), kSigsetBytes), 0);
+            struct sigaction old = {};
+            SIG_CTX_READ(struct sigaction, old, act_page);
+            SIG_CTX_CHECK_EQ(reinterpret_cast<uint64_t>(old.sa_handler), kHandler);
+            SIG_CTX_CHECK_EQ(old.sa_flags, SA_SIGINFO | SA_RESETHAND);
+            SIG_CTX_CHECK(old.sa_restorer == nullptr);
+
+            p->signals.pending = 1ULL << SIGUSR1;
+            frame = make_frame();
+            frame.rax = static_cast<uint64_t>(-EINTR);
+            signal_check(SYS_READ, &frame);
+            SIG_CTX_CHECK_EQ(frame.rip, kHandler);
+            SIG_CTX_READ(ucontext_t, uc, frame.rdx);
+            SIG_CTX_CHECK_EQ(uc.uc_mcontext.gregs[REG_RIP], static_cast<greg_t>(kRip));
+            SIG_CTX_CHECK_EQ(uc.uc_mcontext.gregs[REG_RAX], -EINTR);
+            SIG_CTX_CHECK_EQ(p->signals.actions[SIGUSR1].handler, 0ULL); // SA_RESETHAND: it ran once
+            SIG_CTX_CHECK_EQ(leave_handler(frame), -EINTR);
+
+            // A call whose whole job is the wait reports EINTR even to an
+            // SA_RESTART handler.
+            p->signals.actions[SIGUSR1] = SignalAction{kHandler, SA_RESTART, 0, kRestorer};
+            p->signals.pending = 1ULL << SIGUSR1;
+            frame = make_frame();
+            frame.rax = static_cast<uint64_t>(-EINTR);
+            signal_check(SYS_POLL, &frame);
+            SIG_CTX_READ(ucontext_t, uc, frame.rdx);
+            SIG_CTX_CHECK_EQ(uc.uc_mcontext.gregs[REG_RAX], -EINTR);
+            SIG_CTX_CHECK_EQ(leave_handler(frame), -EINTR);
+
+            // With no handler to run, nothing in user mode has seen the
+            // signal: a restartable call picks up where it left off. SIGURG's
+            // default action is to ignore, so it only triggers the check.
+            p->signals.actions[SIGUSR1] = SignalAction{};
+            p->signals.pending = 1ULL << SIGURG;
+            frame = make_frame();
+            frame.rax = static_cast<uint64_t>(-EINTR);
+            signal_check(SYS_READ, &frame);
+            SIG_CTX_CHECK_EQ(frame.rip, kRip - 2);
+            SIG_CTX_CHECK_EQ(frame.rax, SYS_READ);
+            SIG_CTX_CHECK_EQ(p->signals.pending, 0ULL);
+        }
+
+        // --- what a disposition may be ---
+        {
+            SIG_CTX_CHECK_EQ(install(SIGKILL, kHandler, 0), -EINVAL); // never caught
+            SIG_CTX_CHECK_EQ(install(SIGSTOP, kHandler, 0), -EINVAL);
+            SIG_CTX_CHECK_EQ(install(0, kHandler, 0), -EINVAL);
+            SIG_CTX_CHECK_EQ(install(NSIG, kHandler, 0), -EINVAL);
+            SIG_CTX_CHECK_EQ(sys_rt_sigaction(SIGUSR1, nullptr, nullptr, kSigsetBytes + 1), -EINVAL);
+
+            SIG_CTX_CHECK_EQ(install(SIGUSR1, 0x8000000000000000ULL, 0), -EFAULT); // handler outside user memory
+            // Every argument is user memory: a kernel address is refused.
+            const struct sigaction not_user = {};
+            SIG_CTX_CHECK_EQ(sys_rt_sigaction(SIGUSR1, &not_user, nullptr, kSigsetBytes), -EFAULT);
+            SIG_CTX_CHECK_EQ(p->signals.actions[SIGUSR1].handler, 0ULL); // refused changes leave none
+
+            // The default action of SIGCHLD is to ignore, so it is dropped
+            // when raised: nothing stays pending for a handler that is not
+            // there.
+            signal_send_locked(p, SIGCHLD);
+            SIG_CTX_CHECK_EQ(p->signals.pending, 0ULL);
+        }
     }
 
 cleanup:
@@ -1122,6 +1221,7 @@ cleanup:
 
 #undef SIG_CTX_CHECK
 #undef SIG_CTX_CHECK_EQ
+#undef SIG_CTX_READ
 
 KTEST(extended_vfs_page_cache)
 {

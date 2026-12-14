@@ -16,12 +16,37 @@ struct WaitQueue
     struct Process *tail;
 };
 
+// Disposition of one signal. Every thread of a group carries the same
+// table: sigaction writes each member's copy under the scheduler lock.
+struct SignalAction
+{
+    uint64_t handler;  // SIG_DFL, SIG_IGN or a user address
+    uint64_t flags;    // SA_*
+    uint64_t mask;     // signals also blocked while the handler runs
+    uint64_t restorer; // where the handler returns to (its sigreturn call)
+};
+
+// How the pending instance of a signal was raised.
+struct SignalOrigin
+{
+    uint32_t code; // si_code
+    int32_t pid;   // the sending process, or the child for SIGCHLD
+    uint32_t uid;
+    int32_t status; // SIGCHLD: the child's wait status
+};
+
+// Indexed by signal number, so entry 0 is unused.
 struct SignalControl
 {
-    uint64_t pending;
-    uint64_t blocked;
-    sighandler_t handlers[32];
-    uint64_t restorer;
+    uint64_t pending; // pending signals, one bit each
+    uint64_t blocked; // this thread's mask; SIGKILL and SIGSTOP are never in it
+    SignalAction actions[NSIG];
+    SignalOrigin origin[NSIG];
+    // A fault raised by the instruction the thread is about to resume. It is
+    // delivered before anything else pending and cannot be blocked.
+    uint64_t fault_addr;
+    uint32_t fault_code;
+    uint8_t fault_sig; // 0 = none
 };
 
 struct Context
