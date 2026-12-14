@@ -12,16 +12,30 @@ extern "C" void signal_send_current(int sig);
 
 // Keyboard buffer
 #define KB_BUFFER_SIZE 256
-static char kb_buffer[KB_BUFFER_SIZE];
+static InputKey kb_buffer[KB_BUFFER_SIZE];
 static uint32_t kb_buffer_start = 0;
 static uint32_t kb_buffer_end = 0;
 
-// Modifier states
+// Modifier states: bit 0 = left key, bit 1 = right key. Tracked per side so
+// releasing one Shift/Ctrl/Alt while the other is still held keeps the modifier
+// active (a single boolean dropped the still-held key).
 static uint8_t shift_held = 0;
 static uint8_t ctrl_held = 0;
 static uint8_t alt_held = 0;
 static uint8_t caps_lock = 0;
 static uint8_t extended_scancode = 0; // For 0xE0 prefixed scancodes
+
+static uint8_t mods_held()
+{
+    uint8_t mods = 0;
+    if (shift_held)
+        mods |= KEY_MOD_SHIFT;
+    if (ctrl_held)
+        mods |= KEY_MOD_CTRL;
+    if (alt_held)
+        mods |= KEY_MOD_ALT;
+    return mods;
+}
 
 // Special key codes (KEY_UP_ARROW, KEY_SHIFT_LEFT, ...) come from uapi/event.h,
 // the shared ABI every consumer decodes.
@@ -49,9 +63,49 @@ static void push_char(char c)
     uint32_t tail = __atomic_load_n(&kb_buffer_end, __ATOMIC_RELAXED);
     uint32_t head = __atomic_load_n(&kb_buffer_start, __ATOMIC_ACQUIRE);
     if (tail - head < KB_BUFFER_SIZE) {
-        kb_buffer[tail & (KB_BUFFER_SIZE - 1)] = c;
+        kb_buffer[tail & (KB_BUFFER_SIZE - 1)] = {c, mods_held()};
         __atomic_store_n(&kb_buffer_end, tail + 1, __ATOMIC_RELEASE);
         scheduler_notify_input_waiters();
+    }
+}
+
+// Set-1 extended (0xE0-prefixed) scancode to normalized navigation key.
+// Returns false for extended keys that are not navigation (Super, etc.).
+static bool extended_nav_key(uint8_t scancode, InputNavKey *out)
+{
+    switch (scancode) {
+        case 0x48:
+            *out = INPUT_NAV_UP;
+            return true;
+        case 0x50:
+            *out = INPUT_NAV_DOWN;
+            return true;
+        case 0x4B:
+            *out = INPUT_NAV_LEFT;
+            return true;
+        case 0x4D:
+            *out = INPUT_NAV_RIGHT;
+            return true;
+        case 0x47:
+            *out = INPUT_NAV_HOME;
+            return true;
+        case 0x4F:
+            *out = INPUT_NAV_END;
+            return true;
+        case 0x53:
+            *out = INPUT_NAV_DELETE;
+            return true;
+        case 0x52:
+            *out = INPUT_NAV_INSERT;
+            return true;
+        case 0x49:
+            *out = INPUT_NAV_PAGEUP;
+            return true;
+        case 0x51:
+            *out = INPUT_NAV_PAGEDOWN;
+            return true;
+        default:
+            return false;
     }
 }
 
@@ -101,79 +155,60 @@ void ps2_keyboard_handler()
         if (scancode & 0x80) {
             uint8_t released = scancode & 0x7F;
             if (released == 0x1D) { // Right Ctrl release
-                ctrl_held = 0;
+                ctrl_held &= (uint8_t)~2u;
             } else if (released == 0x38) { // Right Alt release
-                alt_held = 0;
+                alt_held &= (uint8_t)~2u;
             }
             return;
         }
 
         // Extended key press
-        switch (scancode) {
-            case 0x1D:
-                ctrl_held = 1;
-                return; // Right Ctrl
-            case 0x38:
-                alt_held = 1;
-                return; // Right Alt
-            case 0x48:
-                push_char(shift_held ? KEY_SHIFT_UP : KEY_UP_ARROW);
-                return; // Up arrow
-            case 0x50:
-                push_char(shift_held ? KEY_SHIFT_DOWN : KEY_DOWN_ARROW);
-                return; // Down arrow
-            case 0x4B:  // Left arrow
-                push_char(shift_held ? KEY_SHIFT_LEFT : KEY_LEFT_ARROW);
-                return;
-            case 0x4D: // Right arrow
-                push_char(shift_held ? KEY_SHIFT_RIGHT : KEY_RIGHT_ARROW);
-                return;
-            case 0x47:
-                push_char(shift_held ? KEY_SHIFT_HOME : KEY_HOME);
-                return; // Home
-            case 0x49:
-                push_char(KEY_PAGEUP);
-                return; // Page Up
-            case 0x51:
-                push_char(KEY_PAGEDOWN);
-                return; // Page Down
-            case 0x4F:
-                push_char(shift_held ? KEY_SHIFT_END : KEY_END);
-                return; // End
-            case 0x53:
-                push_char(KEY_DELETE);
-                return; // Delete
-            default:
-                return; // Unknown extended key
+        if (scancode == 0x1D) { // Right Ctrl
+            ctrl_held |= 2;
+            return;
         }
+        if (scancode == 0x38) { // Right Alt
+            alt_held |= 2;
+            return;
+        }
+        InputNavKey nav;
+        if (extended_nav_key(scancode, &nav))
+            push_char(input_nav_char(nav, mods_held()));
+        return;
     }
 
     // Key release (standard keys)
     if (scancode & 0x80) {
         uint8_t released = scancode & 0x7F;
-        if (released == 0x2A || released == 0x36) { // Left/Right Shift
-            shift_held = 0;
+        if (released == 0x2A) { // Left Shift
+            shift_held &= (uint8_t)~1u;
+        } else if (released == 0x36) { // Right Shift
+            shift_held &= (uint8_t)~2u;
         } else if (released == 0x1D) { // Left Ctrl
-            ctrl_held = 0;
+            ctrl_held &= (uint8_t)~1u;
         } else if (released == 0x38) { // Left Alt
-            alt_held = 0;
+            alt_held &= (uint8_t)~1u;
         }
         return;
     }
 
     // Key press (standard keys)
-    if (scancode == 0x2A || scancode == 0x36) { // Left/Right Shift
-        shift_held = 1;
+    if (scancode == 0x2A) { // Left Shift
+        shift_held |= 1;
+        return;
+    }
+    if (scancode == 0x36) { // Right Shift
+        shift_held |= 2;
         return;
     }
 
     if (scancode == 0x1D) { // Left Ctrl
-        ctrl_held = 1;
+        ctrl_held |= 1;
         return;
     }
 
     if (scancode == 0x38) { // Left Alt
-        alt_held = 1;
+        alt_held |= 1;
         return;
     }
 
@@ -197,18 +232,17 @@ void ps2_keyboard_handler()
 
     // Handle Ctrl key combinations - generate control codes
     if (ctrl_held && c != 0) {
-        // Convert letter to control code (a=1, b=2, ..., z=26)
-        if (c >= 'a' && c <= 'z') {
-            char ctrl_c = c - 'a' + 1;
+        if (c == '\b') { // Ctrl+Backspace deletes the previous word
+            push_char(KEY_CTRL_BACKSPACE);
+            return;
+        }
+        char ctrl_c = input_ctrl_char(c);
+        if (ctrl_c != 0) {
             if (ctrl_c == 3 && input_ctrl_c_to_signal()) {
                 signal_send_current(2); // SIGINT
                 return;
             }
             push_char(ctrl_c);
-            return;
-        }
-        if (c >= 'A' && c <= 'Z') {
-            push_char(c - 'A' + 1);
             return;
         }
     }
@@ -236,14 +270,14 @@ uint8_t ps2_keyboard_has_char()
     return head != tail;
 }
 
-char ps2_keyboard_get_char()
+bool ps2_keyboard_get_key(InputKey *out)
 {
     uint32_t head = __atomic_load_n(&kb_buffer_start, __ATOMIC_RELAXED);
     uint32_t tail = __atomic_load_n(&kb_buffer_end, __ATOMIC_ACQUIRE);
-    if (head == tail) {
-        return 0;
+    if (head == tail || !out) {
+        return false;
     }
-    char c = kb_buffer[head & (KB_BUFFER_SIZE - 1)];
+    *out = kb_buffer[head & (KB_BUFFER_SIZE - 1)];
     __atomic_store_n(&kb_buffer_start, head + 1, __ATOMIC_RELEASE);
-    return c;
+    return true;
 }

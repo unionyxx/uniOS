@@ -7,6 +7,41 @@
 void input_poll();
 bool input_keyboard_has_char();
 char input_keyboard_get_char();
+
+// One decoded keystroke: the character (ASCII, control code, or KEY_* virtual
+// code from uapi/event.h) plus the modifier state at press time.
+struct InputKey
+{
+    char c;
+    uint8_t mods; // KEY_MOD_* bits
+};
+// Pops the next keystroke from the merged keyboard stream (USB preferred).
+// Returns false when no key is pending. input_keyboard_get_char() is the
+// mods-discarding variant for raw byte consumers (serial-style stdin).
+bool input_keyboard_get_key(InputKey *out);
+
+// Navigation keys normalized across the PS/2 set-1 and USB HID scancode spaces.
+// Both drivers translate their own scancodes into this enum and share the
+// modifier mapping below, so the two keyboards emit identical virtual codes.
+enum InputNavKey
+{
+    INPUT_NAV_LEFT,
+    INPUT_NAV_RIGHT,
+    INPUT_NAV_UP,
+    INPUT_NAV_DOWN,
+    INPUT_NAV_HOME,
+    INPUT_NAV_END,
+    INPUT_NAV_DELETE,
+    INPUT_NAV_INSERT,
+    INPUT_NAV_PAGEUP,
+    INPUT_NAV_PAGEDOWN,
+};
+// Virtual KEY_* code for a navigation key under the given KEY_MOD_* state.
+char input_nav_char(InputNavKey key, uint8_t mods);
+// Control code for Ctrl+<char> (a-z/A-Z -> 1..26, '['/'{' -> ESC), or 0 when
+// the character has no Ctrl mapping.
+char input_ctrl_char(char c);
+
 // True when Ctrl+C should synthesize SIGINT (terminal/desktop context);
 // false when a GUI app is focused and the control char should be delivered
 // instead (apps bind it, e.g. Edit > Copy).

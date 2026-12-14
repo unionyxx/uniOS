@@ -18,14 +18,14 @@ void post_mouse_event_to_window(const Window &w, EventType type, int px, int py,
     syscall2(SYS_POST_EVENT, w.owner_pid, (uint64_t)&ev);
 }
 
-void post_key_event_to_window(const Window &w, EventType type, char c, uint8_t scancode)
+void post_key_event_to_window(const Window &w, EventType type, char c, uint8_t mods)
 {
     if (!is_user_window(w) || !is_window_visible(w) || !w.owner_pid)
         return;
     Event ev = {};
     ev.type = type;
     ev.key.c = c;
-    ev.key.scancode = scancode;
+    ev.key.mods = mods;
     syscall2(SYS_POST_EVENT, w.owner_pid, (uintptr_t)&ev);
 }
 

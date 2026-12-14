@@ -32,16 +32,29 @@ typedef struct EventMouseData
     uint8_t reserved;
 } EventMouseData;
 
+// Modifier bits carried alongside every key (EventKeyData.mods). They let GUI
+// apps distinguish combos that collapse to the same character (Ctrl+Shift+C
+// vs Ctrl+C, Alt+Tab vs Tab) without re-decoding scancodes.
+enum
+{
+    KEY_MOD_SHIFT = 1 << 0,
+    KEY_MOD_CTRL = 1 << 1,
+    KEY_MOD_ALT = 1 << 2,
+};
+
 typedef struct EventKeyData
 {
     char c;
-    uint8_t scancode;
+    uint8_t mods; // KEY_MOD_* bits
 } EventKeyData;
 
 // Virtual key codes the HID drivers emit in EventKeyData.c for keys that have no
-// ASCII representation (arrows, navigation, and Shift+arrow selection variants).
-// Shared ABI so every app and the shell decode special keys identically instead
-// of re-declaring the values. Printable keys arrive as their ASCII character.
+// ASCII representation (arrows, navigation, and their Shift/Ctrl selection and
+// word-movement variants). Shared ABI so every app and the shell decode special
+// keys identically instead of re-declaring the values. Printable keys arrive as
+// their ASCII character; Ctrl+letter arrives as the control character 1..26.
+// Navigation combos use distinct codes (not just mods) because the terminal
+// forwards keys to the shell as a plain byte stream with no modifier sideband.
 enum
 {
     KEY_UP_ARROW = 0x80,
@@ -53,12 +66,24 @@ enum
     KEY_DELETE = 0x86,
     KEY_PAGEUP = 0x87,
     KEY_PAGEDOWN = 0x88,
+    KEY_INSERT = 0x89,
     KEY_SHIFT_LEFT = 0x90,
     KEY_SHIFT_RIGHT = 0x91,
     KEY_SHIFT_UP = 0x92,
     KEY_SHIFT_DOWN = 0x93,
     KEY_SHIFT_HOME = 0x94,
     KEY_SHIFT_END = 0x95,
+    KEY_CTRL_LEFT = 0x96,
+    KEY_CTRL_RIGHT = 0x97,
+    KEY_CTRL_SHIFT_LEFT = 0x98,
+    KEY_CTRL_SHIFT_RIGHT = 0x99,
+    KEY_CTRL_HOME = 0x9A,
+    KEY_CTRL_END = 0x9B,
+    KEY_CTRL_BACKSPACE = 0x9C,
+    KEY_CTRL_DELETE = 0x9D,
+    KEY_SHIFT_INSERT = 0x9E, // paste (CUA alternative to Ctrl+V)
+    KEY_CTRL_INSERT = 0x9F,  // copy (CUA alternative to Ctrl+C)
+    KEY_SHIFT_DELETE = 0xA0, // cut (CUA alternative to Ctrl+X)
 };
 
 typedef struct EventResizeData

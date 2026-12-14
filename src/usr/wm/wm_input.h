@@ -19,7 +19,7 @@ bool pointer_blocked_by_shell_overlay(int px, int py);
 // Client event delivery.
 void post_mouse_event_to_window(const Window &w, EventType type, int px, int py, uint8_t button, int8_t scroll_x = 0,
                                 int8_t scroll_y = 0);
-void post_key_event_to_window(const Window &w, EventType type, char c, uint8_t scancode);
+void post_key_event_to_window(const Window &w, EventType type, char c, uint8_t mods);
 void post_plain_event_to_window(const Window &w, EventType type);
 
 // Pointer tracking.

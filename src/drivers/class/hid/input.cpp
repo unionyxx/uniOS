@@ -5,6 +5,7 @@
 #include <drivers/class/hid/ps2_mouse.h>
 #include <drivers/class/hid/usb_hid.h>
 #include <drivers/video/framebuffer.h>
+#include <uapi/event.h>
 
 // Input device settings (driven by SYS_INPUT_* syscalls). Reads happen from
 // IRQ context, so these are volatile and setters issue a full barrier. USB
@@ -43,14 +44,78 @@ bool input_keyboard_has_char()
     return ps2_keyboard_has_char();
 }
 
+bool input_keyboard_get_key(InputKey *out)
+{
+    if (!out)
+        return false;
+    if (usb_hid_keyboard_preferred())
+        return usb_hid_keyboard_get_key(out);
+    if (usb_hid_keyboard_has_char())
+        return usb_hid_keyboard_get_key(out);
+    return ps2_keyboard_get_key(out);
+}
+
 char input_keyboard_get_char()
 {
-    if (usb_hid_keyboard_preferred()) {
-        return usb_hid_keyboard_get_char();
+    InputKey key = {};
+    if (!input_keyboard_get_key(&key))
+        return 0;
+    return key.c;
+}
+
+// Shared navigation-key mapping: both keyboard drivers normalize their
+// scancodes to InputNavKey and call this, so PS/2 and USB emit identical
+// KEY_* virtual codes for every Shift/Ctrl combination.
+char input_nav_char(InputNavKey key, uint8_t mods)
+{
+    const bool shift = (mods & KEY_MOD_SHIFT) != 0;
+    const bool ctrl = (mods & KEY_MOD_CTRL) != 0;
+    switch (key) {
+        case INPUT_NAV_LEFT:
+            if (ctrl)
+                return shift ? KEY_CTRL_SHIFT_LEFT : KEY_CTRL_LEFT;
+            return shift ? KEY_SHIFT_LEFT : KEY_LEFT_ARROW;
+        case INPUT_NAV_RIGHT:
+            if (ctrl)
+                return shift ? KEY_CTRL_SHIFT_RIGHT : KEY_CTRL_RIGHT;
+            return shift ? KEY_SHIFT_RIGHT : KEY_RIGHT_ARROW;
+        case INPUT_NAV_UP:
+            return shift ? KEY_SHIFT_UP : KEY_UP_ARROW;
+        case INPUT_NAV_DOWN:
+            return shift ? KEY_SHIFT_DOWN : KEY_DOWN_ARROW;
+        case INPUT_NAV_HOME:
+            if (ctrl)
+                return KEY_CTRL_HOME;
+            return shift ? KEY_SHIFT_HOME : KEY_HOME;
+        case INPUT_NAV_END:
+            if (ctrl)
+                return KEY_CTRL_END;
+            return shift ? KEY_SHIFT_END : KEY_END;
+        case INPUT_NAV_DELETE:
+            if (ctrl)
+                return KEY_CTRL_DELETE;
+            return shift ? KEY_SHIFT_DELETE : KEY_DELETE;
+        case INPUT_NAV_INSERT:
+            if (ctrl)
+                return KEY_CTRL_INSERT;
+            return shift ? KEY_SHIFT_INSERT : KEY_INSERT;
+        case INPUT_NAV_PAGEUP:
+            return KEY_PAGEUP;
+        case INPUT_NAV_PAGEDOWN:
+            return KEY_PAGEDOWN;
     }
-    if (usb_hid_keyboard_has_char())
-        return usb_hid_keyboard_get_char();
-    return ps2_keyboard_get_char();
+    return 0;
+}
+
+char input_ctrl_char(char c)
+{
+    if (c >= 'a' && c <= 'z')
+        return (char)(c - 'a' + 1);
+    if (c >= 'A' && c <= 'Z')
+        return (char)(c - 'A' + 1);
+    if (c == '[' || c == '{')
+        return 27; // Ctrl+[ is ESC
+    return 0;
 }
 
 void input_mouse_get_state(InputMouseState *state)

@@ -31,7 +31,7 @@ static bool caps_lock = false;
 
 // Keyboard buffer
 #define KB_BUFFER_SIZE 256
-static char kb_buffer[KB_BUFFER_SIZE];
+static InputKey kb_buffer[KB_BUFFER_SIZE];
 static volatile uint8_t kb_head = 0;
 static volatile uint8_t kb_tail = 0;
 
@@ -51,11 +51,13 @@ static int32_t screen_width = 1024;
 static int32_t screen_height = 768;
 
 // Key repeat (delay/rate come from the input settings layer so the Settings
-// app can tune them via SYS_INPUT_SET_REPEAT_RATE).
+// app can tune them via SYS_INPUT_SET_REPEAT_RATE). The held key's modifiers
+// are stored so a repeat re-decodes exactly what the original press produced
+// (arrows, Backspace and Ctrl combos included).
 static uint8_t repeat_key = 0;
+static uint8_t repeat_mods = 0;
 static uint64_t repeat_start = 0;
 static uint64_t repeat_last = 0;
-static bool repeat_shift = false;
 
 static Spinlock g_kb_lock = SPINLOCK_INIT;
 static Spinlock g_mouse_lock = SPINLOCK_INIT;
@@ -64,134 +66,14 @@ static Spinlock g_mouse_lock = SPINLOCK_INIT;
 // shared ABI, so PS/2 and USB HID emit identical values.
 
 // HID keycode to ASCII (lowercase)
-static const char hid_to_ascii[128] = {0,
-                                       0,
-                                       0,
-                                       0,
-                                       'a',
-                                       'b',
-                                       'c',
-                                       'd',
-                                       'e',
-                                       'f',
-                                       'g',
-                                       'h',
-                                       'i',
-                                       'j',
-                                       'k',
-                                       'l',
-                                       'm',
-                                       'n',
-                                       'o',
-                                       'p',
-                                       'q',
-                                       'r',
-                                       's',
-                                       't',
-                                       'u',
-                                       'v',
-                                       'w',
-                                       'x',
-                                       'y',
-                                       'z',
-                                       '1',
-                                       '2',
-                                       '3',
-                                       '4',
-                                       '5',
-                                       '6',
-                                       '7',
-                                       '8',
-                                       '9',
-                                       '0',
-                                       '\n',
-                                       27,
-                                       '\b',
-                                       '\t',
-                                       ' ',
-                                       '-',
-                                       '=',
-                                       '[',
-                                       ']',
-                                       '\\',
-                                       '#',
-                                       ';',
-                                       '\'',
-                                       '`',
-                                       ',',
-                                       '.',
-                                       '/',
-                                       0,
-                                       0,
-                                       0,
-                                       0,
-                                       0,
-                                       0,
-                                       0,
-                                       0,
-                                       0,
-                                       0,
-                                       0,
-                                       0,
-                                       0,
-                                       0,
-                                       0,
-                                       0,
-                                       0,
-                                       (char)KEY_HOME,
-                                       (char)KEY_PAGEUP,
-                                       (char)KEY_DELETE,
-                                       (char)KEY_END,
-                                       (char)KEY_PAGEDOWN,
-                                       (char)KEY_RIGHT_ARROW,
-                                       (char)KEY_LEFT_ARROW,
-                                       (char)KEY_DOWN_ARROW,
-                                       (char)KEY_UP_ARROW,
-                                       0,
-                                       '/',
-                                       '*',
-                                       '-',
-                                       '+',
-                                       '\n',
-                                       '1',
-                                       '2',
-                                       '3',
-                                       '4',
-                                       '5',
-                                       '6',
-                                       '7',
-                                       '8',
-                                       '9',
-                                       '0',
-                                       '.',
-                                       0,
-                                       0,
-                                       0,
-                                       '=',
-                                       0,
-                                       0,
-                                       0,
-                                       0,
-                                       0,
-                                       0,
-                                       0,
-                                       0,
-                                       0,
-                                       0,
-                                       0,
-                                       0,
-                                       0,
-                                       0,
-                                       0,
-                                       0,
-                                       0,
-                                       0,
-                                       0,
-                                       0,
-                                       0,
-                                       0,
-                                       0,
-                                       0};
+static const char hid_to_ascii[128] = {
+    0, 0, 0, 0, 'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'l', 'm', 'n', 'o', 'p', 'q', 'r', 's', 't', 'u',
+    'v', 'w', 'x', 'y', 'z', '1', '2', '3', '4', '5', '6', '7', '8', '9', '0', '\n', 27, '\b', '\t', ' ', '-', '=', '[',
+    ']', '\\', '#', ';', '\'', '`', ',', '.', '/', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    // Navigation usages 0x4A..0x52 decode through
+    // hid_nav_key() + input_nav_char(), not this table.
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, '/', '*', '-', '+', '\n', '1', '2', '3', '4', '5', '6', '7', '8', '9', '0', '.', 0, 0,
+    0, '=', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
 
 // HID keycode to ASCII (shifted)
 static const char hid_to_ascii_shift[128] = {
@@ -211,12 +93,12 @@ static bool key_was_pressed(uint8_t keycode)
     return false;
 }
 
-static void kb_push(char c)
+static void kb_push(char c, uint8_t mods)
 {
     uint64_t sl_flags = spinlock_acquire_irqsave(&g_kb_lock);
     const uint8_t next = static_cast<uint8_t>((kb_tail + 1) % KB_BUFFER_SIZE);
     if (next != kb_head) {
-        kb_buffer[kb_tail] = c;
+        kb_buffer[kb_tail] = {c, mods};
         kb_tail = next;
     }
     spinlock_release_irqrestore(&g_kb_lock, sl_flags);
@@ -225,7 +107,7 @@ static void kb_push(char c)
 static void clear_repeat_state()
 {
     repeat_key = 0;
-    repeat_shift = false;
+    repeat_mods = 0;
     repeat_start = 0;
     repeat_last = 0;
 }
@@ -248,6 +130,75 @@ static void reset_keyboard_decoder_state()
     clear_repeat_state();
 }
 
+// HID navigation usages (Insert, Home..Up) normalized for the shared mapper.
+static bool hid_nav_key(uint8_t key, InputNavKey *out)
+{
+    switch (key) {
+        case 0x49:
+            *out = INPUT_NAV_INSERT;
+            return true;
+        case 0x4A:
+            *out = INPUT_NAV_HOME;
+            return true;
+        case 0x4B:
+            *out = INPUT_NAV_PAGEUP;
+            return true;
+        case 0x4C:
+            *out = INPUT_NAV_DELETE;
+            return true;
+        case 0x4D:
+            *out = INPUT_NAV_END;
+            return true;
+        case 0x4E:
+            *out = INPUT_NAV_PAGEDOWN;
+            return true;
+        case 0x4F:
+            *out = INPUT_NAV_RIGHT;
+            return true;
+        case 0x50:
+            *out = INPUT_NAV_LEFT;
+            return true;
+        case 0x51:
+            *out = INPUT_NAV_DOWN;
+            return true;
+        case 0x52:
+            *out = INPUT_NAV_UP;
+            return true;
+        default:
+            return false;
+    }
+}
+
+// Decode one HID usage under a KEY_MOD_* state into the character to enqueue
+// (0 = nothing). Caps Lock flips Shift for letters only. Shared by the press
+// path and key repeat so a held key repeats exactly what it first produced.
+static char hid_decode_key(uint8_t key, uint8_t mods)
+{
+    InputNavKey nav;
+    if (hid_nav_key(key, &nav))
+        return input_nav_char(nav, mods);
+
+    const bool ctrl = (mods & KEY_MOD_CTRL) != 0;
+    const bool alt = (mods & KEY_MOD_ALT) != 0;
+    bool use_shift = (mods & KEY_MOD_SHIFT) != 0;
+    const char base = hid_to_ascii[key];
+    if (caps_lock && base >= 'a' && base <= 'z')
+        use_shift = !use_shift;
+    const char c = use_shift ? hid_to_ascii_shift[key] : base;
+    if (c == 0)
+        return 0;
+    if (alt && c == ' ')
+        return 29; // Index launcher trigger (same as PS/2 Alt+Space)
+    if (ctrl) {
+        if (c == '\b')
+            return KEY_CTRL_BACKSPACE;
+        const char cc = input_ctrl_char(c);
+        if (cc != 0)
+            return cc;
+    }
+    return c;
+}
+
 static void handle_key_repeat()
 {
     if (repeat_key == 0)
@@ -263,13 +214,13 @@ static void handle_key_repeat()
     if (now - repeat_last < input_repeat_rate_ms())
         return;
 
-    const char c = repeat_shift ? hid_to_ascii_shift[repeat_key] : hid_to_ascii[repeat_key];
+    const char c = hid_decode_key(repeat_key, repeat_mods);
     if (c)
-        kb_push(c);
+        kb_push(c, repeat_mods);
     repeat_last = now;
 }
 
-static void queue_key_press(uint8_t key, bool shift, bool ctrl)
+static void queue_key_press(uint8_t key, uint8_t mods)
 {
     if (key == 0 || key == 1 || key == 2 || key == 3 || key >= 128)
         return;
@@ -279,44 +230,29 @@ static void queue_key_press(uint8_t key, bool shift, bool ctrl)
         return;
     }
 
-    if (key == 0x50) {
-        kb_push((char)KEY_LEFT_ARROW);
+    const char c = hid_decode_key(key, mods);
+    if (c == 0)
         return;
-    }
-    if (key == 0x4F) {
-        kb_push((char)KEY_RIGHT_ARROW);
+    kb_push(c, mods);
+    // The launcher trigger is one-shot: repeating it would flap the Index.
+    if (c == 29)
         return;
-    }
+    repeat_key = key;
+    repeat_mods = mods;
+    repeat_start = timer_get_ticks();
+    repeat_last = repeat_start;
+}
 
-    bool use_shift = shift;
-    const char base = hid_to_ascii[key];
-    if (caps_lock && base >= 'a' && base <= 'z') {
-        use_shift = !use_shift;
-    }
-
-    const char c = use_shift ? hid_to_ascii_shift[key] : hid_to_ascii[key];
-    if (ctrl && c != 0) {
-        if (c >= 'a' && c <= 'z') {
-            kb_push(c - 'a' + 1);
-            return;
-        }
-        if (c >= 'A' && c <= 'Z') {
-            kb_push(c - 'A' + 1);
-            return;
-        }
-        if (c == '[' || c == '{') {
-            kb_push(27);
-            return;
-        }
-    }
-
-    if (c) {
-        kb_push(c);
-        repeat_key = key;
-        repeat_shift = use_shift;
-        repeat_start = timer_get_ticks();
-        repeat_last = repeat_start;
-    }
+static uint8_t hid_report_mods(uint8_t modifiers)
+{
+    uint8_t mods = 0;
+    if (modifiers & (HID_MOD_LEFT_SHIFT | HID_MOD_RIGHT_SHIFT))
+        mods |= KEY_MOD_SHIFT;
+    if (modifiers & (HID_MOD_LEFT_CTRL | HID_MOD_RIGHT_CTRL))
+        mods |= KEY_MOD_CTRL;
+    if (modifiers & (HID_MOD_LEFT_ALT | HID_MOD_RIGHT_ALT))
+        mods |= KEY_MOD_ALT;
+    return mods;
 }
 
 static void process_boot_keyboard_report(const HidKeyboardReport *report)
@@ -332,8 +268,7 @@ static void process_boot_keyboard_report(const HidKeyboardReport *report)
         }
     }
 
-    const bool shift = (report->modifiers & (HID_MOD_LEFT_SHIFT | HID_MOD_RIGHT_SHIFT)) != 0;
-    const bool ctrl = (report->modifiers & (HID_MOD_LEFT_CTRL | HID_MOD_RIGHT_CTRL)) != 0;
+    const uint8_t mods = hid_report_mods(report->modifiers);
 
     if (!has_rollover) {
         for (int i = 0; i < 6; i++) {
@@ -342,7 +277,7 @@ static void process_boot_keyboard_report(const HidKeyboardReport *report)
                 continue;
             if (key_was_pressed(key))
                 continue;
-            queue_key_press(key, shift, ctrl);
+            queue_key_press(key, mods);
         }
     } else {
         clear_repeat_state();
@@ -370,8 +305,7 @@ static void process_decoded_keyboard_report(const HidDecodedKeyboardReport *repo
     if (!report)
         return;
 
-    const bool shift = (report->modifiers & (HID_MOD_LEFT_SHIFT | HID_MOD_RIGHT_SHIFT)) != 0;
-    const bool ctrl = (report->modifiers & (HID_MOD_LEFT_CTRL | HID_MOD_RIGHT_CTRL)) != 0;
+    const uint8_t mods = hid_report_mods(report->modifiers);
 
     for (uint8_t i = 0; i < report->usage_count; i++) {
         const uint8_t usage = report->usages[i];
@@ -379,7 +313,7 @@ static void process_decoded_keyboard_report(const HidDecodedKeyboardReport *repo
             continue;
         if (hid_keyboard_report_has_usage(&last_decoded_report, usage))
             continue;
-        queue_key_press(usage, shift, ctrl);
+        queue_key_press(usage, mods);
     }
 
     if (repeat_key != 0 && !hid_keyboard_report_has_usage(report, repeat_key)) {
@@ -704,17 +638,17 @@ bool usb_hid_keyboard_has_char()
     return kb_head != kb_tail;
 }
 
-char usb_hid_keyboard_get_char()
+bool usb_hid_keyboard_get_key(InputKey *out)
 {
     uint64_t sl_flags = spinlock_acquire_irqsave(&g_kb_lock);
-    if (kb_head == kb_tail) {
+    if (kb_head == kb_tail || !out) {
         spinlock_release_irqrestore(&g_kb_lock, sl_flags);
-        return 0;
+        return false;
     }
-    const char c = kb_buffer[kb_head];
+    *out = kb_buffer[kb_head];
     kb_head = static_cast<uint8_t>((kb_head + 1) % KB_BUFFER_SIZE);
     spinlock_release_irqrestore(&g_kb_lock, sl_flags);
-    return c;
+    return true;
 }
 
 bool usb_hid_mouse_available()

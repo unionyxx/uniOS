@@ -10,7 +10,7 @@ bool point_targets_window_client_for_input(const Window &w, int px, int py)
     return w.transparent ? point_hits_window_visible_pixel(w, px, py) : point_in_client(w, px, py);
 }
 
-static void cycle_user_window_focus(Registry *registry)
+static void cycle_user_window_focus(Registry *registry, int dir)
 {
     if (!registry || g_window_count <= WM_FIRST_USER_WINDOW)
         return;
@@ -18,10 +18,11 @@ static void cycle_user_window_focus(Registry *registry)
     int count = g_window_count - WM_FIRST_USER_WINDOW;
     // With no focused user window current is -1; map that to a base of -1 so
     // the first step lands on the bottom user slot instead of wrapping through
-    // a negative remainder.
+    // a negative remainder. dir < 0 walks the stack backwards.
     int base = current >= WM_FIRST_USER_WINDOW ? current - WM_FIRST_USER_WINDOW : -1;
     for (int step = 1; step <= count; step++) {
-        int index = WM_FIRST_USER_WINDOW + ((base + step) % count);
+        int offset = dir < 0 ? count - step : step;
+        int index = WM_FIRST_USER_WINDOW + ((base + offset) % count);
         if (is_window_visible(g_windows[index]) && is_user_window(g_windows[index])) {
             focus_window(index, true);
             return;
@@ -431,12 +432,11 @@ void wm_handle_events(Registry *registry, Event &ev)
                 g_input.client_grab_button = 0;
             }
         } else if (ev.type == EVT_KEY_DOWN) {
-            if (ev.key.scancode == 56 || ev.key.scancode == 184) {
-                g_input.alt_down = true;
-                continue;
-            }
-            if (g_input.alt_down && ev.key.scancode == 15) {
-                cycle_user_window_focus(registry);
+            // Alt+Tab cycles user windows (Alt+Shift+Tab cycles backwards).
+            // The drivers deliver Tab with KEY_MOD_ALT rather than a raw
+            // scancode, so the combo survives the char-only event pipeline.
+            if (ev.key.c == '\t' && (ev.key.mods & KEY_MOD_ALT)) {
+                cycle_user_window_focus(registry, (ev.key.mods & KEY_MOD_SHIFT) ? -1 : 1);
                 continue;
             }
             if (ev.key.c == 29) {
@@ -493,11 +493,8 @@ void wm_handle_events(Registry *registry, Event &ev)
 
             int focus = find_registry_focused_user_window(registry);
             if (focus >= WM_FIRST_USER_WINDOW) {
-                post_key_event_to_window(g_windows[focus], EVT_KEY_DOWN, ev.key.c, ev.key.scancode);
+                post_key_event_to_window(g_windows[focus], EVT_KEY_DOWN, ev.key.c, ev.key.mods);
             }
-        } else if (ev.type == EVT_KEY_UP) {
-            if (ev.key.scancode == 56 || ev.key.scancode == 184)
-                g_input.alt_down = false;
         } else if (ev.type == EVT_MOUSE_SCROLL) {
             if (g_index.active) {
                 if (g_index.result_count > 0) {

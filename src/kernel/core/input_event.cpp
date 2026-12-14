@@ -188,8 +188,9 @@ void pump_events()
         pushed |= event_enqueue(wm->event_queue, {EVT_MOUSE_SCROLL, {.mouse = {ms.x, ms.y, 0, 0, ms.scroll_delta, 0}}});
     }
 
-    while (input_keyboard_has_char()) {
-        pushed |= event_enqueue(wm->event_queue, {EVT_KEY_DOWN, {.key = {input_keyboard_get_char(), 0}}});
+    InputKey key;
+    while (input_keyboard_get_key(&key)) {
+        pushed |= event_enqueue(wm->event_queue, {EVT_KEY_DOWN, {.key = {key.c, key.mods}}});
     }
 
     s_prev_left = ms.left;

@@ -58,10 +58,11 @@ void usb_hid_update();
 void usb_hid_device_disconnected(const UsbDeviceInfo *dev);
 
 // Keyboard functions
+struct InputKey;
 bool usb_hid_keyboard_available();
 bool usb_hid_keyboard_preferred();
 bool usb_hid_keyboard_has_char();
-char usb_hid_keyboard_get_char();
+bool usb_hid_keyboard_get_key(InputKey *out);
 
 // Mouse functions
 bool usb_hid_mouse_available();
