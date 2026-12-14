@@ -49,20 +49,22 @@ static constexpr int CITY_MAX = 256;
 static constexpr int CITY_RESULTS_MAX = 8;
 
 // Pointer-speed slider runs 50..200 (percent of 1.0x); the kernel multiplier is
-// Q8 (256 == 1.0x), so value 100 maps to 256. Key-repeat slider runs 0..100
-// (higher == faster); rate_ms is derived from it while the delay is persisted.
+// Q8 (256 == 1.0x), so value 100 maps to 256. Both conversions round (the Q8
+// step is finer than one slider percent) so a value survives the mult
+// round-trip without the knob snapping back a step. Key-repeat slider runs
+// 0..100 (higher == faster); rate_ms is derived from it while the delay is
+// persisted.
 static constexpr uint32_t POINTER_SPEED_MIN = 50;
 static constexpr uint32_t POINTER_SPEED_MAX = 200;
-static constexpr uint32_t POINTER_SPEED_DEFAULT = 100;
 static constexpr uint32_t KEY_REPEAT_DEFAULT = 95;
 
 static uint32_t pointer_speed_to_mult(uint32_t slider)
 {
-    return slider * 256u / 100u;
+    return (slider * 256u + 50u) / 100u;
 }
 static uint32_t pointer_mult_to_slider(uint32_t mult)
 {
-    return mult * 100u / 256u;
+    return (mult * 100u + 128u) / 256u;
 }
 static uint32_t key_repeat_slider_to_rate(uint32_t slider)
 {
@@ -477,15 +479,6 @@ static bool input_device_find(const PreferencesState *state, uint32_t id, int *o
         }
     }
     return false;
-}
-
-// Apply the loaded pointer-speed/repeat scalars to the kernel (idempotent).
-static void apply_input_scalars(const PreferencesState *state)
-{
-    if (!state)
-        return;
-    input_set_pointer_speed(state->input_pointer_speed);
-    input_set_repeat_rate(state->input_repeat_delay, state->input_repeat_rate);
 }
 
 static void load_preferences_state(PreferencesState *state, Registry *registry)
@@ -1366,7 +1359,11 @@ static void draw_preferences(App *app, Surface *win)
             PrefGroup g;
             pref_group_begin(win, &g, content_x, y, content_w, heights, 2);
             st->pointer_speed.rect = pref_group_next(&g, pref_boxed_slider_h());
-            widget_slider_draw(win, &st->pointer_speed, "Pointer speed", POINTER_SPEED_MAX);
+            // The slider value is already a percent of 1.0x, so show it directly;
+            // the generic readout would divide by the 200 max and halve it.
+            char speed_text[16];
+            snprintf(speed_text, sizeof(speed_text), "%u%%", st->pointer_speed.value);
+            widget_slider_draw_ex(win, &st->pointer_speed, "Pointer speed", POINTER_SPEED_MAX, speed_text);
             st->key_repeat.rect = pref_group_next(&g, pref_boxed_slider_h());
             widget_slider_draw(win, &st->key_repeat, "Key repeat rate", 100);
         }
@@ -1589,8 +1586,11 @@ static void preferences_event(App *app, const Event *ev)
                 // speed mid-drag scales the very pointer doing the dragging
                 // (a feedback loop that makes the knob run away). Apply on
                 // release instead.
-                if (widget_slider_event(&st->pointer_speed, ev, POINTER_SPEED_MAX) & WIDGET_CHANGED)
+                if (widget_slider_event(&st->pointer_speed, ev, POINTER_SPEED_MAX) & WIDGET_CHANGED) {
+                    if (st->pointer_speed.value < POINTER_SPEED_MIN)
+                        st->pointer_speed.value = POINTER_SPEED_MIN;
                     state->input_pointer_speed = pointer_speed_to_mult(st->pointer_speed.value);
+                }
                 app_invalidate_all(app);
                 break;
             }
@@ -1832,6 +1832,8 @@ static void preferences_event(App *app, const Event *ev)
                 case PREF_SECTION_DEVICES: {
                     if (widget_slider_event(&st->pointer_speed, ev, POINTER_SPEED_MAX) & WIDGET_CHANGED) {
                         // Defer the kernel apply to release (see the drag path).
+                        if (st->pointer_speed.value < POINTER_SPEED_MIN)
+                            st->pointer_speed.value = POINTER_SPEED_MIN;
                         state->input_pointer_speed = pointer_speed_to_mult(st->pointer_speed.value);
                         app_invalidate_all(app);
                         break;
