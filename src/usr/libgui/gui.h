@@ -459,7 +459,6 @@ void gui_app_draw_slider_compact(Surface *s, int x, int y, int w, int h, uint32_
                                  bool hovered);
 void gui_app_draw_segmented_choice(Surface *s, int x, int y, int w, int h, const char *const *labels, int count,
                                    int selected, int hovered_index);
-void gui_app_draw_text_field(Surface *s, int x, int y, int w, int h, const char *value, bool focused, bool hovered);
 
 // --- Shared text-field editing (TextEdit core from libc) ----------------------
 // Pixel hit testing and caret scrolling over a TextEdit, plus the full field

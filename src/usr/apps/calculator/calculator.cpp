@@ -410,7 +410,7 @@ static void compute_layout(Surface *win, CalcRects *rects)
 static void render_display(Surface *win, CalcState *state, const CalcRects *rects)
 {
     // Flat display field in the shared text-field idiom: canvas-tone fill with
-    // an edge-wash hairline, no framed panel (matches gui_app_draw_text_field).
+    // an edge-wash hairline, no framed panel (matches gui_draw_text_edit).
     int r = gui_panel_radius(rects->display.w, rects->display.h);
     gui_fill_rounded_rect(win, rects->display.x, rects->display.y, rects->display.w, rects->display.h, r,
                           g_gui_style.app_bg);

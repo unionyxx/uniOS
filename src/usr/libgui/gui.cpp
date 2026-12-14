@@ -2950,23 +2950,6 @@ void gui_app_draw_segmented_choice(Surface *s, int x, int y, int w, int h, const
     }
 }
 
-void gui_app_draw_text_field(Surface *s, int x, int y, int w, int h, const char *value, bool focused, bool hovered)
-{
-    // Read-only-style wrapper over the shared editor renderer: caret at the
-    // end, no selection. Interactive fields pass their TextEdit to
-    // gui_draw_text_edit directly. The buffer is borrowed, not owned: fill
-    // the state by hand so nothing writes through the const value.
-    char *text = const_cast<char *>(value ? value : "");
-    size_t len = strlen(text);
-    TextEdit te = {};
-    te.text = text;
-    te.capacity = len + 1;
-    te.len = len;
-    te.cursor = len;
-    te.anchor = len;
-    gui_draw_text_edit(s, x, y, w, h, &te, focused, hovered);
-}
-
 void gui_app_draw_button(Surface *s, int x, int y, int w, int h, const char *label, bool primary, bool focused,
                          bool hovered)
 {
