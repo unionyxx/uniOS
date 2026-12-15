@@ -25,6 +25,7 @@ It also exports `__sigret` (`SYS_SIGRETURN` trampoline), which libc installs as 
 - **socket**: POSIX-shaped wrappers over the network syscalls plus byte-order helpers.
 - **log**: leveled `[sec.mmm] scope [mark] message` logging to stdout.
 - **signals**: public `<signal.h>` with `sigaction`, `sigprocmask`, `sigpending`, and the sigset operations. `sigaction` installs libc's `__sigret` restorer. `pthread_sigmask` changes only the calling thread, and `pthread_kill` uses `tgkill` to address an exact TID; pthread APIs return positive errno values.
+- **terminals**: `<pty.h>`, `<termios.h>`, and `<sys/ioctl.h>` provide `posix_openpt`, `grantpt`, `unlockpt`, `ptsname`, `openpty`, `tcgetattr`, `tcsetattr`, speed accessors, `ioctl`, and `isatty`.
 - **config_utils**: `key=value` config readers/writers used for `SYSTEM.CFG` and wallpaper settings, including `cfg_write_text_file_atomic` (write-temp-then-rename; FAT32 rename refuses to overwrite, so the destination is unlinked first).
 - **math**: freestanding `sqrt/sin/cos/tan/fabs/fmod` (plus `f` variants) — bit-seeded Newton sqrt (machine epsilon across the full double range) and range-reduced Taylor trig, so apps never hand-roll math.
 - **cxx.cpp**: global `new`/`delete` over malloc, a `__cxa_pure_virtual` fault handler, and the static-object runtime glue (`__cxa_guard_acquire/release/abort`, `__cxa_atexit`/`__cxa_finalize`/`__dso_handle` — single-threaded fast-path guards; static destructors are not run at exit because process teardown reclaims everything).

@@ -12,6 +12,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <pty.h>
 #include <signal.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -20,11 +21,13 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/auxv.h>
+#include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <sys/wait.h>
+#include <termios.h>
 #include <time.h>
 #include <uapi/fs.h>
 #include <uapi/tcb.h>
@@ -1907,6 +1910,173 @@ static bool scenario_time(void)
     return true;
 }
 
+/* ---- pty: master/slave streams and the line discipline. ----------------- */
+
+static volatile int g_pty_sigint_count;
+static volatile char g_pty_read_byte;
+
+static void record_pty_sigint(int sig)
+{
+    (void)sig;
+    g_pty_sigint_count++;
+}
+
+static void *pty_blocking_reader(void *arg)
+{
+    char byte = 0;
+    const int fd = (int)(intptr_t)arg;
+    const int64_t result = read(fd, &byte, 1);
+    if (result == 1)
+        g_pty_read_byte = byte;
+    return (void *)(intptr_t)result;
+}
+
+static bool scenario_pty(void)
+{
+    const char *stage = "posix_openpt";
+    int master = -1, slave = -1, peer = -1, tty = -1, blocking_slave = -1;
+    pthread_t reader = 0;
+    bool reader_active = false;
+    bool ok = false;
+    char path[32], buf[64];
+    struct termios tio;
+
+    master = posix_openpt(O_RDWR | O_NONBLOCK);
+    if (master < 0 || grantpt(master) != 0 || unlockpt(master) != 0 || ptsname_r(master, path, sizeof(path)) != 0)
+        goto out;
+    stage = "open slave";
+    slave = open(path, O_RDWR | O_NONBLOCK);
+    if (slave < 0 || !isatty(master) || !isatty(slave))
+        goto out;
+
+    stage = "canonical input and echo";
+    if (tcgetattr(slave, &tio) != 0 || !(tio.c_lflag & ICANON) || !(tio.c_lflag & ECHO))
+        goto out;
+    if (write(master, "a\n", 2) != 2 || read(slave, buf, 2) != 2 || memcmp(buf, "a\n", 2) != 0 ||
+        read(master, buf, 3) != 3 || memcmp(buf, "a\r\n", 3) != 0)
+        goto out;
+
+    stage = "canonical EOF";
+    const uint8_t eof = tio.c_cc[VEOF];
+    if (write(master, &eof, 1) != 1 || read(slave, buf, 1) != 0)
+        goto out;
+
+    stage = "raw input";
+    tio.c_lflag &= ~(ICANON | ECHO);
+    if (tcsetattr(slave, TCSANOW, &tio) != 0 || write(master, "raw", 3) != 3 || read(slave, buf, 3) != 3 ||
+        memcmp(buf, "raw", 3) != 0)
+        goto out;
+    stage = "nonblocking empty read";
+    errno = 0;
+    if (read(slave, buf, 1) != -1 || errno != EAGAIN)
+        goto out;
+
+    stage = "blocking read";
+    blocking_slave = open(path, O_RDWR);
+    if (blocking_slave < 0 || pthread_create(&reader, NULL, pty_blocking_reader, (void *)(intptr_t)blocking_slave) != 0)
+        goto out;
+    reader_active = true;
+    sleep_ms(20);
+    if (write(master, "b", 1) != 1)
+        goto out;
+    void *read_result = NULL;
+    if (pthread_join(reader, &read_result) != 0 || read_result != (void *)1 || g_pty_read_byte != 'b')
+        goto out;
+    reader_active = false;
+    close(blocking_slave);
+    blocking_slave = -1;
+
+    stage = "output postprocessing";
+    if (write(slave, "z\n", 2) != 2 || read(master, buf, 3) != 3 || memcmp(buf, "z\r\n", 3) != 0)
+        goto out;
+
+    stage = "poll";
+    if (write(master, "q", 1) != 1)
+        goto out;
+    struct pollfd pfd = {slave, POLLIN, 0};
+    if (poll(&pfd, 1, 0) != 1 || !(pfd.revents & POLLIN) || read(slave, buf, 1) != 1 || buf[0] != 'q')
+        goto out;
+
+    stage = "winsize and pgrp";
+    struct winsize ws = {40, 100, 0, 0}, read_ws = {0};
+    if (ioctl(slave, TIOCSWINSZ, &ws) != 0 || ioctl(slave, TIOCGWINSZ, &read_ws) != 0 || read_ws.ws_row != 40 ||
+        read_ws.ws_col != 100)
+        goto out;
+    const pid_t sid = setsid();
+    if (sid < 0 && (errno != EPERM || getsid(0) != getpid()))
+        goto out;
+    if (ioctl(slave, TIOCSCTTY, 0) != 0)
+        goto out;
+    const int pgid = getpgrp();
+    if (ioctl(slave, TIOCSPGRP, &pgid) != 0)
+        goto out;
+    int read_pgid = 0, read_sid = 0;
+    if (ioctl(slave, TIOCGPGRP, &read_pgid) != 0 || read_pgid != pgid || ioctl(slave, TIOCGSID, &read_sid) != 0 ||
+        read_sid != getsid(0))
+        goto out;
+
+    stage = "foreground SIGINT";
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = record_pty_sigint;
+    g_pty_sigint_count = 0;
+    if (sigaction(SIGINT, &sa, NULL) != 0)
+        goto out;
+    const uint8_t intr = tio.c_cc[VINTR];
+    if (write(master, &intr, 1) != 1 || g_pty_sigint_count != 1)
+        goto out;
+
+    stage = "controlling tty";
+    tty = open("/dev/tty", O_RDWR | O_NONBLOCK);
+    if (tty < 0 || !isatty(tty))
+        goto out;
+    close(tty);
+    tty = -1;
+
+    stage = "TIOCGPTPEER";
+    peer = ioctl(master, TIOCGPTPEER, 0);
+    if (peer < 0 || !isatty(peer))
+        goto out;
+    close(peer);
+    peer = -1;
+
+    stage = "master hangup";
+    close(master);
+    master = -1;
+    errno = 0;
+    if (read(slave, buf, 1) != 0 || write(slave, "x", 1) != -1 || errno != EIO)
+        goto out;
+    close(slave);
+    slave = -1;
+
+    stage = "openpty and slot recycling";
+    if (openpty(&master, &slave, path, NULL, NULL) != 0 || !isatty(master) || !isatty(slave))
+        goto out;
+    ok = true;
+
+out:
+    if (!ok)
+        LOG_ERROR(LOG_SCOPE, "scenario pty: %s failed, errno %d", stage, errno);
+    if (reader_active) {
+        if (master >= 0) {
+            close(master);
+            master = -1;
+        }
+        (void)pthread_join(reader, NULL);
+    }
+    if (tty >= 0)
+        close(tty);
+    if (peer >= 0)
+        close(peer);
+    if (blocking_slave >= 0)
+        close(blocking_slave);
+    if (slave >= 0)
+        close(slave);
+    if (master >= 0)
+        close(master);
+    return ok;
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 6 && strcmp(argv[5], EXEC_MARKER) == 0)
@@ -1925,18 +2095,19 @@ int main(int argc, char **argv)
     const bool fault_ok = scenario_fault();
     const bool child_ok = scenario_sigchld();
     const bool time_ok = scenario_time();
+    const bool pty_ok = scenario_pty();
 
     LOG_INFO(LOG_SCOPE,
              "thread self-test summary: create=%s mutex=%s cond=%s join=%s detach=%s tls=%s wavprobe=%s exec=%s "
-             "net=%s sig=%s fault=%s child=%s time=%s",
+             "net=%s sig=%s fault=%s child=%s time=%s pty=%s",
              create_ok ? "PASS" : "FAIL", mutex_ok ? "PASS" : "FAIL", cond_ok ? "PASS" : "FAIL",
              join_ok ? "PASS" : "FAIL", detach_ok ? "PASS" : "FAIL", tls_ok ? "PASS" : "FAIL",
              wavprobe_ok ? "PASS" : "FAIL", exec_ok ? "PASS" : "FAIL",
              net_ok ? (g_net_skipped ? "SKIP" : "PASS") : "FAIL", sig_ok ? "PASS" : "FAIL", fault_ok ? "PASS" : "FAIL",
-             child_ok ? "PASS" : "FAIL", time_ok ? "PASS" : "FAIL");
+             child_ok ? "PASS" : "FAIL", time_ok ? "PASS" : "FAIL", pty_ok ? "PASS" : "FAIL");
 
     return (create_ok && mutex_ok && cond_ok && join_ok && detach_ok && tls_ok && wavprobe_ok && exec_ok && net_ok &&
-            sig_ok && fault_ok && child_ok && time_ok)
+            sig_ok && fault_ok && child_ok && time_ok && pty_ok)
                ? 0
                : 1;
 }

@@ -23,6 +23,7 @@
 #include <kernel/debug.h>
 #include <kernel/event.h>
 #include <kernel/fs/block_dev.h>
+#include <kernel/fs/devfs.h>
 #include <kernel/fs/fat32.h>
 #include <kernel/fs/partition.h>
 #include <kernel/fs/unifs.h>
@@ -744,6 +745,8 @@ extern "C" [[gnu::target("no-sse")]] void _start(BootInfo *boot_info)
         vfs_mount("/", unifs_get_root());
         volume_register("System", "/", "unifs", VOLUME_FLAG_MOUNTED | VOLUME_FLAG_WRITABLE);
     }
+    if (devfs_init() != 0)
+        BOOT_ERROR("devfs: failed to mount /dev or /dev/pts");
 
     const bool data_mount_ready = ensure_directory("/data");
     g_vol_mount_ready = ensure_directory("/vol");

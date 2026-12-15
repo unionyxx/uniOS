@@ -92,6 +92,12 @@ Synchronous CPU exceptions use the same return-to-user path instead of terminati
 
 Blocking kernel paths (stdin, pipes, sockets, `waitpid`, event waits) return `-EINTR` when a signal the thread can take is pending. Futex waits do so when a default-fatal one is.
 
+## PTYs and controlling terminals
+
+Devfs mounts `/dev` and `/dev/pts`. Opening `/dev/ptmx` allocates one of 16 fixed PTY slots and returns its master; `TIOCGPTN` reports the slot id, `TIOCSPTLCK` unlocks the slave, and `/dev/pts/<id>` or `TIOCGPTPEER` opens it. Each direction has a 16 KiB queue. Fixed slots mean no per-open heap ownership or slot-recycle races: a slot returns only after both ends are closed.
+
+The line discipline supports canonical and raw input, `ICRNL`/`INLCR`/`IGNCR`/`ISTRIP`, `OPOST`/`ONLCR`, erase/kill/EOF, echo, `IXON` output stop/start, and `ISIG` foreground `SIGINT`/`SIGQUIT`/`SIGTSTP`. Reads and writes block with `EINTR`, support `O_NONBLOCK`, and share the pipe/epoll wait generation. A slave drains queued input before EOF after master close; a master reports hangup and `EIO` after the last slave close. `TCGETS`/`TCSETS*`, window size, foreground pgid, `TIOCSCTTY`, and `TIOCGSID` are implemented. `/dev/tty` opens the session's controlling PTY, while `setsid` plus `TIOCSCTTY` establishes it. `VMIN=0` is supported; `VTIME`, alternate stacks, and full stop/continue job control remain future work. Contiguous slave output is pushed in spans so large writes do not wake pollers once per byte.
+
 ## UID Model
 
 `SYS_GETUID`/`SYS_SETUID` manage a per-process uid (root can set). The kernel parses `/etc/passwd` and `/etc/shadow` (`src/kernel/core/kuser.cpp`) and persists them to `/data/etc/` when they change. VFS permission checks are uid-only (owner bits, else other bits; uid 0 bypasses).

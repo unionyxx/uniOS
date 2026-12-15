@@ -282,6 +282,9 @@ libc = static_library(
     'src/usr/libc/errno.c',
     'src/usr/libc/unistd.c',
     'src/usr/libc/signal.c',
+    'src/usr/libc/ioctl.c',
+    'src/usr/libc/termios.c',
+    'src/usr/libc/pty.c',
     'src/usr/libc/dirent.c',
     'src/usr/libc/netdb.c',
     'src/usr/libc/start.c',
@@ -859,6 +862,7 @@ if qemu.found() and ovmf_code != '' and fs.exists(ovmf_code)
       '--success', 'fault=PASS',
       '--success', 'child=PASS',
       '--success', 'time=PASS',
+      '--success', 'pty=PASS',
       # net is PASS on a networked boot and SKIP otherwise; only its failure
       # is a failure everywhere.
       '--fail', 'net=FAIL',
@@ -916,6 +920,7 @@ if qemu.found() and ovmf_code != '' and fs.exists(ovmf_code)
       '--fail', 'fault=FAIL',
       '--fail', 'child=FAIL',
       '--fail', 'time=FAIL',
+      '--fail', 'pty=FAIL',
     ]
   endif
 

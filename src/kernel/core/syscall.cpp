@@ -2023,6 +2023,21 @@ struct IoBounce
     return total;
 }
 
+[[nodiscard]] static int64_t sys_ioctl(int fd, uint64_t cmd, uint64_t arg)
+{
+    File *file = fd_get(fd);
+    if (!file)
+        return -EBADF;
+    VNode *node = file->vnode;
+    if (!node || !node->ops || !node->ops->ioctl) {
+        file_release(file);
+        return -ENOTTY;
+    }
+    const int64_t result = node->ops->ioctl(node, file, cmd, arg);
+    file_release(file);
+    return result;
+}
+
 [[nodiscard]] static int64_t sys_read(int fd, char *buf, uint64_t count)
 {
     File *file = fd_get(fd);
@@ -2119,6 +2134,8 @@ extern "C" uint64_t syscall_handler(uint64_t syscall_num, uint64_t arg1, uint64_
             return static_cast<uint64_t>(sys_write(static_cast<int>(arg1), reinterpret_cast<const char *>(arg2), arg3));
         case SYS_OPEN:
             return sys_open(reinterpret_cast<const char *>(arg1), (int)arg2, arg3);
+        case SYS_IOCTL:
+            return static_cast<uint64_t>(sys_ioctl(static_cast<int>(arg1), arg2, arg3));
         case SYS_SIGACTION:
             return static_cast<uint64_t>(
                 sys_rt_sigaction(static_cast<int>(arg1), reinterpret_cast<const struct sigaction *>(arg2),

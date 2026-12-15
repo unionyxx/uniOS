@@ -70,6 +70,7 @@ int ftruncate(int fd, off_t length);
 int chdir(const char *path);
 char *getcwd(char *buf, size_t size);
 ssize_t getdents64(int fd, void *dirp, size_t count);
+int isatty(int fd);
 
 int waitpid_nohang(int pid, int *status);
 int mkdir(const char *pathname, mode_t mode);

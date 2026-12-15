@@ -837,12 +837,12 @@ static bool vfs_uses_page_cache(const VNode *node)
     return (node->ops == &fat32_file_ops || node->ops == &unifs_file_ops) && !node->is_dir;
 }
 
-// Regular files, directories and memory files have a position; pipes,
-// sockets and character devices stream.
+// Regular files, directories, memory files and block devices have a
+// position; pipes, sockets and character devices stream.
 static bool vfs_is_seekable(const VNode *node)
 {
     const uint32_t type = node->mode & S_IFMT;
-    return type != S_IFIFO && type != S_IFSOCK;
+    return type == S_IFREG || type == S_IFDIR || type == S_IFBLK;
 }
 
 static bool vfs_writes_blocked(const File *file)

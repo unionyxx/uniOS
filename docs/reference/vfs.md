@@ -1,11 +1,11 @@
 # VFS
 
-The virtual filesystem switch lives in `src/fs/vfs.cpp`. There are no device files: framebuffer, display, input, and sound are syscalls, and stdin/stdout/stderr are special-cased in the read/write paths.
+The virtual filesystem switch lives in `src/fs/vfs.cpp`. Device files live in devfs (`src/fs/devfs.cpp`), mounted at `/dev` and `/dev/pts`; framebuffer, display, input, and sound still have dedicated syscalls. The default stdin/stdout/stderr open the kernel console device, and PTY master/slave pairs are character devices.
 
 ## Core Objects
 
 - `VNode`: inode id, size, uid, mode, is_dir, ops table, filesystem data, and a volatile refcount.
-- `VNodeOps`: read, write, readdir, lookup, create, mkdir, unlink, rename, truncate, sync, close.
+- `VNodeOps`: read, write, readdir, poll, ioctl, lookup, create, mkdir, unlink, rename, truncate, sync, close.
 - `Mount`: path (64 chars), root vnode, flags, linked list. Mount lookup picks the **longest matching path prefix**.
 
 Path resolution merges relative paths against the process cwd, normalizes `.`/`..` (up to 256 segments), and walks segments through `ops->lookup` with refcounting at each hop.
@@ -40,7 +40,7 @@ A fixed table of 512 entries, one 4 KiB page each, with last-access accounting f
 - `rmdir` requires an empty directory.
 - `rename` requires both parents on the same filesystem ops table and write permission.
 
-`SYS_LSEEK` repositions a descriptor offset (`SEEK_SET/CUR/END`); it re-checks the fd table under the fd lock and returns `-9` EBADF for a reused/closed fd or `-22` EINVAL for a negative result or bad whence.
+`SYS_LSEEK` repositions a descriptor offset (`SEEK_SET/CUR/END`); it re-checks the fd table under the fd lock and returns `-9` EBADF for a reused/closed fd, `-22` EINVAL for a negative result or bad whence, and `-29` ESPIPE for pipes, sockets, and character devices. `SYS_IOCTL` dispatches to the vnode's ioctl op and returns `-25` ENOTTY when the device has none.
 
 ## Pipes
 
