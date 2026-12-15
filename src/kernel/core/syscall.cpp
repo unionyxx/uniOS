@@ -1348,6 +1348,21 @@ extern "C" int64_t sys_mprotect(void *addr, size_t len, int prot)
     if (!checked_add_u64(start_addr, rounded_len, &end_addr) || end_addr >= USER_SPACE_MAX)
         return -22; // EINVAL
 
+    // A present PTE is not necessarily a user mapping: the boot page tables
+    // also contain supervisor identity aliases of low RAM. POSIX mprotect
+    // requires the whole range to be covered by mappings, so check the VMA
+    // list as well as the leaves instead of protecting those aliases.
+    uint64_t covered = start_addr;
+    for (const VMA *curr = current->vmalist->head; curr && covered < end_addr; curr = curr->next) {
+        if (curr->end <= covered)
+            continue;
+        if (curr->start > covered)
+            break;
+        covered = curr->end;
+    }
+    if (covered < end_addr)
+        return -12; // ENOMEM
+
     for (uint64_t page_vaddr = start_addr; page_vaddr < end_addr; page_vaddr += 4096) {
         if (vmm_virt_to_phys_in(current->page_table, page_vaddr) == 0)
             return -12; // ENOMEM
