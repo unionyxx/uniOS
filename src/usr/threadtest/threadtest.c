@@ -1376,6 +1376,70 @@ static bool scenario_signal_thread(void)
     return true;
 }
 
+static void *passive_signal_worker(void *arg)
+{
+    (void)arg;
+    __atomic_store_n(&g_signal_worker_ready, 1, __ATOMIC_RELEASE);
+    while (__atomic_load_n(&g_signal_worker_release, __ATOMIC_ACQUIRE) == 0)
+        sched_yield();
+    return (void *)1;
+}
+
+static bool scenario_process_signal_fallback(void)
+{
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_sigaction = record_thread_signal;
+    sa.sa_flags = SA_SIGINFO;
+    if (sigaction(SIGUSR2, &sa, NULL) != 0)
+        return false;
+
+    g_signal_worker_ready = 0;
+    g_signal_worker_release = 0;
+    g_signal_handler_tid = 0;
+    g_signal_thread_code = 0;
+    g_signal_thread_pid = 0;
+    pthread_t worker;
+    const int create_rc = pthread_create(&worker, NULL, passive_signal_worker, NULL);
+    if (create_rc != 0)
+        return false;
+    for (int i = 0; i < 200 && __atomic_load_n(&g_signal_worker_ready, __ATOMIC_ACQUIRE) == 0; i++)
+        sleep_ms(1);
+    if (!g_signal_worker_ready) {
+        (void)join_masked_signal_worker(worker, NULL);
+        return false;
+    }
+
+    // The leader blocks what the only other member leaves deliverable.
+    sigset_t set;
+    sigemptyset(&set);
+    sigaddset(&set, SIGUSR2);
+    const int mask_rc = sigprocmask(SIG_BLOCK, &set, NULL);
+    const int before = g_signal_count;
+    const int raise_rc = kill(getpid(), SIGUSR2);
+    sleep_ms(20);
+    sigset_t pending;
+    const int pending_rc = sigpending(&pending);
+    const bool main_pending = pending_rc == 0 && sigismember(&pending, SIGUSR2) == 1;
+    const int delivered = g_signal_count;
+    const pthread_t handler_tid = g_signal_handler_tid;
+    const int code = g_signal_thread_code;
+    const int sender = g_signal_thread_pid;
+    (void)sigprocmask(SIG_UNBLOCK, &set, NULL);
+    void *result = NULL;
+    const bool joined = join_masked_signal_worker(worker, &result);
+
+    if (mask_rc != 0 || raise_rc != 0 || pending_rc != 0 || main_pending || delivered != before + 1 ||
+        handler_tid != worker || code != SI_USER || sender != getpid() || !joined || result != (void *)1) {
+        LOG_ERROR(LOG_SCOPE,
+                  "scenario sig: process fallback mask %d raise %d pending %d/%d handlers %d -> %d tid %llu/%llu",
+                  mask_rc, raise_rc, pending_rc, main_pending, before, delivered, (unsigned long long)handler_tid,
+                  (unsigned long long)worker);
+        return false;
+    }
+    return true;
+}
+
 static bool scenario_signal(void)
 {
     struct sigaction sa;
@@ -1535,7 +1599,7 @@ static bool scenario_signal(void)
     close(fds[0]);
     close(fds[1]);
 
-    if (!scenario_signal_thread())
+    if (!scenario_signal_thread() || !scenario_process_signal_fallback())
         return false;
 
     /* The default disposition: a child killed by a signal reports that

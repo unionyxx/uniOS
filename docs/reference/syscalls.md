@@ -39,7 +39,10 @@ Error conventions: a failing call returns a negative errno value (`-4` EINTR, `-
 | # | Name | Purpose |
 | --- | --- | --- |
 | 13 | `SYS_SIGACTION` | Install or query a signal handler |
+| 14 | `SYS_SIGPROCMASK` | Change the calling thread's blocked mask (`SIG_BLOCK/UNBLOCK/SETMASK`; arg4 is `sizeof(sigset_t)`) |
 | 15 | `SYS_SIGRETURN` | Return from a signal handler |
+| 127 | `SYS_SIGPENDING` | Read the calling thread's pending set (arg2 is `sizeof(sigset_t)`) |
+| 234 | `SYS_TGKILL` | Send a signal to one TID in a thread group, with `SI_TKILL` |
 | 24 | `SYS_YIELD` | Voluntary reschedule |
 | 37 | `SYS_KILL` | Send a signal to a pid |
 | 39 | `SYS_GETPID` | Current pid |
