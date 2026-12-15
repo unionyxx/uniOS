@@ -25,7 +25,7 @@ The harness (`tools/qemu_smoke.py`) boots `boot.img` headless with serial on std
 - Success markers: `first desktop frame submitted` (always), `ktest suite passed` and `task teardown audit: PASS` (debug builds).
 - Failure markers: the first `ktest failure:`, `ktest suite failed`, `EXCEPTION CAUGHT!`, `KERNEL PANIC`, AP bring-up failures, and `task teardown audit: FAIL` (debug builds).
 
-The suite runs the boot at both 512 MiB and 8 GiB (`qemu-smoke-highmem`). The latter puts physical RAM above 4 GiB and uses two cores, covering the handoff identity-map cleanup, anonymous mappings, TLS installation, `mprotect`, and DMA32 allocation of the AP trampoline page tables in that layout.
+The suite runs the boot at both 512 MiB and 8 GiB (`qemu-smoke-highmem`). The latter puts physical RAM above 4 GiB and uses two cores, covering the handoff identity-map cleanup, anonymous mappings, TLS installation, `mprotect`, and DMA32 allocation of the AP trampoline page tables in that layout. Debug builds also require the `SMP scheduler ready on 2 CPUs` marker; release suppresses that boot log and keeps the desktop and failure-marker checks.
 
 Debug builds also run a userspace thread self-test: the deferred boot-services task `kernel_exec`s `/bin/threadtest.elf` (plain C, `crt0 + libc`, no GUI) after the net self-test spawn. It exercises create (with cross-thread fd visibility), mutex, condvar (timedwait timeout cycles), join, detach, tls, and wavprobe scenarios, exits nonzero when any scenario fails, and prints one serial summary line:
 

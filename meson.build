@@ -928,6 +928,11 @@ if qemu.found() and ovmf_code != '' and fs.exists(ovmf_code)
 
   # RAM above 4 GiB changes the boot identity map and exercises user address
   # allocation next to it. Two cores also cover low-address AP page tables.
+  # Release boots suppress the SMP log, so only debug can require its marker.
+  qemu_highmem_success_args = qemu_smoke_success_args
+  if build_is_debug
+    qemu_highmem_success_args += ['--success', 'SMP scheduler ready on 2 CPUs']
+  endif
   # The later -m overrides the base command's 512M.
   test(
     'qemu-smoke-highmem',
@@ -936,7 +941,7 @@ if qemu.found() and ovmf_code != '' and fs.exists(ovmf_code)
       qemu_smoke,
       '--timeout',
       smoke_qemu_timeout,
-    ] + qemu_smoke_success_args + ['--success', 'SMP scheduler ready on 2 CPUs'] + qemu_smoke_fail_args + [
+    ] + qemu_highmem_success_args + qemu_smoke_fail_args + [
       '--',
     ] + qemu_base_command + ['-m', '8G'] + qemu_smp2 + qemu_disk_boot_command + qemu_headless + qemu_no_reboot + qemu_test_hermetic,
     depends : [boot_disk],
