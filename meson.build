@@ -890,14 +890,14 @@ if qemu.found() and ovmf_code != '' and fs.exists(ovmf_code)
   qemu_smoke_fail_args = [
     '--fail', 'ktest failure:',
     '--fail', 'ktest suite failed',
-    '--fail', 'EXCEPTION CAUGHT!',
+    '--fail', 'UNHANDLED EXCEPTION',
     '--fail', 'KERNEL PANIC',
     # A multi-core test must not degrade to one CPU and then merely time out
     # waiting for its desktop marker. Report the actual bring-up failure.
     '--fail', 'did not come online in time',
-    '--fail', 'SMP: no APs started',
-    '--fail', 'SMP: failed to build trampoline page tables',
-    '--fail', 'SMP: no free low-memory page',
+    '--fail', 'smp: no APs started',
+    '--fail', 'smp: failed to build trampoline page tables',
+    '--fail', 'smp: no free low-memory page',
   ]
   if build_is_debug
     qemu_smoke_fail_args += [
@@ -944,7 +944,7 @@ if qemu.found() and ovmf_code != '' and fs.exists(ovmf_code)
   # Release boots suppress the SMP log, so only debug can require its marker.
   qemu_highmem_success_args = qemu_smoke_success_args
   if build_is_debug
-    qemu_highmem_success_args += ['--success', 'SMP scheduler ready on 2 CPUs']
+    qemu_highmem_success_args += ['--success', 'smp: scheduler ready on 2 CPUs']
   endif
   # The later -m overrides the base command's 512M.
   test(
@@ -1060,7 +1060,7 @@ if qemu.found() and ovmf_code != '' and fs.exists(ovmf_code)
       '--timeout',
       smoke_smp4_qemu_timeout,
       '--success',
-      'SMP scheduler ready on 4 CPUs',
+      'smp: scheduler ready on 4 CPUs',
     ] + qemu_smoke_success_args + qemu_smoke_fail_args + [
       '--',
     ] + qemu_base_command + qemu_smp4 + qemu_disk_boot_command + qemu_headless + qemu_no_reboot + qemu_test_hermetic,
@@ -1073,7 +1073,7 @@ if qemu.found() and ovmf_code != '' and fs.exists(ovmf_code)
     'smp-soak',
     depends : [boot_disk],
     command : [py, qemu_smoke, '--timeout', '180', '--hold', '5', '--repeat', '4',
-               '--success', 'SMP scheduler ready on 4 CPUs', '--success', 'ktest suite passed',
+               '--success', 'smp: scheduler ready on 4 CPUs', '--success', 'ktest suite passed',
                '--fail', 'ktest suite failed', '--fail', 'KERNEL PANIC', '--'] +
               qemu_base_command + qemu_audio_silent + qemu_smp4 + qemu_disk_boot_command + qemu_headless + qemu_no_reboot + qemu_test_hermetic,
   )

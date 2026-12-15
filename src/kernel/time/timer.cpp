@@ -119,11 +119,11 @@ void timer_tsc_calibrate()
     // Reject implausible results (broken/gated references) so consumers fall
     // back to the tick-based clock instead of trusting a wild value.
     if (g_tsc_freq_hz < 1000000ULL || g_tsc_freq_hz > 100000000000ULL) {
-        BOOT_WARN("Timer: TSC calibration failed (freq=%llu), using tick clock", g_tsc_freq_hz);
+        BOOT_WARN("timer: TSC calibration failed (freq=%llu), using tick clock", g_tsc_freq_hz);
         g_tsc_freq_hz = 0;
         g_tsc_base = 0;
     } else {
-        BOOT_LOG("Timer: TSC calibrated at %llu.%03llu MHz", g_tsc_freq_hz / 1000000ULL,
+        BOOT_LOG("timer: TSC calibrated at %llu.%03llu MHz", g_tsc_freq_hz / 1000000ULL,
                  (g_tsc_freq_hz / 1000ULL) % 1000ULL);
     }
 

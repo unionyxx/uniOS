@@ -168,8 +168,8 @@ static bool register_partition(BlockDevice *parent, uint32_t partition_index, ui
 
     block_dev_register(part);
     parent->has_partitions = true;
-    DEBUG_INFO("partition: registered %s from %s lba=%llu blocks=%llu", part->name ? part->name : "(null)",
-               parent->name ? parent->name : "(null)", start_lba, block_count);
+    KLOG(LogModule::Fs, LogLevel::Info, "partition: registered %s from %s lba=%llu blocks=%llu",
+         part->name ? part->name : "(null)", parent->name ? parent->name : "(null)", start_lba, block_count);
     return true;
 }
 
@@ -220,7 +220,7 @@ static bool scan_gpt(BlockDevice *dev)
     }
 
     if (crc32_ieee(table, static_cast<size_t>(table_bytes)) != info.entries_crc32) {
-        DEBUG_WARN("partition: GPT entry table CRC mismatch, ignoring table");
+        KLOG(LogModule::Fs, LogLevel::Warn, "partition: GPT entry table CRC mismatch, ignoring table");
         free(table);
         return false;
     }

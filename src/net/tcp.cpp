@@ -190,7 +190,7 @@ void tcp_init()
     }
     uint64_t tsc = read_tsc();
     tcp_isn_secret = (uint32_t)(tsc ^ (tsc >> 32) ^ timer_get_ticks());
-    DEBUG_INFO("tcp: layer initialized (%d sockets)", TCP_MAX_SOCKETS);
+    KLOG(LogModule::Net, LogLevel::Info, "tcp: layer initialized (%d sockets)", TCP_MAX_SOCKETS);
 }
 
 // Pseudo-header for checksum
@@ -535,7 +535,7 @@ void tcp_receive(const void *data, uint16_t length, uint32_t src_ip, uint32_t ds
     // The TCP checksum is mandatory; unlike UDP, zero is not a valid
     // "no checksum" sentinel.
     if (tcp_checksum(src_ip, dst_ip, data, length) != 0) {
-        DEBUG_WARN("tcp: bad checksum");
+        KLOG(LogModule::Net, LogLevel::Warn, "tcp: bad checksum");
         return;
     }
 
@@ -622,7 +622,7 @@ void tcp_receive(const void *data, uint16_t length, uint32_t src_ip, uint32_t ds
                     // at function exit).
                     spinlock_release_irqrestore(&new_sock->lock, g_flags);
 
-                    DEBUG_INFO("tcp: SYN received, sent SYN-ACK");
+                    KLOG(LogModule::Net, LogLevel::Info, "tcp: SYN received, sent SYN-ACK");
                 } else {
                     spinlock_release_irqrestore(&tcp_sockets_lock, g_flags);
                 }
@@ -635,7 +635,7 @@ void tcp_receive(const void *data, uint16_t length, uint32_t src_ip, uint32_t ds
                 sock->ctrl.pending = false;
                 sock->state = TCP_ESTABLISHED;
                 tcp_transmit(sock, TCP_FLAG_ACK, sock->send_next, sock->ack_num, nullptr, 0);
-                DEBUG_INFO("tcp: connection established (client)");
+                KLOG(LogModule::Net, LogLevel::Info, "tcp: connection established (client)");
             }
             break;
 
@@ -644,7 +644,7 @@ void tcp_receive(const void *data, uint16_t length, uint32_t src_ip, uint32_t ds
                 sock->ctrl.pending = false;
                 sock->state = TCP_ESTABLISHED;
                 tcp_try_send(sock);
-                DEBUG_INFO("tcp: connection established (server)");
+                KLOG(LogModule::Net, LogLevel::Info, "tcp: connection established (server)");
             }
             break;
 
@@ -1250,7 +1250,7 @@ void tcp_poll()
         // Control segment (SYN / FIN) retransmission.
         if (s->ctrl.pending && now - s->ctrl.sent_time >= ms_to_ticks(s->ctrl.rto_ms)) {
             if (s->ctrl.retries >= TCP_CTRL_MAX_RETRIES) {
-                DEBUG_WARN("tcp: control segment timeout on socket %d, closing", i);
+                KLOG(LogModule::Net, LogLevel::Warn, "tcp: control segment timeout on socket %d, closing", i);
                 tcp_socket_terminate(s, TCP_DEAD_TIMEOUT);
                 spinlock_release_irqrestore(&s->lock, flags);
                 continue;
@@ -1266,7 +1266,7 @@ void tcp_poll()
             TxSegment *oldest = tx_desc_oldest(s);
             if (oldest && now - oldest->sent_time >= ms_to_ticks(s->rtt.rto_ms)) {
                 if (s->rto_retries >= TCP_RTO_MAX_RETRIES) {
-                    DEBUG_WARN("tcp: max retries reached for socket %d, closing", i);
+                    KLOG(LogModule::Net, LogLevel::Warn, "tcp: max retries reached for socket %d, closing", i);
                     tcp_socket_terminate(s, TCP_DEAD_TIMEOUT);
                     spinlock_release_irqrestore(&s->lock, flags);
                     continue;
@@ -1274,7 +1274,8 @@ void tcp_poll()
                 s->rto_retries++;
                 tcpcc::on_rto_timeout(s->cc, tx_flight(s));
                 tcpcc::rto_backoff(s->rtt);
-                DEBUG_INFO("tcp: socket %d RTO retransmit seq %u, retry %u", i, oldest->seq_num, s->rto_retries);
+                KLOG(LogModule::Net, LogLevel::Info, "tcp: socket %d RTO retransmit seq %u, retry %u", i,
+                     oldest->seq_num, s->rto_retries);
                 tcp_retransmit_oldest(s);
             }
         }

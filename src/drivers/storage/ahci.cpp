@@ -201,7 +201,7 @@ static bool port_wait_idle(volatile HbaPortRegs *port, uint64_t timeout_ms)
     uint64_t waited_ms = 0;
     while ((port->tfd & (ATA_DEV_BUSY | ATA_DEV_DRQ)) != 0) {
         if (waited_ms >= timeout_ms) {
-            DEBUG_WARN("ahci: port timeout waiting for idle (tfd=0x%x)", port->tfd);
+            KLOG(LogModule::Storage, LogLevel::Warn, "ahci: port timeout waiting for idle (tfd=0x%x)", port->tfd);
             return false;
         }
         ahci_delay_ms(1);
@@ -230,7 +230,7 @@ static bool port_start_engine(volatile HbaPortRegs *port)
     uint64_t waited_ms = 0;
     while ((port->cmd & HBA_PxCMD_CR) != 0) {
         if (waited_ms >= 500) {
-            DEBUG_WARN("ahci: engine start timeout (cmd=0x%x)", port->cmd);
+            KLOG(LogModule::Storage, LogLevel::Warn, "ahci: engine start timeout (cmd=0x%x)", port->cmd);
             return false;
         }
         ahci_delay_ms(1);
@@ -292,11 +292,13 @@ static bool port_prepare_link(AhciController *controller, uint32_t port_idx, vol
         port_issue_comreset(port, 20);
         if (!port_wait_link_up(port, 200)) {
             if (port_det(port) == 0 && port_ipm(port) == 0) {
-                DEBUG_INFO("ahci: port %u has no SATA link, skipping (ssts=0x%x sig=0x%x serr=0x%x tfd=0x%x)", port_idx,
-                           port->ssts, port->sig, port->serr, port->tfd);
+                KLOG(LogModule::Storage, LogLevel::Info,
+                     "ahci: port %u has no SATA link, skipping (ssts=0x%x sig=0x%x serr=0x%x tfd=0x%x)", port_idx,
+                     port->ssts, port->sig, port->serr, port->tfd);
             } else {
-                DEBUG_WARN("ahci: port %u link did not come up (ssts=0x%x det=%u ipm=%u sig=0x%x serr=0x%x tfd=0x%x)",
-                           port_idx, port->ssts, port_det(port), port_ipm(port), port->sig, port->serr, port->tfd);
+                KLOG(LogModule::Storage, LogLevel::Warn,
+                     "ahci: port %u link did not come up (ssts=0x%x det=%u ipm=%u sig=0x%x serr=0x%x tfd=0x%x)",
+                     port_idx, port->ssts, port_det(port), port_ipm(port), port->sig, port->serr, port->tfd);
             }
             return false;
         }
@@ -328,12 +330,14 @@ static bool log_unsupported_signature(const AhciController *controller, uint32_t
         return false;
 
     if (sig == SATA_SIG_ATAPI) {
-        DEBUG_INFO("ahci: controller %u port %u has ATAPI device, skipping", controller->pci_dev.device, port_idx);
+        KLOG(LogModule::Storage, LogLevel::Info, "ahci: controller %u port %u has ATAPI device, skipping",
+             controller->pci_dev.device, port_idx);
         return true;
     }
     if (sig == SATA_SIG_SEMB || sig == SATA_SIG_PM) {
-        DEBUG_INFO("ahci: controller %u port %u has unsupported SATA enclosure/PM device, skipping",
-                   controller->pci_dev.device, port_idx);
+        KLOG(LogModule::Storage, LogLevel::Info,
+             "ahci: controller %u port %u has unsupported SATA enclosure/PM device, skipping",
+             controller->pci_dev.device, port_idx);
         return true;
     }
     return false;
@@ -349,16 +353,17 @@ static void log_identify_failure(const AhciController *controller, uint32_t port
         return;
 
     if (sig == 0xFFFFFFFFu || sig == 0u) {
-        DEBUG_INFO("ahci: controller %u port %u did not expose an ATA signature, skipping (sig=0x%x ssts=0x%x det=%u "
-                   "ipm=%u serr=0x%x tfd=0x%x)",
-                   controller->pci_dev.device, port_idx, sig, port->ssts, port_det(port), port_ipm(port), port->serr,
-                   port->tfd);
+        KLOG(LogModule::Storage, LogLevel::Info,
+             "ahci: controller %u port %u did not expose an ATA signature, skipping (sig=0x%x ssts=0x%x det=%u "
+             "ipm=%u serr=0x%x tfd=0x%x)",
+             controller->pci_dev.device, port_idx, sig, port->ssts, port_det(port), port_ipm(port), port->serr,
+             port->tfd);
         return;
     }
 
-    DEBUG_WARN("ahci: controller %u port %u identify failed (sig=0x%x ssts=0x%x det=%u ipm=%u serr=0x%x tfd=0x%x)",
-               controller->pci_dev.device, port_idx, sig, port->ssts, port_det(port), port_ipm(port), port->serr,
-               port->tfd);
+    KLOG(LogModule::Storage, LogLevel::Warn,
+         "ahci: controller %u port %u identify failed (sig=0x%x ssts=0x%x det=%u ipm=%u serr=0x%x tfd=0x%x)",
+         controller->pci_dev.device, port_idx, sig, port->ssts, port_det(port), port_ipm(port), port->serr, port->tfd);
 }
 
 static void extract_model(const uint16_t *identify, char *out, size_t out_size)
@@ -734,11 +739,12 @@ static bool init_port(AhciController *controller, uint32_t port_idx)
     }
 
     if (sig != SATA_SIG_ATA && sig != 0 && sig != 0xFFFFFFFFu) {
-        DEBUG_WARN("ahci: controller %u port %u accepted non-standard signature 0x%x after successful identify",
-                   controller->pci_dev.device, port_idx, sig);
+        KLOG(LogModule::Storage, LogLevel::Warn,
+             "ahci: controller %u port %u accepted non-standard signature 0x%x after successful identify",
+             controller->pci_dev.device, port_idx, sig);
     }
-    DEBUG_INFO("ahci: port %u model=%s sectors=%llu", port_idx, state->model[0] ? state->model : "(unknown)",
-               state->sector_count);
+    KLOG(LogModule::Storage, LogLevel::Info, "ahci: port %u model=%s sectors=%llu", port_idx,
+         state->model[0] ? state->model : "(unknown)", state->sector_count);
     return true;
 }
 
@@ -801,7 +807,7 @@ static void enumerate_controllers()
             if (vendor == 0xFFFF)
                 continue;
 
-            DEBUG_INFO("ahci: scanning PCI device %02x:%02x", bus, dev);
+            KLOG(LogModule::Storage, LogLevel::Info, "ahci: scanning PCI device %02x:%02x", bus, dev);
 
             uint8_t header_type = pci_config_read8(bus, dev, 0, PCI_HEADER_TYPE);
             uint8_t max_func = (header_type & 0x80) ? PCI_MAX_FUNC : 1;
@@ -845,5 +851,5 @@ void ahci_init()
     g_disk_count = 0;
     enumerate_controllers();
     if (g_disk_count == 0)
-        DEBUG_INFO("ahci: no SATA disks detected");
+        KLOG(LogModule::Storage, LogLevel::Info, "ahci: no SATA disks detected");
 }

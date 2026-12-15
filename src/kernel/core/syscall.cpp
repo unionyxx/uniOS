@@ -699,15 +699,15 @@ extern uint64_t *vmm_create_address_space();
 static void user_task_wrapper()
 {
     Process *p = process_get_current();
-    DEBUG_INFO("Launching process: pid=%lu entry=0x%lx cr3=%p", p->pid, p->exec_entry,
-               reinterpret_cast<void *>(p->page_table));
+    KLOG(LogModule::Kernel, LogLevel::Info, "launching process: pid=%lu entry=0x%lx cr3=%p", p->pid, p->exec_entry,
+         reinterpret_cast<void *>(p->page_table));
 
     if (p->exec_entry != 0) {
-        DEBUG_INFO("Entering user mode: rip=0x%lx rsp=0x%lx", p->exec_entry, p->exec_sp);
+        KLOG(LogModule::Kernel, LogLevel::Info, "entering user mode: rip=0x%lx rsp=0x%lx", p->exec_entry, p->exec_sp);
         enter_user_mode(p->exec_entry, p->exec_sp);
     }
 
-    DEBUG_ERROR("Process %lu fell through to exit(-1)", p->pid);
+    KLOG(LogModule::Kernel, LogLevel::Error, "process %lu fell through to exit(-1)", p->pid);
     process_exit(-1);
 }
 
@@ -995,7 +995,7 @@ static void exec_free_loader(Process *loader_proc)
     loader_proc->vma_lock_ptr = &loader_proc->vma_lock;
     if (!elf_install_tls(loader_proc, buffer.get(), image_size)) {
         exec_free_loader(loader_proc);
-        DEBUG_WARN("exec: pid %lu tls install failed", p->pid);
+        KLOG(LogModule::Kernel, LogLevel::Warn, "exec: pid %lu tls install failed", p->pid);
         return -ENOMEM;
     }
 
@@ -1024,7 +1024,8 @@ static void exec_free_loader(Process *loader_proc)
             p->exec_in_progress = false;
             scheduler_big_unlock_irqrestore(gate_flags);
         }
-        DEBUG_WARN("exec: pid %lu members never died; refusing to swap address space", p->pid);
+        KLOG(LogModule::Kernel, LogLevel::Warn, "exec: pid %lu members never died; refusing to swap address space",
+             p->pid);
         return -EAGAIN;
     }
 
@@ -1131,7 +1132,7 @@ static void exec_free_loader(Process *loader_proc)
 {
     Process *p = process_get_current();
     if (!p) {
-        DEBUG_ERROR("kernel_exec: no current process for %s", path ? path : "(null)");
+        KLOG(LogModule::Kernel, LogLevel::Error, "kernel_exec: no current process for %s", path ? path : "(null)");
         return -EPERM;
     }
 
@@ -1142,13 +1143,14 @@ static void exec_free_loader(Process *loader_proc)
     uint64_t file_size = 0;
     int64_t err = exec_read_image(resolved, &buffer, &file_size);
     if (err < 0) {
-        DEBUG_ERROR("kernel_exec: cannot load %s (%ld)", resolved, static_cast<long>(-err));
+        KLOG(LogModule::Kernel, LogLevel::Error, "kernel_exec: cannot load %s (%ld)", resolved,
+             static_cast<long>(-err));
         return err;
     }
 
     auto *loader_proc = static_cast<Process *>(aligned_alloc(64, sizeof(Process)));
     if (!loader_proc) {
-        DEBUG_ERROR("kernel_exec: loader process allocation failed for %s", resolved);
+        KLOG(LogModule::Kernel, LogLevel::Error, "kernel_exec: loader process allocation failed for %s", resolved);
         return -ENOMEM;
     }
     kstring::zero_memory(loader_proc, sizeof(Process));
@@ -1156,7 +1158,7 @@ static void exec_free_loader(Process *loader_proc)
     loader_proc->vmalist = vma_list_alloc();
     if (!loader_proc->page_table || !loader_proc->vmalist) {
         exec_free_loader(loader_proc);
-        DEBUG_ERROR("kernel_exec: address space allocation failed for %s", resolved);
+        KLOG(LogModule::Kernel, LogLevel::Error, "kernel_exec: address space allocation failed for %s", resolved);
         return -ENOMEM;
     }
     loader_proc->uid = p->uid;
@@ -1168,7 +1170,7 @@ static void exec_free_loader(Process *loader_proc)
     ElfImageInfo info = {};
     if (elf_load_user(buffer.get(), file_size, loader_proc, &info) == 0) {
         exec_free_loader(loader_proc);
-        DEBUG_ERROR("kernel_exec: elf_load_user failed for %s", resolved);
+        KLOG(LogModule::Kernel, LogLevel::Error, "kernel_exec: elf_load_user failed for %s", resolved);
         return -ENOMEM;
     }
 
@@ -1178,7 +1180,7 @@ static void exec_free_loader(Process *loader_proc)
     // patched to the child's pid below, before the child can ever run.
     if (!elf_install_tls(loader_proc, buffer.get(), file_size)) {
         exec_free_loader(loader_proc);
-        DEBUG_ERROR("kernel_exec: tls install failed for %s", resolved);
+        KLOG(LogModule::Kernel, LogLevel::Error, "kernel_exec: tls install failed for %s", resolved);
         return -ENOMEM;
     }
 
@@ -1186,7 +1188,7 @@ static void exec_free_loader(Process *loader_proc)
     const uint64_t sp = elf_setup_stack(loader_proc, info, argv ? argv : default_argv, envp, resolved);
     if (sp == 0) {
         exec_free_loader(loader_proc);
-        DEBUG_ERROR("kernel_exec: initial stack allocation failed for %s", resolved);
+        KLOG(LogModule::Kernel, LogLevel::Error, "kernel_exec: initial stack allocation failed for %s", resolved);
         return -ENOMEM;
     }
 
@@ -1197,7 +1199,7 @@ static void exec_free_loader(Process *loader_proc)
     Process *child = scheduler_create_task_deferred(user_task_wrapper, path);
     if (!child) {
         exec_free_loader(loader_proc);
-        DEBUG_ERROR("kernel_exec: scheduler_create_task failed for %s", resolved);
+        KLOG(LogModule::Kernel, LogLevel::Error, "kernel_exec: scheduler_create_task failed for %s", resolved);
         return -ENOMEM;
     }
 
@@ -1231,7 +1233,8 @@ static void exec_free_loader(Process *loader_proc)
     aligned_free(loader_proc);
 
     scheduler_enqueue_task(child);
-    DEBUG_SUCCESS("kernel_exec: launched %s as pid %lu", resolved, static_cast<uint64_t>(child_pid));
+    KLOG(LogModule::Kernel, LogLevel::Info, "kernel_exec: launched %s as pid %lu", resolved,
+         static_cast<uint64_t>(child_pid));
     return child_pid;
 }
 
@@ -2123,9 +2126,9 @@ struct IoBounce
 extern "C" uint64_t syscall_handler(uint64_t syscall_num, uint64_t arg1, uint64_t arg2, uint64_t arg3,
                                     SyscallFrame *frame)
 {
-    // Log syscalls using DEBUG_TRACE
-    // DEBUG_TRACE("Syscall PID %d: num=%d, args=(0x%llx, 0x%llx, 0x%llx)",
-    //            process_get_current()->pid, (int)syscall_num, arg1, arg2, arg3);
+    // Optional syscall tracing:
+    // KLOG(LogModule::Kernel, LogLevel::Trace, "syscall: pid=%d num=%d args=(0x%llx, 0x%llx, 0x%llx)",
+    //      process_get_current()->pid, (int)syscall_num, arg1, arg2, arg3);
 
     switch (syscall_num) {
         case SYS_READ:
@@ -2361,8 +2364,8 @@ extern "C" uint64_t syscall_handler(uint64_t syscall_num, uint64_t arg1, uint64_
                 return static_cast<uint64_t>(-1);
             if (!munmap_process_range(p, arg1, static_cast<size_t>(arg2))) {
 #ifdef DEBUG
-                DEBUG_WARN("munmap failed: pid=%llu(%s) addr=0x%llx len=0x%llx", (unsigned long long)p->pid, p->name,
-                           (unsigned long long)arg1, (unsigned long long)arg2);
+                KLOG(LogModule::Kernel, LogLevel::Warn, "munmap failed: pid=%llu(%s) addr=0x%llx len=0x%llx",
+                     (unsigned long long)p->pid, p->name, (unsigned long long)arg1, (unsigned long long)arg2);
 #endif
                 return static_cast<uint64_t>(-1);
             }
@@ -2769,7 +2772,8 @@ extern "C" uint64_t syscall_handler(uint64_t syscall_num, uint64_t arg1, uint64_
                 return static_cast<uint64_t>(-1);
             }
             if (!validate_user_ptr(src_buf, access_size, false)) {
-                DEBUG_ERROR("FB_BLIT_RECT: Validation failed! src=%p w=%u h=%u stride=%u", src_buf, w, h, stride);
+                KLOG(LogModule::Kernel, LogLevel::Error, "FB_BLIT_RECT: validation failed; src=%p w=%u h=%u stride=%u",
+                     src_buf, w, h, stride);
                 return static_cast<uint64_t>(-1);
             }
 
@@ -3524,7 +3528,7 @@ extern "C" uint64_t syscall_handler(uint64_t syscall_num, uint64_t arg1, uint64_
         case SYS_GET_UTC_EPOCH:
             return wallclock_utc_epoch();
         default:
-            DEBUG_WARN("Unknown syscall: %d", syscall_num);
+            KLOG(LogModule::Kernel, LogLevel::Warn, "unknown syscall: %d", syscall_num);
             return static_cast<uint64_t>(-1);
     }
 }

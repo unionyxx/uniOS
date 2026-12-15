@@ -219,7 +219,8 @@ static constexpr uint64_t k_user_address_limit = 0x0000800000000000ULL;
             // filesz/offset/vaddr violations to a TCB-only install (an app
             // mysteriously without __thread storage) while a bad p_align
             // hard-failed inside tls_install with no field named.
-            DEBUG_ERROR("exec: refusing image with malformed PT_TLS: %s", elf_tls_malform_field(malform));
+            KLOG(LogModule::Kernel, LogLevel::Error, "exec: refusing image with malformed PT_TLS: %s",
+                 elf_tls_malform_field(malform));
             return false;
         }
         // No usable PT_TLS: outputs are zeroed, so this is the TCB-only
@@ -335,7 +336,7 @@ static void rollback_loaded_page(uint64_t *target_pml4, uint64_t vaddr, uint64_t
     if (proc) {
         VMAType type = (phdr.p_flags & PF_X) ? VMAType::Text : VMAType::Data;
         if (!ensure_segment_vma(proc, page_base, page_end, flags, type)) {
-            DEBUG_ERROR("load_segment: failed to add VMA");
+            KLOG(LogModule::Kernel, LogLevel::Error, "load_segment: failed to add VMA");
             return false;
         }
     }
@@ -348,9 +349,10 @@ static void rollback_loaded_page(uint64_t *target_pml4, uint64_t vaddr, uint64_t
             // A page-table entry yielded a physical address outside managed
             // RAM: the tables were corrupted before we got here. Fail loudly
             // instead of dereferencing a bogus HHDM address.
-            DEBUG_ERROR("load_segment: corrupt phys 0x%llx for vaddr 0x%llx (segment vaddr 0x%llx memsz 0x%llx)",
-                        (unsigned long long)phys, (unsigned long long)page_vaddr, (unsigned long long)vaddr,
-                        (unsigned long long)memsz);
+            KLOG(LogModule::Kernel, LogLevel::Error,
+                 "load_segment: corrupt phys 0x%llx for vaddr 0x%llx (segment vaddr 0x%llx memsz 0x%llx)",
+                 (unsigned long long)phys, (unsigned long long)page_vaddr, (unsigned long long)vaddr,
+                 (unsigned long long)memsz);
             panic("load_segment: corrupt physical address in page tables");
         }
         if (phys == 0) {
@@ -470,7 +472,7 @@ static void rollback_loaded_page(uint64_t *target_pml4, uint64_t vaddr, uint64_t
     if (proc) {
         if (!vma_add(&proc->vmalist->head, stack_base, k_user_stack_top, PTE_PRESENT | PTE_USER | PTE_WRITABLE | PTE_NX,
                      VMAType::Stack)) {
-            DEBUG_ERROR("elf_load_user: failed to add stack VMA");
+            KLOG(LogModule::Kernel, LogLevel::Error, "elf_load_user: failed to add stack VMA");
             return 0;
         }
     }

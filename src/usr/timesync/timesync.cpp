@@ -36,7 +36,7 @@ static Registry *try_map_registry()
 
 extern "C" int main()
 {
-    LOG_INFO("timesync", "time sync daemon started");
+    LOG_INFO("timesync", "daemon started");
 
     Registry *registry = nullptr;
     for (int attempt = 0; attempt < 500 && !registry; attempt++) {
@@ -74,7 +74,7 @@ extern "C" int main()
                 ever_synced = true;
                 last_sync_tick = get_ticks();
                 gui_time_sync_publish(registry, epoch);
-                LOG_INFO("timesync", "synced with %s", server);
+                LOG_INFO("timesync", "clock synchronized with %s", server);
             }
         }
 

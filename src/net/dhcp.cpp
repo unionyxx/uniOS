@@ -381,7 +381,7 @@ void dhcp_tick()
     uint64_t now = timer_get_ticks();
 
     if (dhcp_expiry_ticks != 0 && now >= dhcp_expiry_ticks) {
-        DEBUG_WARN("dhcp: lease expired without renewal, dropping address");
+        KLOG(LogModule::Net, LogLevel::Warn, "dhcp: lease expired without renewal, dropping address");
         net_set_ip(0);
         dhcp_active = false;
         dhcp_renewing = false;
@@ -431,7 +431,7 @@ bool dhcp_request()
     for (int attempt = 0; attempt < DHCP_MAX_ATTEMPTS && !got_offer; attempt++) {
         uint16_t len = dhcp_build_packet(&pkt, DHCP_DISCOVER);
         if (len == 0 || !dhcp_send(&pkt, len)) {
-            DEBUG_ERROR("dhcp: failed to send DISCOVER");
+            KLOG(LogModule::Net, LogLevel::Error, "dhcp: failed to send DISCOVER");
             return false;
         }
         uint64_t start = timer_get_ticks();
@@ -441,7 +441,8 @@ bool dhcp_request()
         }
         got_offer = dhcp_got_offer;
         if (!got_offer)
-            DEBUG_WARN("dhcp: no OFFER received (attempt %d/%d)", attempt + 1, DHCP_MAX_ATTEMPTS);
+            KLOG(LogModule::Net, LogLevel::Warn, "dhcp: no OFFER received (attempt %d/%d)", attempt + 1,
+                 DHCP_MAX_ATTEMPTS);
     }
     if (!got_offer)
         return false;
@@ -451,7 +452,7 @@ bool dhcp_request()
     for (int attempt = 0; attempt < DHCP_MAX_ATTEMPTS && !got_ack; attempt++) {
         uint16_t len = dhcp_build_packet(&pkt, DHCP_REQUEST);
         if (len == 0 || !dhcp_send(&pkt, len)) {
-            DEBUG_ERROR("dhcp: failed to send REQUEST");
+            KLOG(LogModule::Net, LogLevel::Error, "dhcp: failed to send REQUEST");
             return false;
         }
         uint64_t start = timer_get_ticks();
@@ -461,7 +462,8 @@ bool dhcp_request()
         }
         got_ack = dhcp_got_ack;
         if (!got_ack)
-            DEBUG_WARN("dhcp: no ACK received (attempt %d/%d)", attempt + 1, DHCP_MAX_ATTEMPTS);
+            KLOG(LogModule::Net, LogLevel::Warn, "dhcp: no ACK received (attempt %d/%d)", attempt + 1,
+                 DHCP_MAX_ATTEMPTS);
     }
     if (!got_ack)
         return false;

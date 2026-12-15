@@ -147,14 +147,14 @@ static void xhci_firmware_handoff()
         const uint32_t header = mmio_read32(const_cast<uint32_t *>(xecp));
         if ((header & 0xFF) == XECP_ID_USB_OWNERSHIP) {
             if (header & USBLEGSUP_FIRMWARE_SEM) {
-                KLOG(LogModule::Usb, LogLevel::Info, "Firmware owns xHCI, requesting handoff...");
+                KLOG(LogModule::Usb, LogLevel::Info, "xhci: firmware handoff requested");
                 mmio_write32(const_cast<uint32_t *>(xecp), header | USBLEGSUP_OS_SEM);
 
-                KLOG(LogModule::Usb, LogLevel::Trace, "xHCI: waiting for firmware handoff...");
+                KLOG(LogModule::Usb, LogLevel::Trace, "xhci: waiting for firmware handoff");
                 uint32_t waited_ms = 0;
                 while (mmio_read32(const_cast<uint32_t *>(xecp)) & USBLEGSUP_FIRMWARE_SEM) {
                     if (waited_ms >= 1000) {
-                        KLOG(LogModule::Usb, LogLevel::Warn, "xHCI: firmware handoff timeout, forcing ownership");
+                        KLOG(LogModule::Usb, LogLevel::Warn, "xhci: firmware handoff timeout, forcing ownership");
                         break;
                     }
                     xhci_wait_ms(1);
@@ -164,7 +164,7 @@ static void xhci_firmware_handoff()
                 volatile uint32_t *legctlsts = xecp + 1;
                 mmio_write32(const_cast<uint32_t *>(legctlsts),
                              (mmio_read32(const_cast<uint32_t *>(legctlsts)) & ~0xFFFF) | 0xE0000000);
-                KLOG(LogModule::Usb, LogLevel::Success, "xHCI: firmware handoff complete");
+                KLOG(LogModule::Usb, LogLevel::Info, "xhci: firmware handoff complete");
             }
             return;
         }
@@ -189,7 +189,7 @@ static void xhci_parse_protocols()
         const uint8_t id = header & 0xFF;
         const uint8_t next = (header >> 8) & 0xFF;
 
-        KLOG(LogModule::Usb, LogLevel::Trace, "xHCI: Extended Cap ID %d at 0x%lx: 0x%x", id,
+        KLOG(LogModule::Usb, LogLevel::Trace, "xhci: extended cap ID %d at 0x%lx: 0x%x", id,
              reinterpret_cast<uintptr_t>(xecp), header);
 
         if (id == XECP_ID_PROTOCOLS) {
@@ -201,7 +201,7 @@ static void xhci_parse_protocols()
             const uint8_t port_off = dw2 & 0xFF;
             const uint8_t port_cnt = (dw2 >> 8) & 0xFF;
 
-            KLOG(LogModule::Usb, LogLevel::Info, "xHCI: Protocol USB %d.0 Cap: 0x%x 0x%x 0x%x (Ports %d-%d)", major,
+            KLOG(LogModule::Usb, LogLevel::Info, "xhci: protocol USB %d.0 cap: 0x%x 0x%x 0x%x (ports %d-%d)", major,
                  dw0, dw1, dw2, port_off, port_off + port_cnt - 1);
 
             if (port_off > 0) {
@@ -230,14 +230,15 @@ bool xhci_init()
 {
     if (g_xhci_initialized)
         return true;
-    KLOG(LogModule::Usb, LogLevel::Info, "Initializing xHCI controller...");
+    KLOG(LogModule::Usb, LogLevel::Info, "xhci: initializing controller");
 
     PciDevice pci_dev;
     if (!pci_find_xhci(&pci_dev)) {
-        KLOG(LogModule::Usb, LogLevel::Warn, "No xHCI controller detected; skipping native USB host initialization");
+        KLOG(LogModule::Usb, LogLevel::Warn, "xhci: no controller detected; skipping native USB host initialization");
         return false;
     }
-    KLOG(LogModule::Usb, LogLevel::Info, "Found xHCI at %d:%d.%d", pci_dev.bus, pci_dev.device, pci_dev.function);
+    KLOG(LogModule::Usb, LogLevel::Info, "xhci: controller found at %d:%d.%d", pci_dev.bus, pci_dev.device,
+         pci_dev.function);
 
     pci_enable_memory_space(&pci_dev);
     pci_enable_bus_mastering(&pci_dev);
@@ -254,7 +255,7 @@ bool xhci_init()
 
                 g_xhci_using_message_interrupts = true;
                 g_xhci_irq = 0; // IRQ not used for MSI-X
-                KLOG(LogModule::Usb, LogLevel::Info, "xHCI using MSI-X (Vector %d)", xhci_vector);
+                KLOG(LogModule::Usb, LogLevel::Info, "xhci: using MSI-X (vector %d)", xhci_vector);
             } else if (xhci_vector) {
                 // Registration failed: give the allocated vector back rather
                 // than leaking it.
@@ -269,7 +270,7 @@ bool xhci_init()
             irq_register_vector_handler(xhci_vector, xhci_irq_handler, nullptr)) {
             g_xhci_using_message_interrupts = true;
             g_xhci_irq = 0;
-            KLOG(LogModule::Usb, LogLevel::Info, "xHCI using standard MSI (Vector %d)", xhci_vector);
+            KLOG(LogModule::Usb, LogLevel::Info, "xhci: using standard MSI (vector %d)", xhci_vector);
         }
     }
 
@@ -280,13 +281,13 @@ bool xhci_init()
         if (irq_line != 0 && irq_line != 255) {
             g_xhci_irq = irq_line;
             if (irq_register_isa_handler(g_xhci_irq, xhci_irq_handler, nullptr)) {
-                KLOG(LogModule::Usb, LogLevel::Info, "xHCI: using routed IRQ %d", g_xhci_irq);
+                KLOG(LogModule::Usb, LogLevel::Info, "xhci: using routed IRQ %d", g_xhci_irq);
             } else {
-                KLOG(LogModule::Usb, LogLevel::Warn, "xHCI: failed to register routed IRQ %d", g_xhci_irq);
+                KLOG(LogModule::Usb, LogLevel::Warn, "xhci: failed to register routed IRQ %d", g_xhci_irq);
                 g_xhci_irq = 0;
             }
         } else {
-            KLOG(LogModule::Usb, LogLevel::Warn, "xHCI: invalid IRQ line %d (0 or 255), using polling fallback",
+            KLOG(LogModule::Usb, LogLevel::Warn, "xhci: invalid IRQ line %d (0 or 255), using polling fallback",
                  irq_line);
             g_xhci_irq = 0;
         }
@@ -314,9 +315,9 @@ bool xhci_init()
                                                                   (g_xhci.cap->rtsoff & ~0x1F));
     g_xhci.ports = reinterpret_cast<volatile XhciPortRegs *>(reinterpret_cast<uintptr_t>(g_xhci.op) + 0x400);
 
-    KLOG(LogModule::Usb, LogLevel::Trace, "xHCI: BAR Phys=0x%lx, Virt=0x%lx, CapLen=%d", bar_phys,
+    KLOG(LogModule::Usb, LogLevel::Trace, "xhci: BAR phys=0x%lx, virt=0x%lx, CapLen=%d", bar_phys,
          reinterpret_cast<uintptr_t>(bar_virt), cap_len);
-    KLOG(LogModule::Usb, LogLevel::Trace, "xHCI: OpRegs at 0x%lx, Doorbell at 0x%lx, Runtime at 0x%lx, Ports at 0x%lx",
+    KLOG(LogModule::Usb, LogLevel::Trace, "xhci: OpRegs at 0x%lx, doorbell at 0x%lx, runtime at 0x%lx, ports at 0x%lx",
          reinterpret_cast<uintptr_t>(g_xhci.op), reinterpret_cast<uintptr_t>(g_xhci.doorbell),
          reinterpret_cast<uintptr_t>(g_xhci.runtime), reinterpret_cast<uintptr_t>(g_xhci.ports));
 
@@ -332,15 +333,16 @@ bool xhci_init()
     g_xhci.num_scratchpad = HCSPARAMS2_MAX_SCRATCHPAD(hcsparams2);
 
     KLOG(LogModule::Usb, LogLevel::Info,
-         "xHCI: Controller Caps: Slots=%d, Ports=%d, Intrs=%d, CSZ=%d, PageSize=%d, Scratchpad=%d", g_xhci.max_slots,
-         g_xhci.max_ports, g_xhci.max_intrs, g_xhci.context_size_64 ? 64 : 32, g_xhci.page_size, g_xhci.num_scratchpad);
-    KLOG(LogModule::Usb, LogLevel::Trace, "xHCI: HCSPARAMS1=0x%x, HCSPARAMS2=0x%x, HCCPARAMS1=0x%x", hcsparams1,
+         "xhci: capabilities: slots=%d ports=%d interrupts=%d context_size=%d page_size=%d scratchpad=%d",
+         g_xhci.max_slots, g_xhci.max_ports, g_xhci.max_intrs, g_xhci.context_size_64 ? 64 : 32, g_xhci.page_size,
+         g_xhci.num_scratchpad);
+    KLOG(LogModule::Usb, LogLevel::Trace, "xhci: HCSPARAMS1=0x%x, HCSPARAMS2=0x%x, HCCPARAMS1=0x%x", hcsparams1,
          hcsparams2, hccparams1);
 
     xhci_parse_protocols();
 
     if (!xhci_reset()) {
-        KLOG(LogModule::Usb, LogLevel::Error, "Controller reset failed");
+        KLOG(LogModule::Usb, LogLevel::Error, "xhci: controller reset failed");
         return false;
     }
 
@@ -349,7 +351,7 @@ bool xhci_init()
         io_wait();
     }
     if (!timeout) {
-        KLOG(LogModule::Usb, LogLevel::Error, "Controller not ready");
+        KLOG(LogModule::Usb, LogLevel::Error, "xhci: controller not ready");
         return false;
     }
 
@@ -382,7 +384,7 @@ bool xhci_init()
     }
 
     mmio_write64(const_cast<uint64_t *>(&g_xhci.op->dcbaap), g_xhci.dcbaa_phys);
-    KLOG(LogModule::Usb, LogLevel::Trace, "xHCI: DCBAA at 0x%lx (Virt: 0x%lx)", g_xhci.dcbaa_phys,
+    KLOG(LogModule::Usb, LogLevel::Trace, "xhci: DCBAA at 0x%lx (virt: 0x%lx)", g_xhci.dcbaa_phys,
          reinterpret_cast<uintptr_t>(g_xhci.dcbaa));
 
     const DMAAllocation cmd_dma = vmm_alloc_dma(1);
@@ -401,7 +403,7 @@ bool xhci_init()
     link->control = TRB_TYPE(TRB_TYPE_LINK) | TRB_TC | TRB_CYCLE;
 
     mmio_write64(const_cast<uint64_t *>(&g_xhci.op->crcr), g_xhci.cmd_ring_phys | CRCR_RCS);
-    KLOG(LogModule::Usb, LogLevel::Trace, "xHCI: Command Ring at 0x%lx", g_xhci.cmd_ring_phys);
+    KLOG(LogModule::Usb, LogLevel::Trace, "xhci: command ring at 0x%lx", g_xhci.cmd_ring_phys);
 
     const DMAAllocation evt_dma = vmm_alloc_dma(1);
     if (!evt_dma.phys)
@@ -429,7 +431,7 @@ bool xhci_init()
     mmio_write32(const_cast<uint32_t *>(&ir->erstsz), 1);
     mmio_write64(const_cast<uint64_t *>(&ir->erdp), g_xhci.event_ring_phys);
     mmio_write64(const_cast<uint64_t *>(&ir->erstba), g_xhci.erst_phys);
-    KLOG(LogModule::Usb, LogLevel::Trace, "xHCI: Event Ring at 0x%lx, ERST at 0x%lx", g_xhci.event_ring_phys,
+    KLOG(LogModule::Usb, LogLevel::Trace, "xhci: event ring at 0x%lx, ERST at 0x%lx", g_xhci.event_ring_phys,
          g_xhci.erst_phys);
     mmio_write32(const_cast<uint32_t *>(&ir->imod), 160);
     mmio_write32(const_cast<uint32_t *>(&ir->iman), IMAN_IE);
@@ -460,10 +462,10 @@ bool xhci_init()
         const uint8_t proto = g_xhci.port_protocols[i];
 
         if (proto != 0) {
-            KLOG(LogModule::Usb, LogLevel::Trace, "xHCI: Initializing Port %d (USB %d.x, PORTSC: 0x%x)", i, proto,
+            KLOG(LogModule::Usb, LogLevel::Trace, "xhci: initializing port %d (USB %d.x, portsc: 0x%x)", i, proto,
                  portsc);
         } else {
-            KLOG(LogModule::Usb, LogLevel::Info, "xHCI: Initializing Port %d (Unknown Protocol, PORTSC: 0x%x)", i,
+            KLOG(LogModule::Usb, LogLevel::Info, "xhci: initializing port %d (unknown protocol, portsc: 0x%x)", i,
                  portsc);
         }
 
@@ -475,7 +477,7 @@ bool xhci_init()
             sleep(20);
             portsc = mmio_read32(const_cast<uint32_t *>(&g_xhci.ports[i - 1].portsc));
             if (!(portsc & PORTSC_PP)) {
-                KLOG(LogModule::Usb, LogLevel::Trace, "xHCI: Port %d power-on did not assert (PORTSC: 0x%x)", i,
+                KLOG(LogModule::Usb, LogLevel::Trace, "xhci: port %d power-on did not assert (portsc: 0x%x)", i,
                      portsc);
             }
         }
@@ -484,12 +486,12 @@ bool xhci_init()
     sleep(100);
 
     if (!xhci_start()) {
-        KLOG(LogModule::Usb, LogLevel::Error, "Controller start failed");
+        KLOG(LogModule::Usb, LogLevel::Error, "xhci: controller start failed");
         return false;
     }
 
     g_xhci_initialized = true;
-    KLOG(LogModule::Usb, LogLevel::Success, "xHCI initialized successfully");
+    KLOG(LogModule::Usb, LogLevel::Info, "xhci: initialized");
     return true;
 }
 
@@ -619,16 +621,16 @@ bool xhci_reset_port(uint8_t port)
     sleep(20);
 
     portsc = mmio_read32(const_cast<uint32_t *>(&p->portsc));
-    KLOG(LogModule::Usb, LogLevel::Trace, "xHCI: Port %d pre-reset PORTSC: 0x%x", port, portsc);
+    KLOG(LogModule::Usb, LogLevel::Trace, "xhci: port %d pre-reset portsc: 0x%x", port, portsc);
     if (is_usb3 && (portsc & PORTSC_CCS) && !(portsc & PORTSC_PED)) {
-        KLOG(LogModule::Usb, LogLevel::Trace, "xHCI: Port %d using Warm Port Reset", port);
+        KLOG(LogModule::Usb, LogLevel::Trace, "xhci: port %d using warm port reset", port);
         mmio_write32(const_cast<uint32_t *>(&p->portsc), (portsc & ~PORTSC_CHANGE_MASK) | PORTSC_WPR | PORTSC_PP);
     } else {
-        KLOG(LogModule::Usb, LogLevel::Trace, "xHCI: Port %d using Standard Port Reset", port);
+        KLOG(LogModule::Usb, LogLevel::Trace, "xhci: port %d using standard port reset", port);
         mmio_write32(const_cast<uint32_t *>(&p->portsc),
                      (portsc & ~(PORTSC_CHANGE_MASK | PORTSC_PED)) | PORTSC_PR | PORTSC_PP);
     }
-    KLOG(LogModule::Usb, LogLevel::Trace, "xHCI: Port %d Reset Started (PORTSC: 0x%x)", port, portsc);
+    KLOG(LogModule::Usb, LogLevel::Trace, "xhci: port %d reset started (portsc: 0x%x)", port, portsc);
 
     uint32_t waited_ms = 0;
     while (true) {
@@ -636,7 +638,7 @@ bool xhci_reset_port(uint8_t port)
         if (portsc & PORTSC_PRC)
             break;
         if (waited_ms >= 500) { // Increased timeout to 500ms
-            KLOG(LogModule::Usb, LogLevel::Error, "Port %d reset timeout", port);
+            KLOG(LogModule::Usb, LogLevel::Error, "xhci: port %d reset timeout", port);
             return false;
         }
         xhci_wait_ms(1);
@@ -650,7 +652,7 @@ bool xhci_reset_port(uint8_t port)
     sleep(50);
     portsc = mmio_read32(const_cast<uint32_t *>(&p->portsc));
     const uint8_t speed = static_cast<uint8_t>((portsc >> PORTSC_SPEED_SHIFT) & 0xF);
-    KLOG(LogModule::Usb, LogLevel::Info, "xHCI: Port %d Reset Complete (Speed: %d, PORTSC: 0x%x)", port, speed, portsc);
+    KLOG(LogModule::Usb, LogLevel::Info, "xhci: port %d reset complete (speed: %d, portsc: 0x%x)", port, speed, portsc);
     return (portsc & PORTSC_PED) != 0;
 }
 
@@ -663,7 +665,7 @@ static void xhci_enqueue_command(Trb *trb)
 {
     Trb *dest = &g_xhci.cmd_ring[g_xhci.cmd_enqueue];
 
-    KLOG(LogModule::Usb, LogLevel::Trace, "xHCI: Enqueue Command: [0]=0x%lx [2]=0x%x [3]=0x%x", trb->parameter,
+    KLOG(LogModule::Usb, LogLevel::Trace, "xhci: enqueue command: [0]=0x%lx [2]=0x%x [3]=0x%x", trb->parameter,
          trb->status, trb->control);
 
     dest->parameter = trb->parameter;
@@ -702,7 +704,7 @@ static bool xhci_wait_command(Trb *result, uint32_t timeout_ms)
 static bool xhci_send_command(Trb *trb, Trb *result)
 {
     const uint8_t type = TRB_GET_TYPE(trb->control);
-    KLOG(LogModule::Usb, LogLevel::Trace, "xHCI: Sending %s (%d)...", xhci_command_type_str(type), type);
+    KLOG(LogModule::Usb, LogLevel::Trace, "xhci: sending %s (%d)", xhci_command_type_str(type), type);
 
     uint64_t sl_flags = spinlock_acquire_irqsave(&g_xhci_lock);
     g_xhci.command_event_ready = false;
@@ -715,10 +717,10 @@ static bool xhci_send_command(Trb *trb, Trb *result)
     if (!ok && result) {
         const uint8_t cc = static_cast<uint8_t>((result->status >> 24) & 0xFF);
         if (xhci_is_benign_command_failure(type, cc)) {
-            KLOG(LogModule::Usb, LogLevel::Trace, "xHCI: %s (%d) ignored benign failure: %s",
+            KLOG(LogModule::Usb, LogLevel::Trace, "xhci: %s (%d) ignored benign failure: %s",
                  xhci_command_type_str(type), type, xhci_completion_code_str(cc));
         } else {
-            KLOG(LogModule::Usb, LogLevel::Error, "xHCI: %s (%d) failed: %s", xhci_command_type_str(type), type,
+            KLOG(LogModule::Usb, LogLevel::Error, "xhci: %s (%d) failed: %s", xhci_command_type_str(type), type,
                  xhci_completion_code_str(cc));
         }
     }
@@ -735,7 +737,7 @@ static void xhci_enqueue_transfer(uint8_t slot_id, uint8_t ep_idx, Trb *trb)
     Trb *ring = g_xhci.transfer_rings[slot_id][ep_idx];
     uint32_t *idx = &g_xhci.transfer_enqueue[slot_id][ep_idx];
 
-    KLOG(LogModule::Usb, LogLevel::Trace, "xHCI: Enqueue Transfer (Slot %d, EP %d): [0]=0x%lx [2]=0x%x [3]=0x%x",
+    KLOG(LogModule::Usb, LogLevel::Trace, "xhci: enqueue transfer (slot %d, EP %d): [0]=0x%lx [2]=0x%x [3]=0x%x",
          slot_id, ep_idx, trb->parameter, trb->status, trb->control);
 
     Trb *dest = &ring[*idx];
@@ -788,7 +790,7 @@ int xhci_enable_slot()
     Trb cmd = {0, 0, TRB_TYPE(TRB_TYPE_ENABLE_SLOT)};
     Trb result;
     if (!xhci_send_command(&cmd, &result)) {
-        KLOG(LogModule::Usb, LogLevel::Error, "Enable Slot command failed");
+        KLOG(LogModule::Usb, LogLevel::Error, "xhci: enable slot command failed");
         return -1;
     }
     return static_cast<int>((result.control >> 24) & 0xFF);
@@ -950,11 +952,11 @@ bool xhci_address_device(uint8_t slot_id, uint8_t port, uint8_t speed, uint8_t p
     Trb result;
 
     if (!xhci_send_command(&cmd, &result)) {
-        KLOG(LogModule::Usb, LogLevel::Error, "Address Device failed: %s (Slot %d, Port %d)",
+        KLOG(LogModule::Usb, LogLevel::Error, "xhci: address device failed: %s (slot %d, port %d)",
              xhci_completion_code_str(static_cast<uint8_t>((result.status >> 24) & 0xFF)), slot_id, port);
         goto fail;
     }
-    KLOG(LogModule::Usb, LogLevel::Info, "xHCI: Device Addressed (Slot %d, Port %d, Speed %d, Context at 0x%lx)",
+    KLOG(LogModule::Usb, LogLevel::Info, "xhci: device addressed (slot %d, port %d, speed %d, context at 0x%lx)",
          slot_id, port, speed, g_xhci.device_context_phys[slot_id]);
     return true;
 
@@ -1043,13 +1045,13 @@ bool xhci_configure_endpoint(uint8_t slot_id, uint8_t ep_num, uint8_t ep_type, u
                TRB_TYPE(TRB_TYPE_CONFIG_EP) | (static_cast<uint32_t>(slot_id) << 24)};
     Trb result;
     if (!xhci_send_command(&cmd, &result)) {
-        KLOG(LogModule::Usb, LogLevel::Error, "Configure Endpoint failed: %s (Slot %d, EP %d)",
+        KLOG(LogModule::Usb, LogLevel::Error, "xhci: configure endpoint failed: %s (slot %d, EP %d)",
              xhci_completion_code_str(static_cast<uint8_t>((result.status >> 24) & 0xFF)), slot_id, ep_num);
         return false;
     }
     KLOG(LogModule::Usb, LogLevel::Info,
-         "xHCI: Configured EP %d (Slot %d, Type %d, MaxPkt %d, Interval %d, Burst %d, Mult %d, Ring at 0x%lx)", ep_num,
-         slot_id, ep_type, max_packet, interval, max_burst, mult, tr_dma.phys);
+         "xhci: configured EP %d (slot %d, type %d, max_packet %d, interval %d, burst %d, mult %d, ring at 0x%lx)",
+         ep_num, slot_id, ep_type, max_packet, interval, max_burst, mult, tr_dma.phys);
     return true;
 }
 
@@ -1158,7 +1160,7 @@ bool xhci_control_transfer(uint8_t slot_id, uint8_t request_type, uint8_t reques
     }
 
     KLOG(LogModule::Usb, LogLevel::Trace,
-         "xHCI: Control Transfer: Slot %d, ReqType 0x%x, Req 0x%x, Val 0x%x, Idx 0x%x, Len %d", slot_id, request_type,
+         "xhci: control transfer: slot %d, ReqType 0x%x, req 0x%x, val 0x%x, idx 0x%x, len %d", slot_id, request_type,
          request, value, index, length);
 
     uint64_t sl_flags = spinlock_acquire_irqsave(&g_xhci_lock);
@@ -1198,7 +1200,7 @@ bool xhci_control_transfer(uint8_t slot_id, uint8_t request_type, uint8_t reques
         xhci_set_tr_dequeue(slot_id, 0);
         if (log_error) {
             const uint8_t cc = static_cast<uint8_t>((result.status >> 24) & 0xFF);
-            KLOG(LogModule::Usb, LogLevel::Error, "xHCI: Control Transfer Failed: %s (Slot %d, Req %d)",
+            KLOG(LogModule::Usb, LogLevel::Error, "xhci: control transfer failed: %s (slot %d, req %d)",
                  xhci_completion_code_str(cc), slot_id, request);
         }
     }
@@ -1257,7 +1259,7 @@ bool xhci_bulk_transfer(uint8_t slot_id, uint8_t ep_num, bool in, void *data, ui
         if (dma.phys)
             vmm_free_dma(dma);
         const uint8_t cc = static_cast<uint8_t>((result.status >> 24) & 0xFF);
-        KLOG(LogModule::Usb, LogLevel::Warn, "xHCI: bulk transfer failed on Slot %d EP %d: %s", slot_id, ep_num,
+        KLOG(LogModule::Usb, LogLevel::Warn, "xhci: bulk transfer failed on slot %d EP %d: %s", slot_id, ep_num,
              xhci_completion_code_str(cc));
         return false;
     }
@@ -1392,7 +1394,7 @@ void xhci_poll_events(bool from_irq)
 
             if (slot == 0 || ep >= XHCI_MAX_ENDPOINTS) {
                 KLOG(LogModule::Usb, LogLevel::Warn,
-                     "xHCI: Ignoring transfer event with invalid slot/endpoint (Slot %d, EP %d)", slot, ep);
+                     "xhci: ignoring transfer event with invalid slot/endpoint (slot %d, EP %d)", slot, ep);
             } else if (ep == 1) { // Control Transfer (EP0)
                 g_xhci.last_control_event[slot] = *evt;
                 g_xhci.control_event_ready[slot] = true;
@@ -1421,7 +1423,7 @@ void xhci_poll_events(bool from_irq)
                                                    false};
                     }
                 } else {
-                    KLOG(LogModule::Usb, LogLevel::Warn, "xHCI: Transfer Error on Slot %d, EP %d: %s", slot, ep,
+                    KLOG(LogModule::Usb, LogLevel::Warn, "xhci: transfer error on slot %d, EP %d: %s", slot, ep,
                          xhci_completion_code_str(cc));
                     g_intr_recovery_needed[slot][ep] = true;
                     if (action_count < static_cast<int>(sizeof(actions) / sizeof(actions[0]))) {
@@ -1431,7 +1433,7 @@ void xhci_poll_events(bool from_irq)
             } else {
                 g_intr_last_cc[slot][ep] = 0;
                 KLOG(LogModule::Usb, LogLevel::Warn,
-                     "xHCI: Unexpected transfer event on Slot %d, EP %d without a pending TD", slot, ep);
+                     "xhci: unexpected transfer event on slot %d, EP %d without a pending TD", slot, ep);
                 g_intr_recovery_needed[slot][ep] = true;
                 if (action_count < static_cast<int>(sizeof(actions) / sizeof(actions[0]))) {
                     actions[action_count++] = {nullptr, nullptr, 0, slot, ep, false, true};
@@ -1440,14 +1442,14 @@ void xhci_poll_events(bool from_irq)
         } else if (type == TRB_TYPE_COMMAND_COMPLETION) {
             const uint8_t cc = static_cast<uint8_t>((evt->status >> 24) & 0xFF);
             (void)cc;
-            KLOG(LogModule::Usb, LogLevel::Trace, "xHCI: Command Completion: CC=%s", xhci_completion_code_str(cc));
+            KLOG(LogModule::Usb, LogLevel::Trace, "xhci: command completion: CC=%s", xhci_completion_code_str(cc));
             g_xhci.last_command_event = *evt;
             g_xhci.command_event_ready = true;
         } else if (type == TRB_TYPE_PORT_STATUS_CHANGE) {
             const uint8_t port = static_cast<uint8_t>((evt->parameter >> 24) & 0xFF);
             if (port > 0 && port <= g_xhci.max_ports) {
                 const uint32_t val = mmio_read32(const_cast<uint32_t *>(&g_xhci.ports[port - 1].portsc));
-                KLOG(LogModule::Usb, LogLevel::Info, "xHCI: Port %d Status Change (PORTSC: 0x%x)", port, val);
+                KLOG(LogModule::Usb, LogLevel::Info, "xhci: port %d status change (portsc: 0x%x)", port, val);
                 if (val & PORTSC_CSC)
                     g_xhci.port_needs_enumeration[port - 1] = true;
                 mmio_write32(const_cast<uint32_t *>(&g_xhci.ports[port - 1].portsc),
@@ -1491,7 +1493,7 @@ static void xhci_recover_interrupt_endpoint(uint8_t slot_id, uint8_t ep_num)
     if (!g_intr_recovery_needed[slot_id][ep_num])
         return;
 
-    KLOG(LogModule::Usb, LogLevel::Warn, "xHCI: Recovering interrupt endpoint %d on slot %d", ep_num, slot_id);
+    KLOG(LogModule::Usb, LogLevel::Warn, "xhci: recovering interrupt endpoint %d on slot %d", ep_num, slot_id);
     g_intr_recovery_needed[slot_id][ep_num] = false;
     g_xhci.intr_pending[slot_id][ep_num] = false;
     g_xhci.intr_complete[slot_id][ep_num] = false;
@@ -1537,16 +1539,16 @@ bool xhci_wait_for_event(uint32_t timeout_ms)
 void xhci_dump_status()
 {
     if (!g_xhci_initialized) {
-        KLOG(LogModule::Usb, LogLevel::Warn, "xHCI not initialized");
+        KLOG(LogModule::Usb, LogLevel::Warn, "xhci: not initialized");
         return;
     }
 
-    KLOG(LogModule::Usb, LogLevel::Info, "xHCI Status: USBSTS=0x%x",
+    KLOG(LogModule::Usb, LogLevel::Info, "xhci status: USBSTS=0x%x",
          mmio_read32(const_cast<uint32_t *>(&g_xhci.op->usbsts)));
     for (uint8_t i = 0; i < g_xhci.max_ports && i < 8; i++) {
         const uint32_t portsc = mmio_read32(const_cast<uint32_t *>(&g_xhci.ports[i].portsc));
         (void)portsc;
-        KLOG(LogModule::Usb, LogLevel::Trace, "Port %d: PORTSC=0x%x CCS=%d PED=%d Speed=%d", i + 1, portsc,
+        KLOG(LogModule::Usb, LogLevel::Trace, "port %d: PORTSC=0x%x CCS=%d PED=%d speed=%d", i + 1, portsc,
              (portsc & PORTSC_CCS) ? 1 : 0, (portsc & PORTSC_PED) ? 1 : 0, (portsc >> PORTSC_SPEED_SHIFT) & 0xF);
     }
 }

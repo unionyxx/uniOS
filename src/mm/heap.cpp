@@ -104,10 +104,10 @@ static void heap_corruption_abort(void *ptr, const char *reason)
         g_heap_corruption_hook(ptr, reason);
         return;
     }
-    DEBUG_ERROR("heap: corrupt allocation metadata at %p: %s", ptr, reason);
+    KLOG(LogModule::Mem, LogLevel::Error, "heap: corrupt allocation metadata at %p: %s", ptr, reason);
     panic("heap: corrupt allocation metadata (details in log)");
 #else
-    DEBUG_ERROR("heap: corrupt allocation metadata at %p: %s", ptr, reason);
+    KLOG(LogModule::Mem, LogLevel::Error, "heap: corrupt allocation metadata at %p: %s", ptr, reason);
 #endif
 }
 
@@ -184,7 +184,8 @@ static inline uint32_t hash_page(uint64_t virt)
             return true;
         }
     }
-    DEBUG_WARN("heap: page_tracker full, coalescing disabled for page %llx", (unsigned long long)page_virt);
+    KLOG(LogModule::Mem, LogLevel::Warn, "heap: page_tracker full, coalescing disabled for page %llx",
+         (unsigned long long)page_virt);
     return false;
 }
 

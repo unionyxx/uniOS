@@ -40,7 +40,8 @@ void ac97_init()
         return;
     }
 
-    DEBUG_INFO("Found AC97 controller at %02x:%02x.%x", pci_dev.bus, pci_dev.device, pci_dev.function);
+    KLOG(LogModule::Audio, LogLevel::Info, "ac97: controller found at %02x:%02x.%x", pci_dev.bus, pci_dev.device,
+         pci_dev.function);
 
     pci_enable_io_space(&pci_dev);
     pci_enable_bus_mastering(&pci_dev);
@@ -52,7 +53,7 @@ void ac97_init()
     // controller exposes them as memory-mapped BARs those instructions would
     // poke unrelated I/O ports, so refuse to drive such a controller.
     if (pci_bar_is_mmio(&pci_dev, 0) || pci_bar_is_mmio(&pci_dev, 1)) {
-        DEBUG_WARN("ac97: memory-mapped BARs are not supported by this driver");
+        KLOG(LogModule::Audio, LogLevel::Warn, "ac97: memory-mapped BARs are not supported by this driver");
         return;
     }
 
@@ -66,7 +67,7 @@ void ac97_init()
     ac97_info.capabilities = inw(ac97_info.nam + AC97_NAM_EXTENDED_CAPABILITIES);
     if (ac97_info.capabilities & AC97_EXTENDED_CAPABILITY_VARIABLE_SAMPLE_RATE) {
         outw(ac97_info.nam + AC97_NAM_EXTENDED_FEATURES_CONTROL, AC97_EXTENDED_CAPABILITY_VARIABLE_SAMPLE_RATE);
-        DEBUG_INFO("ac97: variable sample rate supported");
+        KLOG(LogModule::Audio, LogLevel::Info, "ac97: variable sample rate supported");
     }
 
     outw(ac97_info.nam + AC97_NAM_PCM_OUT_VOLUME, 0x0);
@@ -80,7 +81,7 @@ void ac97_init()
     ac97_info.buffer_entries = (Ac97BufferEntry *)ac97_info.buffer_entries_dma.virt;
 
     if (!ac97_info.buffer_entries_dma.virt) {
-        DEBUG_ERROR("ac97: dMA allocation failed");
+        KLOG(LogModule::Audio, LogLevel::Error, "ac97: DMA allocation failed");
         return;
     }
 
@@ -90,7 +91,7 @@ void ac97_init()
         vmm_alloc_dma_with_flags((sound_buffers_alloc_size + 4095) / 4096, PTE_UC | VMM_DMA_32BIT);
 
     if (!ac97_info.sound_buffers_dma.virt || !ac97_info.sound_buffers_dma.phys) {
-        DEBUG_ERROR("vmm_alloc_dma for sound buffers failed");
+        KLOG(LogModule::Audio, LogLevel::Error, "ac97: failed to allocate audio buffers");
         return;
     }
 
@@ -100,14 +101,14 @@ void ac97_init()
     // Set default volume to 100%
     ac97_set_volume(100);
 
-    DEBUG_INFO("init completed");
+    KLOG(LogModule::Audio, LogLevel::Info, "ac97: initialized");
 }
 
 // Clean buffers and reset flags.
 void ac97_reset()
 {
     if (!ac97_info.is_initialized) {
-        DEBUG_ERROR("ac97 device is not initialized");
+        KLOG(LogModule::Audio, LogLevel::Error, "ac97: device not initialized");
         return;
     }
 
@@ -145,7 +146,7 @@ void ac97_reset()
 void ac97_set_volume(uint8_t volume)
 {
     if (!ac97_info.is_initialized) {
-        DEBUG_ERROR("ac97 device is not initialized");
+        KLOG(LogModule::Audio, LogLevel::Error, "ac97: device not initialized");
         return;
     }
 
@@ -174,7 +175,7 @@ void ac97_set_channels(uint8_t channels)
 void ac97_set_sample_rate(uint16_t sample_rate)
 {
     if (!ac97_info.is_initialized) {
-        DEBUG_ERROR("ac97 device is not initialized");
+        KLOG(LogModule::Audio, LogLevel::Error, "ac97: device not initialized");
         return;
     }
 
@@ -191,11 +192,11 @@ void ac97_set_sample_rate(uint16_t sample_rate)
 void ac97_play_wav_file(const char *filename)
 {
     if (!ac97_info.is_initialized) {
-        DEBUG_ERROR("ac97 device is not initialized");
+        KLOG(LogModule::Audio, LogLevel::Error, "ac97: device not initialized");
         return;
     }
 
-    DEBUG_INFO("trying to play %s", filename);
+    KLOG(LogModule::Audio, LogLevel::Info, "ac97: playing %s", filename);
 
     uint8_t *data_ptr;
     uint32_t data_size;
@@ -205,7 +206,7 @@ void ac97_play_wav_file(const char *filename)
 
     // Try to open WAV file.
     if (!wav_open(filename, &data_ptr, &data_size, &sample_rate, &channels, &wav_buffer)) {
-        DEBUG_ERROR("wav_open failed");
+        KLOG(LogModule::Audio, LogLevel::Error, "ac97: failed to open wav file");
         return;
     }
 
@@ -222,35 +223,35 @@ void ac97_play_wav_file(const char *filename)
 void ac97_play_pcm_file(const char *filename)
 {
     if (!ac97_info.is_initialized) {
-        DEBUG_ERROR("ac97 device is not initialized");
+        KLOG(LogModule::Audio, LogLevel::Error, "ac97: device not initialized");
         return;
     }
 
-    DEBUG_INFO("trying to play %s", filename);
+    KLOG(LogModule::Audio, LogLevel::Info, "ac97: playing %s", filename);
 
     struct stat st;
     if (vfs_stat(filename, &st) < 0) {
-        DEBUG_ERROR("ac97: failed to stat %s", filename);
+        KLOG(LogModule::Audio, LogLevel::Error, "ac97: failed to stat %s", filename);
         return;
     }
 
     int fd = vfs_open(filename, O_RDONLY);
     if (fd < 0) {
-        DEBUG_ERROR("ac97: failed to open %s", filename);
+        KLOG(LogModule::Audio, LogLevel::Error, "ac97: failed to open %s", filename);
         return;
     }
 
     uint8_t *data_ptr = (uint8_t *)malloc(st.st_size);
     if (!data_ptr) {
         vfs_close(fd);
-        DEBUG_ERROR("ac97: out of memory");
+        KLOG(LogModule::Audio, LogLevel::Error, "ac97: out of memory");
         return;
     }
 
     if (vfs_read(fd, data_ptr, st.st_size) < (int64_t)st.st_size) {
         free(data_ptr);
         vfs_close(fd);
-        DEBUG_ERROR("ac97: failed to read %s", filename);
+        KLOG(LogModule::Audio, LogLevel::Error, "ac97: failed to read %s", filename);
         return;
     }
     vfs_close(fd);
@@ -286,7 +287,7 @@ static void ac97_reset_stream_registers()
             reset_tries--;
         }
         if (reset_tries == 0)
-            DEBUG_WARN("ac97: stream reset timed out");
+            KLOG(LogModule::Audio, LogLevel::Warn, "ac97: stream reset timed out");
     }
 
     // Clear status.
@@ -325,13 +326,13 @@ static void ac97_begin_playback()
 void ac97_play(uint8_t *data, uint32_t size)
 {
     if (!ac97_info.is_initialized) {
-        DEBUG_ERROR("ac97 device is not initialized");
+        KLOG(LogModule::Audio, LogLevel::Error, "ac97: device not initialized");
         return;
     }
 
     // Do not play if sound card is already busy. In future we may add sound mixing.
     if (ac97_info.is_playing) {
-        DEBUG_WARN("already playing! stop current playback before playing next sound");
+        KLOG(LogModule::Audio, LogLevel::Warn, "ac97: playback already active");
         return;
     }
 
@@ -362,17 +363,17 @@ void ac97_play(uint8_t *data, uint32_t size)
 void ac97_stream_start(uint32_t (*refill)(uint8_t *dst, uint32_t len, bool *drained))
 {
     if (!ac97_info.is_initialized) {
-        DEBUG_ERROR("ac97 device is not initialized");
+        KLOG(LogModule::Audio, LogLevel::Error, "ac97: device not initialized");
         return;
     }
 
     if (ac97_info.is_playing) {
-        DEBUG_WARN("already playing! stop current playback before starting a stream");
+        KLOG(LogModule::Audio, LogLevel::Warn, "ac97: stream playback already active");
         return;
     }
 
     if (!refill) {
-        DEBUG_ERROR("ac97_stream_start without refill callback");
+        KLOG(LogModule::Audio, LogLevel::Error, "ac97: stream start requires a refill callback");
         return;
     }
 
@@ -409,13 +410,13 @@ void ac97_stream_start(uint32_t (*refill)(uint8_t *dst, uint32_t len, bool *drai
 void ac97_resume()
 {
     if (!ac97_info.is_initialized) {
-        DEBUG_ERROR("ac97 device is not initialized");
+        KLOG(LogModule::Audio, LogLevel::Error, "ac97: device not initialized");
         return;
     }
 
     // Nothing to resume?
     if (!ac97_info.is_playing) {
-        DEBUG_WARN("trying to resume playback, but nothing is played!");
+        KLOG(LogModule::Audio, LogLevel::Warn, "ac97: cannot resume playback while stopped");
         return;
     }
 
@@ -429,13 +430,13 @@ void ac97_resume()
 void ac97_pause()
 {
     if (!ac97_info.is_initialized) {
-        DEBUG_ERROR("ac97 device is not initialized");
+        KLOG(LogModule::Audio, LogLevel::Error, "ac97: device not initialized");
         return;
     }
 
     // Nothing to pause?
     if (!ac97_info.is_playing) {
-        DEBUG_WARN("trying to pause playback, but nothing is played!");
+        KLOG(LogModule::Audio, LogLevel::Warn, "ac97: cannot pause playback while stopped");
         return;
     }
 
@@ -449,7 +450,7 @@ void ac97_pause()
 void ac97_stop()
 {
     if (!ac97_info.is_initialized) {
-        DEBUG_ERROR("ac97 device is not initialized");
+        KLOG(LogModule::Audio, LogLevel::Error, "ac97: device not initialized");
         return;
     }
 
@@ -473,7 +474,7 @@ void ac97_stop()
             reset_tries--;
         }
         if (reset_tries == 0)
-            DEBUG_WARN("ac97: stream reset timed out");
+            KLOG(LogModule::Audio, LogLevel::Warn, "ac97: stream reset timed out");
     }
 
     // Reset playback info.
@@ -556,7 +557,7 @@ uint32_t ac97_get_played_bytes()
 uint32_t ac97_get_stream_position()
 {
     if (!ac97_info.is_initialized) {
-        DEBUG_ERROR("ac97 device is not initialized");
+        KLOG(LogModule::Audio, LogLevel::Error, "ac97: device not initialized");
         return 0;
     }
 

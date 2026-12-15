@@ -126,20 +126,20 @@ bool pci_enable_msix(const PciDevice *dev, MsixState *state)
     *state = {};
 
     if (!apic_is_enabled()) {
-        DEBUG_WARN("MSI-X requires a working local APIC; using routed interrupts instead");
+        KLOG(LogModule::Pci, LogLevel::Warn, "msi-x requires a working local APIC; using routed interrupts instead");
         return false;
     }
 
     uint8_t cap_offset = pci_find_capability(dev, PCI_CAP_ID_MSIX);
     if (!cap_offset) {
-        DEBUG_WARN("device does not support MSI-X");
+        KLOG(LogModule::Pci, LogLevel::Warn, "device does not support MSI-X");
         return false;
     }
 
     uint16_t msg_ctrl = pci_config_read16(dev->bus, dev->device, dev->function, (uint8_t)(cap_offset + MSIX_MSG_CTRL));
     uint16_t table_size = (uint16_t)((msg_ctrl & MSIX_CTRL_TABLE_SIZE) + 1u);
     if (table_size == 0u || table_size > MSIX_MAX_VECTORS) {
-        DEBUG_ERROR("MSI-X table size %u is unsupported", table_size);
+        KLOG(LogModule::Pci, LogLevel::Error, "msi-x table size %u is unsupported", table_size);
         return false;
     }
 
@@ -148,27 +148,27 @@ bool pci_enable_msix(const PciDevice *dev, MsixState *state)
     uint32_t table_bar = table_info & MSIX_BIR_MASK;
     uint32_t table_offset = table_info & MSIX_OFFSET_MASK;
     if (table_bar > 5u || !pci_bar_is_mmio(dev, (int)table_bar)) {
-        DEBUG_ERROR("MSI-X table BAR%u is invalid or not MMIO", table_bar);
+        KLOG(LogModule::Pci, LogLevel::Error, "msi-x table BAR%u is invalid or not MMIO", table_bar);
         return false;
     }
 
     uint64_t bar_size = 0;
     uint64_t bar_phys = pci_get_bar(dev, (int)table_bar, &bar_size);
     if (!bar_phys || !bar_size) {
-        DEBUG_ERROR("failed to resolve BAR%u for MSI-X table", table_bar);
+        KLOG(LogModule::Pci, LogLevel::Error, "failed to resolve BAR%u for MSI-X table", table_bar);
         return false;
     }
 
     uint64_t table_bytes = (uint64_t)table_size * sizeof(MsixTableEntry);
     if ((uint64_t)table_offset >= bar_size || table_bytes > (bar_size - (uint64_t)table_offset)) {
-        DEBUG_ERROR("MSI-X table overflows BAR%u (offset=0x%x, bytes=%lu, bar=%lu)", table_bar, table_offset,
-                    table_bytes, bar_size);
+        KLOG(LogModule::Pci, LogLevel::Error, "msi-x table overflows BAR%u (offset=0x%x, bytes=%lu, bar=%lu)",
+             table_bar, table_offset, table_bytes, bar_size);
         return false;
     }
 
     uint64_t bar_virt = vmm_map_mmio(bar_phys, bar_size);
     if (!bar_virt) {
-        DEBUG_ERROR("failed to map MSI-X BAR%u", table_bar);
+        KLOG(LogModule::Pci, LogLevel::Error, "failed to map MSI-X BAR%u", table_bar);
         return false;
     }
 
@@ -185,8 +185,8 @@ bool pci_enable_msix(const PciDevice *dev, MsixState *state)
     state->pba_bar = pba_info & MSIX_BIR_MASK;
     state->pba_offset = pba_info & MSIX_OFFSET_MASK;
 
-    DEBUG_INFO("MSI-X capability at 0x%x, table size=%u, table=BAR%u+0x%x", cap_offset, state->table_size,
-               state->table_bar, state->table_offset);
+    KLOG(LogModule::Pci, LogLevel::Info, "msi-x capability at 0x%x, table size=%u, table=BAR%u+0x%x", cap_offset,
+         state->table_size, state->table_bar, state->table_offset);
 
     msg_ctrl |= MSIX_CTRL_FUNC_MASK;
     msg_ctrl &= (uint16_t)~MSIX_CTRL_ENABLE;
@@ -209,7 +209,7 @@ bool pci_enable_msix(const PciDevice *dev, MsixState *state)
 
     pci_disable_interrupts(dev);
     state->enabled = true;
-    DEBUG_INFO("MSI-X enabled for device %x:%x.%x", dev->bus, dev->device, dev->function);
+    KLOG(LogModule::Pci, LogLevel::Info, "msi-x enabled for device %x:%x.%x", dev->bus, dev->device, dev->function);
     return true;
 }
 
@@ -225,7 +225,7 @@ void pci_disable_msix(const PciDevice *dev, MsixState *state)
 
     pci_enable_interrupts(dev);
     state->enabled = false;
-    DEBUG_INFO("MSI-X disabled for device %x:%x.%x", dev->bus, dev->device, dev->function);
+    KLOG(LogModule::Pci, LogLevel::Info, "msi-x disabled for device %x:%x.%x", dev->bus, dev->device, dev->function);
 }
 
 // Programs one MSI-X table entry (masked; callers unmask via
@@ -235,11 +235,11 @@ void pci_disable_msix(const PciDevice *dev, MsixState *state)
 void msix_set_entry(MsixState *state, uint32_t index, uint8_t vector, uint8_t dest_apic_id)
 {
     if (!state || !state->enabled || index >= state->table_size) {
-        DEBUG_WARN("invalid MSI-X entry setup: state=%p, index=%u", state, index);
+        KLOG(LogModule::Pci, LogLevel::Warn, "invalid MSI-X entry setup: state=%p, index=%u", state, index);
         return;
     }
     if (vector < 32u) {
-        DEBUG_WARN("refusing to program MSI-X vector %u", vector);
+        KLOG(LogModule::Pci, LogLevel::Warn, "refusing to program MSI-X vector %u", vector);
         return;
     }
 
@@ -252,7 +252,8 @@ void msix_set_entry(MsixState *state, uint32_t index, uint8_t vector, uint8_t de
     entry->msg_data = msix_make_data(vector, 0);
     asm volatile("mfence" ::: "memory");
 
-    DEBUG_INFO("MSI-X entry %u prepared: vector=0x%x dest_apic=%u", index, vector, dest_apic_id);
+    KLOG(LogModule::Pci, LogLevel::Info, "msi-x entry %u prepared: vector=0x%x dest_apic=%u", index, vector,
+         dest_apic_id);
 }
 
 void msix_mask_vector(MsixState *state, uint32_t index)
@@ -306,18 +307,18 @@ bool pci_enable_msi(const PciDevice *dev, uint8_t *out_vector)
         return false;
 
     if (!apic_is_enabled()) {
-        DEBUG_WARN("MSI requires a working local APIC; using routed interrupts instead");
+        KLOG(LogModule::Pci, LogLevel::Warn, "msi requires a working local APIC; using routed interrupts instead");
         return false;
     }
 
     uint8_t cap_offset = pci_find_capability(dev, PCI_CAP_ID_MSI);
     if (!cap_offset) {
-        DEBUG_WARN("Device does not support standard MSI");
+        KLOG(LogModule::Pci, LogLevel::Warn, "device does not support standard MSI");
         return false;
     }
 
     if (pci_msix_enabled(dev)) {
-        DEBUG_WARN("Device already has MSI-X enabled");
+        KLOG(LogModule::Pci, LogLevel::Warn, "device already has MSI-X enabled");
         return false;
     }
 
@@ -326,7 +327,7 @@ bool pci_enable_msi(const PciDevice *dev, uint8_t *out_vector)
 
     uint8_t allocated_vector = idt_allocate_free_vector();
     if (allocated_vector < 32u) {
-        DEBUG_ERROR("Failed to allocate MSI vector");
+        KLOG(LogModule::Pci, LogLevel::Error, "failed to allocate MSI vector");
         return false;
     }
 
@@ -355,7 +356,7 @@ bool pci_enable_msi(const PciDevice *dev, uint8_t *out_vector)
     pci_disable_interrupts(dev);
 
     *out_vector = allocated_vector;
-    DEBUG_INFO("Standard MSI enabled for device %x:%x.%x on vector %u (dest APIC %u)", dev->bus, dev->device,
-               dev->function, allocated_vector, dest_apic);
+    KLOG(LogModule::Pci, LogLevel::Info, "standard MSI enabled for device %x:%x.%x on vector %u (dest APIC %u)",
+         dev->bus, dev->device, dev->function, allocated_vector, dest_apic);
     return true;
 }

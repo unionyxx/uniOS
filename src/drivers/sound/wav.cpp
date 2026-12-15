@@ -9,25 +9,25 @@ bool wav_open(const char *filename, uint8_t **data, uint32_t *data_size, uint32_
 {
     struct stat st;
     if (vfs_stat(filename, &st) < 0) {
-        DEBUG_ERROR("%s: failed to stat wav file", filename);
+        KLOG(LogModule::Audio, LogLevel::Error, "wav: %s: failed to stat wav file", filename);
         return false;
     }
 
     if (st.st_size <= 0xFF) {
-        DEBUG_ERROR("%s: invalid or corrupted wav file", filename);
+        KLOG(LogModule::Audio, LogLevel::Error, "wav: %s: invalid or corrupted wav file", filename);
         return false;
     }
 
     int fd = vfs_open(filename, O_RDONLY);
     if (fd < 0) {
-        DEBUG_ERROR("%s: vfs_open failed", filename);
+        KLOG(LogModule::Audio, LogLevel::Error, "wav: %s: vfs_open failed", filename);
         return false;
     }
 
     uint8_t *file_data = (uint8_t *)malloc(st.st_size);
     if (!file_data) {
         vfs_close(fd);
-        DEBUG_ERROR("%s: out of memory", filename);
+        KLOG(LogModule::Audio, LogLevel::Error, "wav: %s: out of memory", filename);
         return false;
     }
 
@@ -36,7 +36,7 @@ bool wav_open(const char *filename, uint8_t **data, uint32_t *data_size, uint32_
 
     if (bytes_read < (int64_t)st.st_size) {
         free(file_data);
-        DEBUG_ERROR("%s: failed to read wav file", filename);
+        KLOG(LogModule::Audio, LogLevel::Error, "wav: %s: failed to read wav file", filename);
         return false;
     }
 
@@ -44,7 +44,7 @@ bool wav_open(const char *filename, uint8_t **data, uint32_t *data_size, uint32_
     // dereferencing them; a truncated header must not be read past the buffer.
     if (st.st_size < static_cast<off_t>(sizeof(WavRiffDescriptor) + sizeof(WavFmtChunk))) {
         free(file_data);
-        DEBUG_ERROR("%s: wav file too small for header", filename);
+        KLOG(LogModule::Audio, LogLevel::Error, "wav: %s: wav file too small for header", filename);
         return false;
     }
 
@@ -52,7 +52,7 @@ bool wav_open(const char *filename, uint8_t **data, uint32_t *data_size, uint32_
     if (riff->riff[0] != 'R' || riff->riff[1] != 'I' || riff->riff[2] != 'F' || riff->riff[3] != 'F' ||
         riff->wave[0] != 'W' || riff->wave[1] != 'A' || riff->wave[2] != 'V' || riff->wave[3] != 'E') {
         free(file_data);
-        DEBUG_ERROR("%s: invalid wav header", filename);
+        KLOG(LogModule::Audio, LogLevel::Error, "wav: %s: invalid wav header", filename);
         return false;
     }
 
@@ -70,7 +70,7 @@ bool wav_open(const char *filename, uint8_t **data, uint32_t *data_size, uint32_
         if (ch[0] == 'f' && ch[1] == 'm' && ch[2] == 't' && ch[3] == ' ') {
             if (csz < 16 || off + 8 + 16 > (uint64_t)st.st_size) {
                 free(file_data);
-                DEBUG_ERROR("%s: fmt chunk too small", filename);
+                KLOG(LogModule::Audio, LogLevel::Error, "wav: %s: fmt chunk too small", filename);
                 return false;
             }
             fmt_chunk = (WavFmtChunk *)ch;
@@ -84,32 +84,32 @@ bool wav_open(const char *filename, uint8_t **data, uint32_t *data_size, uint32_
     }
     if (!fmt_chunk) {
         free(file_data);
-        DEBUG_ERROR("%s: failed to find fmt chunk", filename);
+        KLOG(LogModule::Audio, LogLevel::Error, "wav: %s: failed to find fmt chunk", filename);
         return false;
     }
     if (payload_size == 0) {
         free(file_data);
-        DEBUG_ERROR("%s: failed to find data chunk", filename);
+        KLOG(LogModule::Audio, LogLevel::Error, "wav: %s: failed to find data chunk", filename);
         return false;
     }
 
     if (fmt_chunk->audio_format == 0 || fmt_chunk->samples == 0 || fmt_chunk->channels == 0) {
         free(file_data);
-        DEBUG_ERROR("%s: invalid wav data", filename);
+        KLOG(LogModule::Audio, LogLevel::Error, "wav: %s: invalid wav data", filename);
         return false;
     }
 
     // Only PCM format supported
     if (fmt_chunk->audio_format != 1) {
         free(file_data);
-        DEBUG_ERROR("%s: non-pcm format is not supported", filename);
+        KLOG(LogModule::Audio, LogLevel::Error, "wav: %s: non-pcm format is not supported", filename);
         return false;
     }
 
     // Only 16-bit is supported
     if (fmt_chunk->bits_per_sample != 16) {
         free(file_data);
-        DEBUG_ERROR("%s: only 16-bit data is supported", filename);
+        KLOG(LogModule::Audio, LogLevel::Error, "wav: %s: only 16-bit data is supported", filename);
         return false;
     }
 
@@ -118,7 +118,7 @@ bool wav_open(const char *filename, uint8_t **data, uint32_t *data_size, uint32_
     // size would otherwise make the audio driver read past the buffer.
     if (data_offset >= (uint64_t)st.st_size) {
         free(file_data);
-        DEBUG_ERROR("%s: data chunk offset beyond end of file", filename);
+        KLOG(LogModule::Audio, LogLevel::Error, "wav: %s: data chunk offset beyond end of file", filename);
         return false;
     }
     uint64_t available = (uint64_t)st.st_size - data_offset;
@@ -127,7 +127,7 @@ bool wav_open(const char *filename, uint8_t **data, uint32_t *data_size, uint32_
         clamped_size = (uint32_t)available;
     if (clamped_size == 0) {
         free(file_data);
-        DEBUG_ERROR("%s: no audio data present", filename);
+        KLOG(LogModule::Audio, LogLevel::Error, "wav: %s: no audio data present", filename);
         return false;
     }
 

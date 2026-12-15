@@ -9,6 +9,6 @@ bool mp3_open(const char *filename, uint8_t **data, uint32_t *data_size, uint32_
     (void)sample_rate;
     (void)channels;
 
-    DEBUG_WARN("mp3 decoding is not implemented yet");
+    KLOG(LogModule::Audio, LogLevel::Warn, "mp3 decoding is not implemented yet");
     return false;
 }

@@ -193,8 +193,8 @@ void vma_dump_list(VMA *list)
     STAC();
     int count = 0;
     for (VMA *curr = list; curr && count < 100; curr = curr->next, ++count) {
-        DEBUG_INFO("  VMA #%d: [0x%llx, 0x%llx) flags=0x%llx type=%d cow=%d", count, curr->start, curr->end,
-                   curr->flags, static_cast<int>(curr->type), static_cast<int>(curr->is_cow));
+        KLOG(LogModule::Mem, LogLevel::Info, "  vma #%d: [0x%llx, 0x%llx) flags=0x%llx type=%d cow=%d", count,
+             curr->start, curr->end, curr->flags, static_cast<int>(curr->type), static_cast<int>(curr->is_cow));
     }
     CLAC();
 }

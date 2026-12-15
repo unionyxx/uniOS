@@ -21,14 +21,14 @@ static bool load_system_config(char *out, size_t out_size)
 
 static int spawn_process(const char *label, const char *path)
 {
-    LOG_INFO("init", "Spawning %s (%s)", label, path);
+    LOG_INFO("init", "spawning %s (%s)", label, path);
     int pid = fork();
     if (pid == 0) {
         execl(path, path, static_cast<char *>(nullptr));
         exit(127);
     }
     if (pid < 0)
-        LOG_ERROR("init", "Failed to spawn %s", label);
+        LOG_ERROR("init", "failed to spawn %s", label);
     return pid;
 }
 
@@ -36,7 +36,7 @@ static void terminate_child(int &pid, const char *label)
 {
     if (pid <= 0)
         return;
-    LOG_WARN("init", "Stopping %s (pid %d)", label, pid);
+    LOG_WARN("init", "stopping %s (pid %d)", label, pid);
     syscall2(SYS_KILL, (uint64_t)pid, SIGTERM);
     pid = -1;
 }
@@ -65,18 +65,18 @@ static Registry *wait_for_desktop_registry()
 
 static bool start_desktop(int &wm_pid, int &menubar_pid, int &dock_pid)
 {
-    wm_pid = spawn_process("Window Manager", "/bin/wm.elf");
+    wm_pid = spawn_process("window manager", "/bin/wm.elf");
     if (wm_pid < 0)
         return false;
 
     Registry *registry = wait_for_desktop_registry();
     if (!registry) {
-        LOG_WARN("init", "Window Manager did not publish a ready registry");
+        LOG_WARN("init", "window manager did not publish a ready registry");
         return false;
     }
 
-    menubar_pid = spawn_process("Menu Bar", "/bin/menubar.elf");
-    dock_pid = spawn_process("Dock", "/bin/dock.elf");
+    menubar_pid = spawn_process("menubar", "/bin/menubar.elf");
+    dock_pid = spawn_process("dock", "/bin/dock.elf");
     sleep_ms(20);
 
     // A failed fork leaves pid -1, which the supervisor can never match to a
@@ -89,9 +89,9 @@ static bool start_desktop(int &wm_pid, int &menubar_pid, int &dock_pid)
 static void start_desktop_until_ready(int &wm_pid, int &menubar_pid, int &dock_pid)
 {
     while (!start_desktop(wm_pid, menubar_pid, dock_pid)) {
-        terminate_child(menubar_pid, "Menu Bar");
-        terminate_child(dock_pid, "Dock");
-        terminate_child(wm_pid, "Window Manager");
+        terminate_child(menubar_pid, "menubar");
+        terminate_child(dock_pid, "dock");
+        terminate_child(wm_pid, "window manager");
         sleep_ms(250);
     }
 }
@@ -101,7 +101,7 @@ extern "C" int main(int argc, char **argv)
     (void)argc;
     (void)argv;
 
-    LOG_INFO("init", "Starting user space");
+    LOG_INFO("init", "starting userspace");
 
     // The environment every desktop process inherits. Anything the kernel
     // passed along (a later init= argument, say) wins.
@@ -131,12 +131,12 @@ extern "C" int main(int argc, char **argv)
     }
 
     if (launch_terminal) {
-        spawn_process("Terminal", "/bin/terminal.elf");
+        spawn_process("terminal", "/bin/terminal.elf");
     }
 
     // Always spawned: the daemon idles when NTP is disabled and still tracks
     // the configured zone, so the Settings toggle needs no process management.
-    spawn_process("Time Sync", "/bin/timesync.elf");
+    spawn_process("timesync", "/bin/timesync.elf");
 
     int status = 0;
     while (true) {
@@ -149,19 +149,19 @@ extern "C" int main(int argc, char **argv)
         }
 
         if (pid == wm_pid) {
-            LOG_WARN("init", "Window Manager exited with status %d; restarting desktop", WEXITSTATUS(status));
+            LOG_WARN("init", "window manager exited with status %d; restarting desktop", WEXITSTATUS(status));
             wm_pid = -1;
-            terminate_child(menubar_pid, "Menu Bar");
-            terminate_child(dock_pid, "Dock");
+            terminate_child(menubar_pid, "menubar");
+            terminate_child(dock_pid, "dock");
             start_desktop_until_ready(wm_pid, menubar_pid, dock_pid);
         } else if (pid == menubar_pid) {
-            LOG_WARN("init", "Menu Bar exited with status %d; restarting", WEXITSTATUS(status));
-            menubar_pid = spawn_process("Menu Bar", "/bin/menubar.elf");
+            LOG_WARN("init", "menubar exited with status %d; restarting", WEXITSTATUS(status));
+            menubar_pid = spawn_process("menubar", "/bin/menubar.elf");
         } else if (pid == dock_pid) {
-            LOG_WARN("init", "Dock exited with status %d; restarting", WEXITSTATUS(status));
-            dock_pid = spawn_process("Dock", "/bin/dock.elf");
+            LOG_WARN("init", "dock exited with status %d; restarting", WEXITSTATUS(status));
+            dock_pid = spawn_process("dock", "/bin/dock.elf");
         } else {
-            LOG_INFO("init", "Child pid %d exited with status %d", pid, WEXITSTATUS(status));
+            LOG_INFO("init", "child pid %d exited with status %d", pid, WEXITSTATUS(status));
         }
 
         sleep_ms(50);

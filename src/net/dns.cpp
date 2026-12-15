@@ -245,7 +245,7 @@ static uint32_t dns_parse_response(const uint8_t *buffer, uint16_t length)
 {
     uint32_t ip = dns_parse_response_id(buffer, length, dns_transaction_id);
     if (ip == 0)
-        DEBUG_WARN("dns: response rejected (id/flags/format)");
+        KLOG(LogModule::Net, LogLevel::Warn, "dns: response rejected (id/flags/format)");
     return ip;
 }
 
@@ -348,6 +348,6 @@ uint32_t dns_resolve(const char *hostname)
             break; // answered but unparseable: retrying the same server won't help
     }
 
-    DEBUG_WARN("dns: resolution failed for %s", hostname);
+    KLOG(LogModule::Net, LogLevel::Warn, "dns: resolution failed for %s", hostname);
     return 0;
 }

@@ -23,9 +23,9 @@ meson test -C build/debug --suite smoke --print-errorlogs
 The harness (`tools/qemu_smoke.py`) boots `boot.img` headless with serial on stdio and enforces:
 
 - Success markers: `first desktop frame submitted` (always), `ktest suite passed` and `task teardown audit: PASS` (debug builds).
-- Failure markers: the first `ktest failure:`, `ktest suite failed`, `EXCEPTION CAUGHT!`, `KERNEL PANIC`, AP bring-up failures, and `task teardown audit: FAIL` (debug builds).
+- Failure markers: the first `ktest failure:`, `ktest suite failed`, `UNHANDLED EXCEPTION`, `KERNEL PANIC`, AP bring-up failures, and `task teardown audit: FAIL` (debug builds).
 
-The suite runs the boot at both 512 MiB and 8 GiB (`qemu-smoke-highmem`). The latter puts physical RAM above 4 GiB and uses two cores, covering the handoff identity-map cleanup, anonymous mappings, TLS installation, `mprotect`, and DMA32 allocation of the AP trampoline page tables in that layout. Debug builds also require the `SMP scheduler ready on 2 CPUs` marker; release suppresses that boot log and keeps the desktop and failure-marker checks.
+The suite runs the boot at both 512 MiB and 8 GiB (`qemu-smoke-highmem`). The latter puts physical RAM above 4 GiB and uses two cores, covering the handoff identity-map cleanup, anonymous mappings, TLS installation, `mprotect`, and DMA32 allocation of the AP trampoline page tables in that layout. Debug builds also require the `smp: scheduler ready on 2 CPUs` marker; release suppresses that boot log and keeps the desktop and failure-marker checks.
 
 Debug builds also run a userspace thread self-test: the deferred boot-services task `kernel_exec`s `/bin/threadtest.elf` (plain C, `crt0 + libc`, no GUI) after the net self-test spawn. It exercises create (with cross-thread fd visibility), mutex, condvar (timedwait timeout cycles), join, detach, tls, and wavprobe scenarios, exits nonzero when any scenario fails, and prints one serial summary line:
 
@@ -47,7 +47,7 @@ SMP suites are opt-in and heavier:
 
 ```sh
 meson test -C build/debug --suite smoke-smp     # 2 cores
-meson test -C build/debug --suite smoke-smp4    # 4 cores; also requires "SMP scheduler ready on 4 CPUs"
+meson test -C build/debug --suite smoke-smp4    # 4 cores; also requires "smp: scheduler ready on 4 CPUs"
 meson compile -C build/debug smp-soak           # repeated 4-core boots, sessions held briefly
 ```
 

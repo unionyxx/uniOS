@@ -296,8 +296,9 @@ bool pci_find_device_by_class(uint8_t class_code, uint8_t subclass, PciDevice *o
                     continue;
 
                 pci_enum_function((uint8_t)bus, dev, func, out);
-                BOOT_LOG("Found device %02x:%02x.%x (Class %02x:%02x) Vendor=%04x Device=%04x", bus, dev, func, cls,
-                         sub, out->vendor_id, out->device_id);
+                KLOG(LogModule::Pci, LogLevel::Info,
+                     "found device %02x:%02x.%x (class %02x:%02x) vendor=%04x device=%04x", bus, dev, func, cls, sub,
+                     out->vendor_id, out->device_id);
                 return true;
             }
         }
@@ -327,8 +328,9 @@ bool pci_find_device_by_class(uint8_t class_code, uint8_t subclass, uint8_t prog
                     continue;
 
                 pci_enum_function((uint8_t)bus, dev, func, out);
-                BOOT_LOG("Found device %02x:%02x.%x (Class %02x:%02x:%02x) Vendor=%04x Device=%04x", bus, dev, func,
-                         cls, sub, pif, out->vendor_id, out->device_id);
+                KLOG(LogModule::Pci, LogLevel::Info,
+                     "found device %02x:%02x.%x (class %02x:%02x:%02x) vendor=%04x device=%04x", bus, dev, func, cls,
+                     sub, pif, out->vendor_id, out->device_id);
                 return true;
             }
         }
@@ -356,9 +358,10 @@ bool pci_find_xhci(PciDevice *out)
                 uint8_t sub = pci_config_read8((uint8_t)bus, dev, func, PCI_SUBCLASS);
                 uint8_t pif = pci_config_read8((uint8_t)bus, dev, func, PCI_PROG_IF);
                 if (cls == PCI_CLASS_SERIAL_BUS && sub == PCI_SUBCLASS_USB && pif == PCI_PROGIF_XHCI) {
-                    BOOT_LOG("Found xHCI Controller at %02x:%02x.%x Vendor=%04x Device=%04x", bus, dev, func,
-                             pci_config_read16((uint8_t)bus, dev, func, PCI_VENDOR_ID),
-                             pci_config_read16((uint8_t)bus, dev, func, PCI_DEVICE_ID));
+                    KLOG(LogModule::Pci, LogLevel::Info,
+                         "found xhci controller at %02x:%02x.%x vendor=%04x device=%04x", bus, dev, func,
+                         pci_config_read16((uint8_t)bus, dev, func, PCI_VENDOR_ID),
+                         pci_config_read16((uint8_t)bus, dev, func, PCI_DEVICE_ID));
                     if (!found) {
                         pci_enum_function((uint8_t)bus, dev, func, out);
                         found = true;
@@ -431,8 +434,8 @@ bool pci_find_display(PciDevice *out)
 
                 if (sub == PCI_SUBCLASS_VGA) {
                     *out = candidate;
-                    BOOT_LOG("Found display device %x:%x.%x Vendor=%x Device=%x", bus, dev, func, candidate.vendor_id,
-                             candidate.device_id);
+                    KLOG(LogModule::Pci, LogLevel::Info, "found display device %x:%x.%x vendor=%x device=%x", bus, dev,
+                         func, candidate.vendor_id, candidate.device_id);
                     return true;
                 }
 
@@ -448,8 +451,8 @@ bool pci_find_display(PciDevice *out)
         return false;
 
     *out = fallback;
-    BOOT_LOG("Found display device %x:%x.%x Vendor=%x Device=%x", fallback.bus, fallback.device, fallback.function,
-             fallback.vendor_id, fallback.device_id);
+    KLOG(LogModule::Pci, LogLevel::Info, "found display device %x:%x.%x vendor=%x device=%x", fallback.bus,
+         fallback.device, fallback.function, fallback.vendor_id, fallback.device_id);
     return true;
 }
 
@@ -546,12 +549,12 @@ void pci_init()
 
     AcpiMcfg *mcfg = reinterpret_cast<AcpiMcfg *>(acpi_find_table("MCFG"));
     if (!mcfg) {
-        BOOT_LOG("PCI: MCFG not found, using configuration IO ports");
+        KLOG(LogModule::Pci, LogLevel::Info, "MCFG not found, using configuration IO ports");
         return;
     }
 
     if (mcfg->header.length < sizeof(AcpiMcfg)) {
-        BOOT_WARN("PCI: malformed MCFG length %u", mcfg->header.length);
+        KLOG(LogModule::Pci, LogLevel::Warn, "malformed MCFG length %u", mcfg->header.length);
         return;
     }
 
@@ -563,20 +566,21 @@ void pci_init()
          i < entry_count && g_num_ecam_entries < (int)(sizeof(g_ecam_entries) / sizeof(g_ecam_entries[0])); ++i) {
         AcpiMcfgEntry *entry = &mcfg->entries[i];
         if (entry->end_bus < entry->start_bus) {
-            BOOT_WARN("PCI: ignoring malformed MCFG entry %u (bus %u-%u)", i, entry->start_bus, entry->end_bus);
+            KLOG(LogModule::Pci, LogLevel::Warn, "ignoring malformed MCFG entry %u (bus %u-%u)", i, entry->start_bus,
+                 entry->end_bus);
             continue;
         }
         uint64_t bus_count = (uint64_t)entry->end_bus - (uint64_t)entry->start_bus + 1u;
         uint64_t size = bus_count << 20;
         uint64_t base = vmm_map_mmio(entry->base_address, size);
         if (!base) {
-            BOOT_WARN("PCI: failed to map ECAM segment for buses %u-%u at 0x%lx", entry->start_bus, entry->end_bus,
-                      entry->base_address);
+            KLOG(LogModule::Pci, LogLevel::Warn, "failed to map ECAM segment for buses %u-%u at 0x%lx",
+                 entry->start_bus, entry->end_bus, entry->base_address);
             continue;
         }
 
         g_ecam_entries[g_num_ecam_entries++] = {base, entry->start_bus, entry->end_bus};
-        BOOT_SUCCESS("PCI: ECAM %d initialized at 0x%lx (buses %u-%u)", g_num_ecam_entries - 1, base, entry->start_bus,
-                     entry->end_bus);
+        KLOG(LogModule::Pci, LogLevel::Info, "ECAM %d initialized at 0x%lx (buses %u-%u)", g_num_ecam_entries - 1, base,
+             entry->start_bus, entry->end_bus);
     }
 }

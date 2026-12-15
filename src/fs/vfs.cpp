@@ -478,7 +478,7 @@ int vfs_mount_ex(const char *path, VNode *root, uint32_t flags)
     g_mount_list = m;
     spinlock_release_irqrestore(&g_mount_lock, sl_flags);
 
-    DEBUG_INFO("vfs: mounted filesystem at %s", path);
+    KLOG(LogModule::Fs, LogLevel::Info, "vfs: mounted filesystem at %s", path);
     return 0;
 }
 

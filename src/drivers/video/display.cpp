@@ -436,7 +436,7 @@ void display_complete_present(DisplayHead *head, uint32_t sequence, uint32_t res
     uint32_t refresh_millihz = head->caps.measured_refresh_millihz ? head->caps.measured_refresh_millihz
                                                                    : head->current_mode.nominal_refresh_millihz;
     BOOT_LOG(
-        "Display: complete seq=%u submitted=%u path=%u dma_wait_ticks=%llu vblank_wait_ticks=%llu missed_vblank=%llu "
+        "display: complete seq=%u submitted=%u path=%u dma_wait_ticks=%llu vblank_wait_ticks=%llu missed_vblank=%llu "
         "active_refresh=%u.%03uHz layers=%u dirty_rects=%u dirty_area=%llu",
         sequence, head->submitted_sequence, head->last_present_path, head->last_dma_wait_ticks,
         head->last_vblank_wait_ticks, head->missed_target_vblank_count, refresh_millihz / 1000u,
@@ -662,7 +662,7 @@ void display_note_present_submitted(DisplayHead *head, uint32_t sequence, uint32
     uint32_t refresh_millihz = head->caps.measured_refresh_millihz ? head->caps.measured_refresh_millihz
                                                                    : head->current_mode.nominal_refresh_millihz;
     BOOT_LOG(
-        "Display: submit seq=%u completed=%u path=%u layers=%u dirty_rects=%u dirty_area=%llu active_refresh=%u.%03uHz",
+        "display: submit seq=%u completed=%u path=%u layers=%u dirty_rects=%u dirty_area=%llu active_refresh=%u.%03uHz",
         sequence, head->status.completed_sequence, path, layers, clipped_damage_count, clipped_damage_area,
         refresh_millihz / 1000u, refresh_millihz % 1000u);
 #endif
@@ -1360,7 +1360,7 @@ static bool collect_edid_timings(const uint8_t *edid, uint64_t edid_size, EdidTi
             corrupt_blocks++;
     }
     if (corrupt_blocks != 0) {
-        BOOT_LOG("Display: EDID has %u block%s with invalid checksum; parsing timings anyway", corrupt_blocks,
+        BOOT_LOG("display: EDID has %u block%s with invalid checksum; parsing timings anyway", corrupt_blocks,
                  corrupt_blocks == 1 ? "" : "s");
     }
 
@@ -1654,11 +1654,11 @@ static void log_edid_refresh_decision(const BootFramebuffer *fb, const EdidRefre
     char frac_buf[4];
     if (decision.used_fallback) {
         if (fb->edid && fb->edid_size >= 128) {
-            BOOT_LOG("Display: EDID did not provide an exact refresh for %ux%u; using default %u.%s Hz",
+            BOOT_LOG("display: EDID did not provide an exact refresh for %ux%u; using default %u.%s Hz",
                      (uint32_t)fb->width, (uint32_t)fb->height, decision.refresh_millihz / 1000u,
                      format_millihz_fraction(decision.refresh_millihz, frac_buf));
         } else {
-            BOOT_LOG("Display: exact refresh unavailable for %ux%u; using default %u.%s Hz", (uint32_t)fb->width,
+            BOOT_LOG("display: exact refresh unavailable for %ux%u; using default %u.%s Hz", (uint32_t)fb->width,
                      (uint32_t)fb->height, decision.refresh_millihz / 1000u,
                      format_millihz_fraction(decision.refresh_millihz, frac_buf));
         }
@@ -1666,13 +1666,13 @@ static void log_edid_refresh_decision(const BootFramebuffer *fb, const EdidRefre
     }
 
     if (decision.used_range_limits) {
-        BOOT_LOG("Display: refresh estimated %u.%s Hz for %ux%u from panel limits", decision.refresh_millihz / 1000u,
+        BOOT_LOG("display: refresh estimated %u.%s Hz for %ux%u from panel limits", decision.refresh_millihz / 1000u,
                  format_millihz_fraction(decision.refresh_millihz, frac_buf), (uint32_t)fb->width,
                  (uint32_t)fb->height);
         return;
     }
 
-    BOOT_LOG("Display: refresh inferred from exact %s timing = %u.%s Hz for %ux%u (%u candidate%s)",
+    BOOT_LOG("display: refresh inferred from exact %s timing = %u.%s Hz for %ux%u (%u candidate%s)",
              edid_timing_source_name(decision.source), decision.refresh_millihz / 1000u,
              format_millihz_fraction(decision.refresh_millihz, frac_buf), (uint32_t)fb->width, (uint32_t)fb->height,
              decision.exact_candidate_count, decision.exact_candidate_count == 1 ? "" : "s");
@@ -1688,7 +1688,7 @@ static bool resolve_exact_boot_handoff_refresh(const BootFramebuffer *fb, uint32
     if (!boot_display_timing_get(&timing))
         return false;
     if (timing.width != (uint32_t)fb->width || timing.height != (uint32_t)fb->height) {
-        BOOT_WARN("Display: exact boot timing handoff %ux%u does not match framebuffer %ux%u; ignoring", timing.width,
+        BOOT_WARN("display: exact boot timing handoff %ux%u does not match framebuffer %ux%u; ignoring", timing.width,
                   timing.height, (uint32_t)fb->width, (uint32_t)fb->height);
         return false;
     }
@@ -1696,7 +1696,7 @@ static bool resolve_exact_boot_handoff_refresh(const BootFramebuffer *fb, uint32
     *out_refresh_millihz = timing.refresh_millihz;
     *out_refresh_hz = round_millihz_to_hz(timing.refresh_millihz);
     char frac_buf[4];
-    BOOT_LOG("Display: using exact boot handoff refresh = %u.%s Hz for %ux%u", timing.refresh_millihz / 1000u,
+    BOOT_LOG("display: using exact boot handoff refresh = %u.%s Hz for %ux%u", timing.refresh_millihz / 1000u,
              format_millihz_fraction(timing.refresh_millihz, frac_buf), timing.width, timing.height);
     return *out_refresh_hz != 0;
 }
@@ -2838,7 +2838,7 @@ void display_late_init(void)
 
     PciDevice display_device = {};
     if (!pci_find_display(&display_device)) {
-        BOOT_WARN("Display: no PCI display device found, keeping firmware framebuffer backend");
+        BOOT_WARN("display: no PCI display device found, keeping firmware framebuffer backend");
         return;
     }
 
@@ -2847,7 +2847,7 @@ void display_late_init(void)
     s_device.detected_vendor_id = display_device.vendor_id;
     s_device.detected_device_id = display_device.device_id;
 
-    BOOT_LOG("Display: using firmware framebuffer backend for PCI display %x:%x", s_device.detected_vendor_id,
+    BOOT_LOG("display: using firmware framebuffer backend for PCI display %x:%x", s_device.detected_vendor_id,
              s_device.detected_device_id);
     s_device.backend_kind = DisplayBackendKind::FirmwareFramebuffer;
     sync_primary_topology(&s_device);

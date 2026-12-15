@@ -20,7 +20,6 @@ static uint32_t g_pm_tmr_blk = 0;   // ACPI PM Timer block (I/O port)
 static uint8_t g_pm_tmr_len = 0;    // PM Timer block length
 static bool g_rsdp_logged = false;
 
-
 // Sleep enable bit
 #define ACPI_SLP_EN (1 << 13)
 
@@ -256,12 +255,12 @@ void acpi_init()
     // Find RSDP
     AcpiRsdp *rsdp = find_rsdp();
     if (!rsdp) {
-        DEBUG_WARN("acpi: rsdp not found");
+        KLOG(LogModule::Hw, LogLevel::Warn, "acpi: rsdp not found");
         return;
     }
 
     if (!g_rsdp_logged) {
-        BOOT_LOG("ACPI RSDP at %p", rsdp);
+        BOOT_LOG("acpi RSDP at %p", rsdp);
         g_rsdp_logged = true;
     }
 
@@ -283,7 +282,7 @@ void acpi_init()
 
     AcpiSdtHeader *rsdt = reinterpret_cast<AcpiSdtHeader *>(vmm_phys_to_virt(rsdt_phys));
     if (!sdt_checksum_valid(rsdt)) {
-        DEBUG_ERROR("acpi: rsdt checksum failed");
+        KLOG(LogModule::Hw, LogLevel::Error, "acpi: rsdt checksum failed");
         return;
     }
 
@@ -330,12 +329,12 @@ void acpi_init()
             }
 
             acpi_available = true;
-            DEBUG_SUCCESS("ACPI ready (PM1a=0x%x, Reset=0x%lx)", pm1a_cnt, g_reset_reg.address);
+            KLOG(LogModule::Hw, LogLevel::Info, "acpi ready (PM1a=0x%x, reset=0x%lx)", pm1a_cnt, g_reset_reg.address);
             return;
         }
     }
 
-    DEBUG_WARN("acpi: fadt not found");
+    KLOG(LogModule::Hw, LogLevel::Warn, "acpi: fadt not found");
 }
 
 bool acpi_is_available()
@@ -359,7 +358,7 @@ bool acpi_reboot()
     if (!acpi_available || g_reset_reg.address == 0)
         return false;
 
-    DEBUG_INFO("acpi: attempting hardware reset via 0x%lx...", g_reset_reg.address);
+    KLOG(LogModule::Hw, LogLevel::Info, "acpi: attempting hardware reset via 0x%lx", g_reset_reg.address);
     asm volatile("cli");
 
     if (g_reset_reg.address_space == 1) { // System I/O
@@ -380,7 +379,7 @@ bool acpi_reboot()
 
 bool acpi_poweroff()
 {
-    DEBUG_INFO("acpi: starting shutdown sequence...");
+    KLOG(LogModule::Hw, LogLevel::Info, "acpi: starting shutdown sequence");
 
     if (acpi_available && pm1a_cnt != 0) {
         asm volatile("cli");
@@ -426,7 +425,7 @@ bool acpi_poweroff()
         }
     }
 
-    DEBUG_WARN("acpi: fallback to virtual machine shutdown ports...");
+    KLOG(LogModule::Hw, LogLevel::Warn, "acpi: fallback to virtual machine shutdown ports");
 
     outw(QEMU_SHUTDOWN_PORT, QEMU_SHUTDOWN_VALUE);
     io_wait();

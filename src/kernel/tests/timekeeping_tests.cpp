@@ -101,7 +101,8 @@ KTEST(timekeeping_tier_report)
     if (is_tsc)
         KTEST_EXPECT(timer_tsc_freq_hz() != 0);
 
-    DEBUG_INFO("ktest timekeeping: tier=%s tsc_source=%d tsc_freq_hz=%llu", name, is_tsc ? 1 : 0, timer_tsc_freq_hz());
+    KLOG(LogModule::Kernel, LogLevel::Info, "ktest timekeeping: tier=%s tsc_source=%d tsc_freq_hz=%llu", name,
+         is_tsc ? 1 : 0, timer_tsc_freq_hz());
 }
 
 KTEST(timekeeping_ordered_read_sane)

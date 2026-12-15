@@ -7,19 +7,18 @@
 #include "string.h"
 #include "unistd.h"
 
-static const char *level_mark(LogLevel level)
+static const char *level_name(LogLevel level)
 {
     switch (level) {
         case LOG_LEVEL_TRACE:
-            return "[.]";
-        case LOG_LEVEL_INFO:
-            return "[i]";
+            return "debug";
         case LOG_LEVEL_WARN:
-            return "[!]";
+            return "warning";
         case LOG_LEVEL_ERROR:
-            return "[-]";
+            return "error";
+        case LOG_LEVEL_INFO:
         default:
-            return "[i]";
+            return NULL;
     }
 }
 
@@ -35,10 +34,11 @@ void log_vmessage(LogLevel level, const char *scope, const char *fmt, va_list ap
     uint64_t seconds = ticks / 1000;
     uint64_t millis = ticks % 1000;
 
+    const char *severity = level_name(level);
     char line[896];
-    int line_len = snprintf(line, sizeof(line), "[%llu.%03llu] %-4s %s %s",
-                            (unsigned long long)seconds, (unsigned long long)millis, resolved_scope,
-                            level_mark(level), message);
+    int line_len =
+        snprintf(line, sizeof(line), "[%llu.%03llu] %s: %s%s%s", (unsigned long long)seconds,
+                 (unsigned long long)millis, resolved_scope, severity ? severity : "", severity ? ": " : "", message);
     if (line_len <= 0)
         return;
 

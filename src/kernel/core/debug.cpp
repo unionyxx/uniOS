@@ -128,15 +128,6 @@ static void fb_puts(const char *s)
 
 typedef void (*LogSinkFn)(char c, void *ctx);
 
-static void emit_module_name(LogSinkFn sink, void *ctx, const char *module_name)
-{
-    size_t len = kstring::strlen(module_name);
-    while (*module_name)
-        sink(*module_name++, ctx);
-    for (; len < 4; ++len)
-        sink(' ', ctx);
-}
-
 struct BufferSink
 {
     char *data;
@@ -150,6 +141,12 @@ static void sink_char(char c, void *ctx)
     if (sink->length + 1 >= sink->capacity)
         return;
     sink->data[sink->length++] = c;
+}
+
+static void sink_string(const char *text, BufferSink *sink)
+{
+    while (*text)
+        sink_char(*text++, sink);
 }
 
 static void format_uint_to_sink(uint64_t num, int base, int width, LogSinkFn sink, void *ctx)
@@ -291,7 +288,7 @@ static void debug_sink_char(char c, void *)
     debug_putchar(c);
 }
 
-const char *log_module_name(LogModule mod)
+static const char *log_module_name(LogModule mod)
 {
     switch (mod) {
         case LogModule::Kernel:
@@ -314,6 +311,12 @@ const char *log_module_name(LogModule mod)
             return "boot";
         case LogModule::Hw:
             return "hw";
+        case LogModule::Audio:
+            return "audio";
+        case LogModule::Storage:
+            return "storage";
+        case LogModule::Pci:
+            return "pci";
         case LogModule::All:
         default:
             return "all";
@@ -346,123 +349,74 @@ void kprintf_color(uint32_t color, const char *fmt, ...)
     spinlock_release_irqrestore(&g_debug_lock, flags);
 }
 
-void klog(LogModule mod, LogLevel level, const char *, const char *fmt, ...)
+static const char *log_level_name(LogLevel level)
 {
-    if (g_boot_quiet && level < LogLevel::Warn)
+    switch (level) {
+        case LogLevel::Trace:
+            return "debug";
+        case LogLevel::Notice:
+            return "notice";
+        case LogLevel::Warn:
+            return "warning";
+        case LogLevel::Error:
+            return "error";
+        case LogLevel::Fatal:
+            return "fatal";
+        case LogLevel::Info:
+        default:
+            return nullptr;
+    }
+}
+
+void klog(LogModule mod, LogLevel level, const char *fmt, ...)
+{
+    if (g_boot_quiet && level < LogLevel::Notice)
         return;
     if (level < g_log_min_level || !(static_cast<uint32_t>(mod) & g_log_module_mask))
         return;
 
     uint64_t flags = spinlock_acquire_irqsave(&g_debug_lock);
-
-    uint64_t ticks = timer_get_ticks();
-    uint64_t s = ticks / 1000;
-    uint64_t m = ticks % 1000;
-
-    char time_str[16];
-    int ti = 0;
-    char s_buf[16];
-    int si = 0;
-    uint64_t st = s;
-    if (st == 0)
-        s_buf[si++] = '0';
-    while (st > 0) {
-        s_buf[si++] = '0' + (st % 10);
-        st /= 10;
-    }
-    while (si > 0)
-        time_str[ti++] = s_buf[--si];
-
-    time_str[ti++] = '.';
-    time_str[ti++] = '0' + (static_cast<char>(m / 100) % 10);
-    time_str[ti++] = '0' + (static_cast<char>(m / 10) % 10);
-    time_str[ti++] = '0' + (static_cast<char>(m % 10));
-    time_str[ti] = '\0';
-
-    const char *level_mark = "[i]";
-    uint32_t tag_color = g_theme->accent;
-
-    switch (level) {
-        case LogLevel::Error:
-        case LogLevel::Fatal:
-            level_mark = "[-]";
-            tag_color = g_theme->btn_close;
-            break;
-        case LogLevel::Warn:
-            level_mark = "[!]";
-            tag_color = g_theme->btn_minimize;
-            break;
-        case LogLevel::Success:
-            level_mark = "[+]";
-            tag_color = g_theme->btn_maximize;
-            break;
-        case LogLevel::Trace:
-            level_mark = "[.]";
-            tag_color = g_theme->text_dim;
-            break;
-        default:
-            break;
+    const uint64_t ticks = timer_get_ticks();
+    const char *level_name = log_level_name(level);
+    char line[640];
+    BufferSink out = {line, sizeof(line), 0};
+    sink_char('[', &out);
+    format_uint_to_sink(ticks / 1000, 10, 0, sink_char, &out);
+    sink_char('.', &out);
+    format_uint_to_sink(ticks % 1000, 10, 3, sink_char, &out);
+    sink_string("] ", &out);
+    sink_string(log_module_name(mod), &out);
+    sink_string(": ", &out);
+    if (level_name) {
+        sink_string(level_name, &out);
+        sink_string(": ", &out);
     }
 
-    const char *module_name = log_module_name(mod);
-    char buffer[512];
     va_list args;
     va_start(args, fmt);
-    size_t bi = kvformat_to_buffer(buffer, sizeof(buffer), fmt, args);
-    if (bi > 0 && buffer[bi - 1] != '\n' && bi + 1 < sizeof(buffer))
-        buffer[bi++] = '\n';
-    buffer[bi] = '\0';
+    out.length += kvformat_to_buffer(line + out.length, sizeof(line) - out.length - 1, fmt, args);
     va_end(args);
+    if (out.length == 0 || line[out.length - 1] != '\n')
+        sink_char('\n', &out);
+    line[out.length] = '\0';
 
-    klog_push_str("[");
-    klog_push_str(time_str);
-    klog_push_str("] ");
-    char module_buf[8] = {};
-    BufferSink module_sink = {module_buf, sizeof(module_buf), 0};
-    emit_module_name(sink_char, &module_sink, module_name);
-    module_buf[module_sink.length] = '\0';
-    klog_push_str(module_buf);
-    klog_push_str(" ");
-    klog_push_str(level_mark);
-    klog_push_str(" ");
-    klog_push_str(buffer);
-
-    serial_putc('[');
-    serial_puts(time_str);
-    serial_puts("] ");
-    emit_module_name([](char c, void *) { serial_putc(c); }, nullptr, module_name);
-    serial_putc(' ');
-    serial_puts(level_mark);
-    serial_putc(' ');
-    serial_puts(buffer);
+    klog_push_str(line);
+    serial_puts(line);
 
     if (g_boot_framebuffer_logging && level >= LogLevel::Info) {
         uint32_t old_color = g_current_color;
-
-        g_current_color = g_theme->text_dim;
-        fb_putchar('[');
-        fb_puts(time_str);
-        fb_puts("] ");
-
-        g_current_color = g_theme->text_dim;
-        emit_module_name([](char c, void *) { fb_putchar(c); }, nullptr, module_name);
-        fb_putchar(' ');
-
-        g_current_color = tag_color;
-        fb_puts(level_mark);
-
-        g_current_color = g_theme->text_dim;
-        fb_putchar(' ');
-
-        g_current_color = g_theme->text_primary;
-        fb_puts(buffer);
-
+        uint32_t color = g_theme->text_primary;
+        if (level == LogLevel::Warn)
+            color = g_theme->btn_minimize;
+        else if (level >= LogLevel::Error)
+            color = g_theme->btn_close;
+        g_current_color = color;
+        fb_puts(line);
         g_current_color = old_color;
-    }
 
-    // Present the message: copy the backbuffer dirty region to the screen in
-    // one write-combined-friendly pass instead of per-glyph VRAM blits.
-    gfx_swap_buffers();
+        // Copy the completed record to the screen in one pass.
+        gfx_swap_buffers();
+    }
     spinlock_release_irqrestore(&g_debug_lock, flags);
 }
 
@@ -500,36 +454,36 @@ extern "C" void debug_dump_pte(uint64_t *pml4, uint64_t vaddr)
 
     uint64_t pml4e = pml4[pml4_idx];
     if (!(pml4e & 1)) {
-        kprintf("  PML4E not present!\n");
+        kprintf("  PML4E not present\n");
         return;
     }
 
     uint64_t *pdpt = reinterpret_cast<uint64_t *>(vmm_phys_to_virt(pml4e & 0x000FFFFFFFFFF000ULL));
     uint64_t pdpte = pdpt[pdpt_idx];
     if (!(pdpte & 1)) {
-        kprintf("  PDPTE not present!\n");
+        kprintf("  PDPTE not present\n");
         return;
     }
     if (pdpte & (1 << 7)) {
-        kprintf("  1GB page, PCD=%d PWT=%d\n", !!(pdpte & (1 << 4)), !!(pdpte & (1 << 3)));
+        kprintf("  1 GiB page: PCD=%d PWT=%d\n", !!(pdpte & (1 << 4)), !!(pdpte & (1 << 3)));
         return;
     }
 
     uint64_t *pd = reinterpret_cast<uint64_t *>(vmm_phys_to_virt(pdpte & 0x000FFFFFFFFFF000ULL));
     uint64_t pde = pd[pd_idx];
     if (!(pde & 1)) {
-        kprintf("  PDE not present!\n");
+        kprintf("  PDE not present\n");
         return;
     }
     if (pde & (1 << 7)) {
-        kprintf("  2MB page, PCD=%d PWT=%d PAT=%d\n", !!(pde & (1 << 4)), !!(pde & (1 << 3)), !!(pde & (1 << 12)));
+        kprintf("  2 MiB page: PCD=%d PWT=%d PAT=%d\n", !!(pde & (1 << 4)), !!(pde & (1 << 3)), !!(pde & (1 << 12)));
         return;
     }
 
     uint64_t *pt = reinterpret_cast<uint64_t *>(vmm_phys_to_virt(pde & 0x000FFFFFFFFFF000ULL));
     uint64_t pte = pt[pt_idx];
     if (!(pte & 1)) {
-        kprintf("  PTE not present!\n");
+        kprintf("  PTE not present\n");
         return;
     }
 
@@ -544,8 +498,8 @@ extern "C" void debug_dump_pte(uint64_t *pml4, uint64_t vaddr)
     uint64_t pat_msr = rdmsr(0x277);
     uint8_t mem_type = (pat_msr >> (pat_index * 8)) & 0x07;
 
-    const char *type_names[] = {"UC", "WC", "??", "??", "WT", "WP", "WB", "UC-"};
-    kprintf("  PAT Index=%d, Memory type: %s (%d)\n", pat_index, type_names[mem_type], mem_type);
+    const char *type_names[] = {"UC", "WC", "reserved", "reserved", "WT", "WP", "WB", "UC-"};
+    kprintf("  PAT index=%d, memory type=%s (%d)\n", pat_index, type_names[mem_type], mem_type);
 }
 
 void debug_print_stack_trace()
@@ -557,14 +511,12 @@ void debug_print_stack_trace()
     };
     StackFrame *stack;
     asm("mov %%rbp, %0" : "=r"(stack));
-    kprintf_color(g_theme->text_primary, "\nStack Trace:\n");
+    kprintf_color(g_theme->text_primary, "\nstack trace:\n");
     int depth = 0;
     while (stack && depth < 20) {
         if (reinterpret_cast<uint64_t>(stack) < 0xFFFF800000000000)
             break;
-        kprintf_color(g_theme->text_primary, "[");
-        kprintf_color(g_theme->accent, "%d", depth);
-        kprintf_color(g_theme->text_primary, "] RIP: ");
+        kprintf_color(g_theme->text_dim, "  #%d ", depth);
         kprintf_color(g_theme->accent, "0x%lx\n", stack->rip);
         stack = stack->rbp;
         depth++;

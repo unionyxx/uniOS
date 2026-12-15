@@ -42,8 +42,8 @@ static void rtl8139_read_mac()
     g_rtl8139.mac[3] = (mac0 >> 24) & 0xFF;
     g_rtl8139.mac[4] = mac4 & 0xFF;
     g_rtl8139.mac[5] = (mac4 >> 8) & 0xFF;
-    DEBUG_INFO("rtl8139: mAC %02x:%02x:%02x:%02x:%02x:%02x", g_rtl8139.mac[0], g_rtl8139.mac[1], g_rtl8139.mac[2],
-               g_rtl8139.mac[3], g_rtl8139.mac[4], g_rtl8139.mac[5]);
+    KLOG(LogModule::Net, LogLevel::Info, "rtl8139: MAC %02x:%02x:%02x:%02x:%02x:%02x", g_rtl8139.mac[0],
+         g_rtl8139.mac[1], g_rtl8139.mac[2], g_rtl8139.mac[3], g_rtl8139.mac[4], g_rtl8139.mac[5]);
 }
 
 bool rtl8139_available()
@@ -55,7 +55,7 @@ bool rtl8139_init()
 {
     if (g_rtl8139.initialized)
         return true;
-    DEBUG_INFO("rtl8139: scanning for Realtek NIC...");
+    KLOG(LogModule::Net, LogLevel::Info, "rtl8139: scanning for Realtek NIC");
     PciDevice nic;
     bool found = false;
     for (uint16_t b = 0; b < 256 && !found; b++) {
@@ -79,7 +79,8 @@ bool rtl8139_init()
                            0,
                            pci_config_read8(b, d, f, PCI_INTERRUPT_LINE)};
                     found = true;
-                    DEBUG_INFO("rtl8139: found NIC %04x:%04x at %d:%d.%d", RTL8139_VENDOR_ID, dev_id, b, d, f);
+                    KLOG(LogModule::Net, LogLevel::Info, "rtl8139: found NIC %04x:%04x at %d:%d.%d", RTL8139_VENDOR_ID,
+                         dev_id, b, d, f);
                 }
             }
         }
@@ -105,7 +106,7 @@ bool rtl8139_init()
     // the DMA-window kernel VA, not the HHDM mapping.
     const DMAAllocation rx_dma = vmm_alloc_dma_with_flags(3, PTE_UC | VMM_DMA_32BIT);
     if (!rx_dma.phys) {
-        DEBUG_ERROR("rtl8139: rX allocation failed");
+        KLOG(LogModule::Net, LogLevel::Error, "rtl8139: RX allocation failed");
         return false;
     }
     g_rtl8139.rx_buffer = reinterpret_cast<uint8_t *>(rx_dma.virt);
@@ -116,7 +117,7 @@ bool rtl8139_init()
     for (int i = 0; i < 4; i++) {
         const DMAAllocation tx_dma = vmm_alloc_dma_with_flags(1, PTE_UC | VMM_DMA_32BIT);
         if (!tx_dma.phys) {
-            DEBUG_ERROR("rtl8139: tX %d allocation failed", i);
+            KLOG(LogModule::Net, LogLevel::Error, "rtl8139: TX %d allocation failed", i);
             return false;
         }
         g_rtl8139.tx_buffers[i] = reinterpret_cast<uint8_t *>(tx_dma.virt);
@@ -129,7 +130,7 @@ bool rtl8139_init()
     rtl_outb(RTL_REG_CMD, RTL_CMD_TE | RTL_CMD_RE);
     g_rtl8139.link_up = true;
     g_rtl8139.initialized = true;
-    DEBUG_INFO("rtl8139: initialized");
+    KLOG(LogModule::Net, LogLevel::Info, "rtl8139: initialized");
     return true;
 }
 

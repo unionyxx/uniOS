@@ -262,7 +262,7 @@ void wm_commit_windows(Registry *registry)
                         if (actual_shm_size != static_cast<uint64_t>(-1) && required_bytes <= actual_shm_size) {
                             size_change_valid = true;
                         } else {
-                            LOG_WARN("wm", "Sanitizer blocked out-of-bounds SystemV size adjustment.");
+                            LOG_WARN("wm", "sanitizer blocked out-of-bounds SystemV size adjustment");
                         }
                     } else {
                         // Modern memfd Backed Graphics Pipeline
@@ -287,7 +287,7 @@ void wm_commit_windows(Registry *registry)
                             w.buffer_map_size = static_cast<size_t>(req_size);
                             size_change_valid = true;
                         } else {
-                            LOG_WARN("wm", "Sanitizer blocked invalid memfd mmap dimension growth.");
+                            LOG_WARN("wm", "sanitizer blocked invalid memfd mmap dimension growth");
                         }
                     }
 

@@ -118,7 +118,7 @@ void musicplayer_draw(App *app, Surface *canvas)
     bool seek_usable = snap.info_valid && snap.info.data_size > 0 && snap.info.data_size <= 0xFFFFFFFFu;
     if (snap.info_valid && snap.info.data_size > 0xFFFFFFFFu && !st->seek_too_large_logged) {
         st->seek_too_large_logged = true;
-        LOG_INFO("musicplayer", "seek disabled: track too large");
+        LOG_WARN("musicplayer", "seek disabled: track too large");
     }
 
     // Format line (or the no-card notice: without a card there is no
@@ -421,7 +421,7 @@ extern "C" int main(int argc, char **argv)
         return 1;
     st.last_seen_played = ~(uint64_t)0;
     if (!media_player_has_card(st.player))
-        LOG_INFO("musicplayer", "no audio device detected");
+        LOG_WARN("musicplayer", "no audio device detected");
 
     if (open_path) {
         LOG_INFO("musicplayer", "open request: %s", open_path);

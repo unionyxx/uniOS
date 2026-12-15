@@ -196,7 +196,7 @@ void timekeeping_init()
 
     g_tsc_freq = timer_tsc_freq_hz();
     if (g_tsc_freq == 0) {
-        BOOT_WARN("Timekeeping: TSC frequency uncalibrated; tick-derived fallback tier");
+        BOOT_WARN("timekeeping: TSC frequency uncalibrated; tick-derived fallback tier");
         set_tier(TimekeepingTier::TickFallback);
         return;
     }
@@ -204,7 +204,7 @@ void timekeeping_init()
         // Decision 2 tier (c): the TSC is not the clock. Tick-derived ns is
         // monotonic and correct for this API; the HPET-global upgrade lands
         // with phase-3 ns-based sleeps.
-        BOOT_LOG("Timekeeping: no invariant TSC; tick-derived fallback tier");
+        BOOT_LOG("timekeeping: no invariant TSC; tick-derived fallback tier");
         set_tier(TimekeepingTier::TickFallback);
         return;
     }
@@ -221,7 +221,7 @@ void timekeeping_init()
         // loud assumption instead of pretending verification happened.
         set_tier(TimekeepingTier::TscSynced);
         BOOT_WARN(
-            "Timekeeping: TSC sync unverifiable (no TSC_ADJUST, no PM timer); assuming firmware-synchronized TSC");
+            "timekeeping: TSC sync unverifiable (no TSC_ADJUST, no PM timer); assuming firmware-synchronized TSC");
     }
 
     // Register the BSP: it is the reference, so the sync check trivially
@@ -229,7 +229,7 @@ void timekeeping_init()
     // published by the next timer tick.
     timekeeping_note_cpu_online(cpu_get_local()->cpu_id);
 
-    BOOT_LOG("Timekeeping: tier=%s rdtscp=%d tsc=%llu.%03llu MHz pm_timer=%u", timekeeping_tier_name(),
+    BOOT_LOG("timekeeping: tier=%s rdtscp=%d tsc=%llu.%03llu MHz pm_timer=%u", timekeeping_tier_name(),
              has_rdtscp ? 1 : 0, g_tsc_freq / 1000000ULL, (g_tsc_freq / 1000ULL) % 1000ULL, g_pm_block);
 }
 
@@ -255,12 +255,12 @@ void timekeeping_note_cpu_online(uint32_t cpu_id)
                 correction < 0 ? 0ULL - static_cast<uint64_t>(correction) : static_cast<uint64_t>(correction);
             const uint64_t tolerance = (g_tsc_freq / 1000ULL) * kSyncToleranceMs;
             if (mag > tolerance) {
-                BOOT_WARN("Timekeeping: CPU%u TSC_ADJUST skew %s%llu cycles beyond tolerance; per-CPU-offset tier",
+                BOOT_WARN("timekeeping: CPU%u TSC_ADJUST skew %s%llu cycles beyond tolerance; per-CPU-offset tier",
                           cpu_id, correction < 0 ? "-" : "", mag);
                 set_tier(TimekeepingTier::TscOffsets);
             } else if (correction != 0) {
-                DEBUG_TRACE("Timekeeping: CPU%u TSC_ADJUST correction %s%llu cycles", cpu_id, correction < 0 ? "-" : "",
-                            mag);
+                KLOG(LogModule::Hw, LogLevel::Trace, "timekeeping: CPU%u TSC_ADJUST correction %s%llu cycles", cpu_id,
+                     correction < 0 ? "-" : "", mag);
             }
             __atomic_store_n(&g_tsc_offset[cpu_id], static_cast<uint64_t>(correction), __ATOMIC_RELEASE);
         }
@@ -271,7 +271,7 @@ void timekeeping_note_cpu_online(uint32_t cpu_id)
     // TscOffsets: the BSP owns the reference timeline (offset 0 by
     // definition); APs calibrate against the published PM-timer pair.
     if (cpu_id != 0 && !calibrate_offset_via_pm(cpu_id))
-        BOOT_WARN("Timekeeping: CPU%u offset calibration failed (no fresh PM-timer reference); keeping offset 0",
+        BOOT_WARN("timekeeping: CPU%u offset calibration failed (no fresh PM-timer reference); keeping offset 0",
                   cpu_id);
     g_cpu_noted[cpu_id] = true;
 }

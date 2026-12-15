@@ -20,7 +20,7 @@ void udp_init()
         sockets[i].bound = false;
         sockets[i].rx_ready = false;
     }
-    DEBUG_INFO("udp: layer initialized (%d sockets)", UDP_MAX_SOCKETS);
+    KLOG(LogModule::Net, LogLevel::Info, "udp: layer initialized (%d sockets)", UDP_MAX_SOCKETS);
 }
 
 // Pick an unused ephemeral source port so request/response over an unbound
@@ -101,7 +101,7 @@ void udp_receive(const void *data, uint16_t length, uint32_t src_ip, uint32_t ds
     // Validate the UDP checksum when present. RFC 768 permits a zero value
     // meaning "no checksum"; any non-zero value must match.
     if (hdr->checksum != 0 && udp_checksum(src_ip, dst_ip, data, udp_len) != 0) {
-        DEBUG_WARN("udp: bad checksum");
+        KLOG(LogModule::Net, LogLevel::Warn, "udp: bad checksum");
         return;
     }
 
@@ -208,14 +208,14 @@ bool udp_slot_in_use(int sock)
 bool udp_bind(int sock, uint16_t port)
 {
     if (sock < 0 || sock >= UDP_MAX_SOCKETS) {
-        DEBUG_ERROR("udp: bind failed, invalid socket %d", sock);
+        KLOG(LogModule::Net, LogLevel::Error, "udp: bind failed, invalid socket %d", sock);
         return false;
     }
 
     uint64_t flags = spinlock_acquire_irqsave(&udp_table_lock);
     if (!sockets[sock].in_use) {
         spinlock_release_irqrestore(&udp_table_lock, flags);
-        DEBUG_ERROR("udp: bind failed, invalid socket %d", sock);
+        KLOG(LogModule::Net, LogLevel::Error, "udp: bind failed, invalid socket %d", sock);
         return false;
     }
 
@@ -223,7 +223,7 @@ bool udp_bind(int sock, uint16_t port)
     for (int i = 0; i < UDP_MAX_SOCKETS; i++) {
         if (sockets[i].in_use && sockets[i].bound && sockets[i].port == port) {
             spinlock_release_irqrestore(&udp_table_lock, flags);
-            DEBUG_ERROR("udp: bind failed, port %d already in use by socket %d", port, i);
+            KLOG(LogModule::Net, LogLevel::Error, "udp: bind failed, port %d already in use by socket %d", port, i);
             return false;
         }
     }
@@ -232,7 +232,7 @@ bool udp_bind(int sock, uint16_t port)
     sockets[sock].bound = true;
     sockets[sock].rx_ready = false;
     spinlock_release_irqrestore(&udp_table_lock, flags);
-    DEBUG_INFO("udp: socket %d bound to port %d", sock, port);
+    KLOG(LogModule::Net, LogLevel::Info, "udp: socket %d bound to port %d", sock, port);
     return true;
 }
 

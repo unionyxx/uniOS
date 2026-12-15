@@ -31,7 +31,7 @@ extern "C" void __stack_chk_guard_init()
 
 extern "C" __attribute__((noreturn)) void __stack_chk_fail(void)
 {
-    panic("Stack smashing detected!");
+    panic("stack smashing detected");
     for (;;)
         asm volatile("hlt");
 }

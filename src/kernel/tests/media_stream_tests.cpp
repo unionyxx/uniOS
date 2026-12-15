@@ -125,7 +125,7 @@ KTEST(media_sound_stream_api)
         KTEST_EXPECT(!sound_stream_active());
         // The card-present branch ran: the smoke-audio suite matches this
         // marker to prove the sound assertions were not skipped.
-        DEBUG_SUCCESS("soundstream ktest: PASS");
+        KLOG(LogModule::Kernel, LogLevel::Info, "soundstream ktest: PASS");
     }
 }
 
@@ -207,7 +207,7 @@ KTEST(media_sound_stream_drain)
     KTEST_EXPECT(last_played <= payload + 0x8000u);
     free(pcm);
     if (closed && monotonic)
-        DEBUG_SUCCESS("sounddrain ktest: PASS");
+        KLOG(LogModule::Kernel, LogLevel::Info, "sounddrain ktest: PASS");
 }
 
 KTEST(media_sound_stream_mono_drain)
@@ -252,5 +252,5 @@ KTEST(media_sound_stream_mono_drain)
     KTEST_EXPECT(last_played <= payload + 0x8000u);
     free(pcm);
     if (closed && monotonic)
-        DEBUG_SUCCESS("soundmono ktest: PASS");
+        KLOG(LogModule::Kernel, LogLevel::Info, "soundmono ktest: PASS");
 }

@@ -45,7 +45,7 @@ bool pat_is_supported()
 [[gnu::target("no-sse")]] void pat_init()
 {
     if (!pat_is_supported()) {
-        DEBUG_WARN("PAT not supported by CPU");
+        KLOG(LogModule::Mem, LogLevel::Warn, "pat not supported by CPU");
         return;
     }
 
@@ -74,5 +74,5 @@ bool pat_is_supported()
 
     uint64_t verify_pat = rdmsr(IA32_PAT_MSR);
     if (pat_entry(verify_pat, 2) != PAT_WC)
-        DEBUG_WARN("PAT configuration verify failed for entry 2");
+        KLOG(LogModule::Mem, LogLevel::Warn, "pat configuration verify failed for entry 2");
 }

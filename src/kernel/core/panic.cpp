@@ -41,11 +41,11 @@ void panic_with_details(const char *message, const char *file, int line, const c
         gfx_clear(bg);
 
     kprintf("\n\n");
-    kprintf_color(alert, "!!! KERNEL PANIC !!!\n");
-    kprintf_color(dim, "--------------------------------------------------\n");
-    kprintf_color(text, "MSG: %s\n", message);
+    kprintf_color(alert, "KERNEL PANIC\n");
+    kprintf_color(dim, "kernel: ");
+    kprintf_color(text, "%s\n", message);
     if (file) {
-        kprintf_color(dim, "LOC: ");
+        kprintf_color(dim, "kernel: location: ");
         kprintf_color(accent, "%s:%d", file, line);
         if (func) {
             kprintf_color(dim, " in ");
@@ -53,10 +53,9 @@ void panic_with_details(const char *message, const char *file, int line, const c
         }
         kprintf("\n");
     }
-    kprintf_color(dim, "--------------------------------------------------\n");
 
     debug_print_stack_trace();
-    kprintf_color(text, "\nSystem halted.");
+    kprintf_color(text, "\nkernel: system halted\n");
     hcf();
 }
 
@@ -181,8 +180,7 @@ extern "C" void exception_handler(InterruptFrame *frame)
         if (queue_user_exception(frame, cr2, true))
             return;
 
-        kprintf_color(colors.alert, "\nEXCEPTION CAUGHT! (Page Fault)\n");
-        kprintf_color(colors.dim, "--------------------------------------------------\n");
+        kprintf_color(colors.alert, "\nUNHANDLED EXCEPTION (page fault)\n");
         kprintf_color(colors.text, "CR2: ");
         kprintf_color(colors.accent, "0x%016lx  ", cr2);
         kprintf_color(colors.text, "ERR: ");
@@ -193,8 +191,7 @@ extern "C" void exception_handler(InterruptFrame *frame)
         if (queue_user_exception(frame, 0, false))
             return;
 
-        kprintf_color(colors.alert, "\nEXCEPTION CAUGHT!\n");
-        kprintf_color(colors.dim, "--------------------------------------------------\n");
+        kprintf_color(colors.alert, "\nUNHANDLED EXCEPTION\n");
         kprintf_color(colors.text, "INT: ");
         kprintf_color(colors.accent, "0x%02lx  ", int_no);
         kprintf_color(colors.text, "ERR: ");
@@ -239,7 +236,6 @@ extern "C" void exception_handler(InterruptFrame *frame)
     kprintf_color(colors.text, "0x%04lx              ", frame->cs);
     kprintf_color(colors.dim, "FLG: ");
     kprintf_color(colors.text, "0x%08lx\n", frame->rflags);
-    kprintf_color(colors.dim, "--------------------------------------------------\n");
 
     debug_print_stack_trace();
     hcf();

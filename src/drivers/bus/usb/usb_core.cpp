@@ -92,7 +92,7 @@ static void usb_commit_hub_candidate(UsbDeviceInfo *dev, const HubInterfaceCandi
     dev->hub_endpoint = candidate.endpoint;
     dev->hub_max_packet = candidate.max_packet;
     dev->hub_interval = candidate.interval;
-    KLOG(LogModule::Usb, LogLevel::Info, "Found hub interface %d alt %d (Interrupt IN EP %d)", dev->hub_interface,
+    KLOG(LogModule::Usb, LogLevel::Info, "found hub interface %d alt %d (interrupt IN EP %d)", dev->hub_interface,
          dev->hub_alt_setting, dev->hub_endpoint);
 }
 
@@ -118,8 +118,8 @@ static void usb_commit_hid_candidate(UsbDeviceInfo *dev, const HidInterfaceCandi
         dev->kbd_mult = candidate.mult;
         dev->kbd_max_esit_payload = candidate.max_esit_payload;
         dev->kbd_is_boot = candidate.is_boot;
-        KLOG(LogModule::Usb, LogLevel::Info, "Found keyboard interface %d alt %d (Boot: %s, EP %d, Report %d bytes)",
-             dev->kbd_interface, dev->kbd_alt_setting, dev->kbd_is_boot ? "YES" : "NO", dev->kbd_endpoint,
+        KLOG(LogModule::Usb, LogLevel::Info, "found keyboard interface %d alt %d (boot: %s, EP %d, report %d bytes)",
+             dev->kbd_interface, dev->kbd_alt_setting, dev->kbd_is_boot ? "yes" : "no", dev->kbd_endpoint,
              dev->kbd_report_desc_length);
         return;
     }
@@ -140,8 +140,8 @@ static void usb_commit_hid_candidate(UsbDeviceInfo *dev, const HidInterfaceCandi
     dev->mouse_mult = candidate.mult;
     dev->mouse_max_esit_payload = candidate.max_esit_payload;
     dev->mouse_is_boot = candidate.is_boot;
-    KLOG(LogModule::Usb, LogLevel::Info, "Found mouse interface %d alt %d (Boot: %s, EP %d, Report %d bytes)",
-         dev->mouse_interface, dev->mouse_alt_setting, dev->mouse_is_boot ? "YES" : "NO", dev->mouse_endpoint,
+    KLOG(LogModule::Usb, LogLevel::Info, "found mouse interface %d alt %d (boot: %s, EP %d, report %d bytes)",
+         dev->mouse_interface, dev->mouse_alt_setting, dev->mouse_is_boot ? "yes" : "no", dev->mouse_endpoint,
          dev->mouse_report_desc_length);
 }
 
@@ -164,7 +164,7 @@ static void usb_commit_msc_candidate(UsbDeviceInfo *dev, const MassStorageInterf
     dev->msc_bulk_out_max_packet = candidate.bulk_out_max_packet;
     dev->msc_bulk_in_max_burst = candidate.bulk_in_max_burst;
     dev->msc_bulk_out_max_burst = candidate.bulk_out_max_burst;
-    KLOG(LogModule::Usb, LogLevel::Info, "Found mass-storage interface %d alt %d (Bulk IN EP %d, OUT EP %d)",
+    KLOG(LogModule::Usb, LogLevel::Info, "found mass-storage interface %d alt %d (bulk IN EP %d, OUT EP %d)",
          dev->msc_interface, dev->msc_alt_setting, dev->msc_bulk_in_endpoint, dev->msc_bulk_out_endpoint);
 }
 
@@ -195,7 +195,7 @@ static bool usb_parse_config(UsbDeviceInfo *dev, uint8_t *data, uint16_t length)
             last_endpoint = ParsedEndpointKind::None;
 
             auto *iface = reinterpret_cast<const UsbInterfaceDescriptor *>(&data[offset]);
-            KLOG(LogModule::Usb, LogLevel::Trace, "Interface %d alt %d: Class 0x%x, SubClass 0x%x, Protocol 0x%x",
+            KLOG(LogModule::Usb, LogLevel::Trace, "interface %d alt %d: class 0x%x, subclass 0x%x, protocol 0x%x",
                  iface->bInterfaceNumber, iface->bAlternateSetting, iface->bInterfaceClass, iface->bInterfaceSubClass,
                  iface->bInterfaceProtocol);
 
@@ -224,7 +224,7 @@ static bool usb_parse_config(UsbDeviceInfo *dev, uint8_t *data, uint16_t length)
             current_hid.report_desc_length = hid->wReportDescriptorLength;
         } else if (type == USB_DESC_ENDPOINT && len >= sizeof(UsbEndpointDescriptor)) {
             auto *ep = reinterpret_cast<const UsbEndpointDescriptor *>(&data[offset]);
-            KLOG(LogModule::Usb, LogLevel::Trace, "Endpoint 0x%x: Attr 0x%x, MaxPkt %d, Interval %d",
+            KLOG(LogModule::Usb, LogLevel::Trace, "endpoint 0x%x: attr 0x%x, max_packet %d, interval %d",
                  ep->bEndpointAddress, ep->bmAttributes, ep->wMaxPacketSize, ep->bInterval);
 
             last_endpoint = ParsedEndpointKind::None;
@@ -292,9 +292,9 @@ static bool usb_parse_config(UsbDeviceInfo *dev, uint8_t *data, uint16_t length)
 
 int usb_enumerate_device(uint8_t port, uint8_t parent_hub_slot, uint8_t parent_hub_port, uint8_t speed)
 {
-    KLOG(LogModule::Usb, LogLevel::Info, "Enumerating port %d...", port);
+    KLOG(LogModule::Usb, LogLevel::Info, "enumerating port %d", port);
     if (g_usb_device_count >= USB_MAX_DEVICES) {
-        KLOG(LogModule::Usb, LogLevel::Error, "Max devices reached");
+        KLOG(LogModule::Usb, LogLevel::Error, "max devices reached");
         return -1;
     }
 
@@ -313,7 +313,7 @@ int usb_enumerate_device(uint8_t port, uint8_t parent_hub_slot, uint8_t parent_h
     // For hub ports, the hub driver already did the reset.
     if (parent_hub_slot == 0) {
         if (!xhci_reset_port(port)) {
-            KLOG(LogModule::Usb, LogLevel::Error, "USB: Port %d reset failed", port);
+            KLOG(LogModule::Usb, LogLevel::Error, "port %d reset failed", port);
             return -1;
         }
         // Recovery time after reset (USB spec says 10ms, but some need more)
@@ -323,16 +323,16 @@ int usb_enumerate_device(uint8_t port, uint8_t parent_hub_slot, uint8_t parent_h
     }
 
     if (speed == 0) {
-        KLOG(LogModule::Usb, LogLevel::Error, "Invalid port speed");
+        KLOG(LogModule::Usb, LogLevel::Error, "invalid port speed");
         return -1;
     }
-    KLOG(LogModule::Usb, LogLevel::Trace, "Port speed: %d", speed);
+    KLOG(LogModule::Usb, LogLevel::Trace, "port speed: %d", speed);
     const int slot_id = xhci_enable_slot();
     if (slot_id < 0) {
-        KLOG(LogModule::Usb, LogLevel::Error, "Enable Slot failed");
+        KLOG(LogModule::Usb, LogLevel::Error, "enable slot failed");
         return -1;
     }
-    KLOG(LogModule::Usb, LogLevel::Trace, "Slot ID: %d", slot_id);
+    KLOG(LogModule::Usb, LogLevel::Trace, "slot id: %d", slot_id);
     // Address the device (with 1 retry for flaky hardware)
     bool addressed =
         xhci_address_device(static_cast<uint8_t>(slot_id), root_port, speed, parent_hub_slot, parent_hub_port);
@@ -343,7 +343,7 @@ int usb_enumerate_device(uint8_t port, uint8_t parent_hub_slot, uint8_t parent_h
     }
 
     if (!addressed) {
-        KLOG(LogModule::Usb, LogLevel::Error, "USB: Address Device failed for Slot %d (Port %d)", slot_id, port);
+        KLOG(LogModule::Usb, LogLevel::Error, "address device failed for slot %d (port %d)", slot_id, port);
         xhci_disable_slot(static_cast<uint8_t>(slot_id));
         return -1;
     }
@@ -359,7 +359,7 @@ int usb_enumerate_device(uint8_t port, uint8_t parent_hub_slot, uint8_t parent_h
         got_desc = usb_get_device_descriptor(static_cast<uint8_t>(slot_id), &dev_desc, 8);
     }
     if (!got_desc) {
-        KLOG(LogModule::Usb, LogLevel::Error, "USB: Get Device Descriptor (8 bytes) failed (Slot %d)", slot_id);
+        KLOG(LogModule::Usb, LogLevel::Error, "get device descriptor (8 bytes) failed (slot %d)", slot_id);
         xhci_disable_slot(static_cast<uint8_t>(slot_id));
         return -1;
     }
@@ -371,7 +371,7 @@ int usb_enumerate_device(uint8_t port, uint8_t parent_hub_slot, uint8_t parent_h
     // Now safe to fetch the full descriptor
     got_desc = usb_get_device_descriptor(static_cast<uint8_t>(slot_id), &dev_desc, sizeof(dev_desc));
     if (!got_desc) {
-        KLOG(LogModule::Usb, LogLevel::Error, "USB: Get Full Device Descriptor failed (Slot %d)", slot_id);
+        KLOG(LogModule::Usb, LogLevel::Error, "get full device descriptor failed (slot %d)", slot_id);
         xhci_disable_slot(static_cast<uint8_t>(slot_id));
         return -1;
     }
@@ -384,7 +384,7 @@ int usb_enumerate_device(uint8_t port, uint8_t parent_hub_slot, uint8_t parent_h
         }
     }
     if (dev_idx == -1) {
-        KLOG(LogModule::Usb, LogLevel::Error, "Max devices reached (no free slots)");
+        KLOG(LogModule::Usb, LogLevel::Error, "max devices reached (no free slots)");
         return -1;
     }
 
@@ -403,12 +403,12 @@ int usb_enumerate_device(uint8_t port, uint8_t parent_hub_slot, uint8_t parent_h
     dev->device_protocol = dev_desc.bDeviceProtocol;
 
     KLOG(LogModule::Usb, LogLevel::Info,
-         "Device Descriptor: Class 0x%x, SubClass 0x%x, Protocol 0x%x, Vendor 0x%x, Product 0x%x", dev->device_class,
+         "device descriptor: class 0x%x, subclass 0x%x, protocol 0x%x, vendor 0x%x, product 0x%x", dev->device_class,
          dev->device_subclass, dev->device_protocol, dev->vendor_id, dev->product_id);
 
     uint8_t config_header[9];
     if (!usb_get_config_descriptor(slot_id, 0, config_header, 9)) {
-        KLOG(LogModule::Usb, LogLevel::Error, "Get Config Header failed");
+        KLOG(LogModule::Usb, LogLevel::Error, "get config header failed");
         xhci_disable_slot(slot_id);
         return -1;
     }
@@ -420,7 +420,7 @@ int usb_enumerate_device(uint8_t port, uint8_t parent_hub_slot, uint8_t parent_h
         return -1;
     }
     if (!usb_get_config_descriptor(slot_id, 0, full_config.get(), total_length)) {
-        KLOG(LogModule::Usb, LogLevel::Error, "Get Full Config failed");
+        KLOG(LogModule::Usb, LogLevel::Error, "get full config failed");
         xhci_disable_slot(slot_id);
         return -1;
     }
@@ -428,58 +428,58 @@ int usb_enumerate_device(uint8_t port, uint8_t parent_hub_slot, uint8_t parent_h
     dev->num_interfaces = cfg->bNumInterfaces;
     usb_parse_config(dev, full_config.get(), total_length);
     if (!usb_set_configuration(slot_id, dev->config_value)) {
-        KLOG(LogModule::Usb, LogLevel::Error, "USB: Set Configuration failed (Slot %d)", slot_id);
+        KLOG(LogModule::Usb, LogLevel::Error, "set configuration failed (slot %d)", slot_id);
         xhci_disable_slot(slot_id);
         return -1;
     }
-    KLOG(LogModule::Usb, LogLevel::Trace, "USB: Device configured (Slot %d)", slot_id);
+    KLOG(LogModule::Usb, LogLevel::Trace, "device configured (slot %d)", slot_id);
 
     if (dev->has_keyboard && dev->kbd_endpoint != 0) {
         if (dev->kbd_alt_setting != 0 && !usb_set_interface(slot_id, dev->kbd_interface, dev->kbd_alt_setting)) {
-            KLOG(LogModule::Usb, LogLevel::Error, "USB: Set keyboard interface %d alt %d failed (Slot %d)",
+            KLOG(LogModule::Usb, LogLevel::Error, "set keyboard interface %d alt %d failed (slot %d)",
                  dev->kbd_interface, dev->kbd_alt_setting, slot_id);
             dev->kbd_endpoint = 0;
         } else if (!xhci_configure_endpoint(slot_id, dev->kbd_endpoint, EP_TYPE_INTERRUPT_IN, dev->kbd_max_packet,
                                             dev->kbd_interval, dev->kbd_max_burst, dev->kbd_mult,
                                             dev->kbd_max_esit_payload)) {
-            KLOG(LogModule::Usb, LogLevel::Error, "USB: Configure keyboard endpoint failed (Slot %d, EP %d)", slot_id,
+            KLOG(LogModule::Usb, LogLevel::Error, "configure keyboard endpoint failed (slot %d, EP %d)", slot_id,
                  dev->kbd_endpoint);
             dev->kbd_endpoint = 0;
         } else {
-            KLOG(LogModule::Usb, LogLevel::Trace, "USB: Keyboard endpoint %d configured (Slot %d)", dev->kbd_endpoint,
+            KLOG(LogModule::Usb, LogLevel::Trace, "keyboard endpoint %d configured (slot %d)", dev->kbd_endpoint,
                  slot_id);
         }
     }
     if (dev->has_mouse && dev->mouse_endpoint != 0) {
         if (dev->mouse_alt_setting != 0 && !usb_set_interface(slot_id, dev->mouse_interface, dev->mouse_alt_setting)) {
-            KLOG(LogModule::Usb, LogLevel::Error, "USB: Set mouse interface %d alt %d failed (Slot %d)",
+            KLOG(LogModule::Usb, LogLevel::Error, "set mouse interface %d alt %d failed (slot %d)",
                  dev->mouse_interface, dev->mouse_alt_setting, slot_id);
             dev->mouse_endpoint = 0;
         } else if (!xhci_configure_endpoint(slot_id, dev->mouse_endpoint, EP_TYPE_INTERRUPT_IN, dev->mouse_max_packet,
                                             dev->mouse_interval, dev->mouse_max_burst, dev->mouse_mult,
                                             dev->mouse_max_esit_payload)) {
-            KLOG(LogModule::Usb, LogLevel::Error, "USB: Configure mouse endpoint failed (Slot %d, EP %d)", slot_id,
+            KLOG(LogModule::Usb, LogLevel::Error, "configure mouse endpoint failed (slot %d, EP %d)", slot_id,
                  dev->mouse_endpoint);
             dev->mouse_endpoint = 0;
         } else {
-            KLOG(LogModule::Usb, LogLevel::Trace, "USB: Mouse endpoint %d configured (Slot %d)", dev->mouse_endpoint,
+            KLOG(LogModule::Usb, LogLevel::Trace, "mouse endpoint %d configured (slot %d)", dev->mouse_endpoint,
                  slot_id);
         }
     }
     if (dev->has_mass_storage && dev->msc_bulk_in_endpoint != 0 && dev->msc_bulk_out_endpoint != 0) {
         if (dev->msc_alt_setting != 0 && !usb_set_interface(slot_id, dev->msc_interface, dev->msc_alt_setting)) {
-            KLOG(LogModule::Usb, LogLevel::Error, "USB: Set MSC interface %d alt %d failed (Slot %d)",
-                 dev->msc_interface, dev->msc_alt_setting, slot_id);
+            KLOG(LogModule::Usb, LogLevel::Error, "set MSC interface %d alt %d failed (slot %d)", dev->msc_interface,
+                 dev->msc_alt_setting, slot_id);
             dev->has_mass_storage = false;
         } else if (!xhci_configure_endpoint(slot_id, dev->msc_bulk_out_endpoint, EP_TYPE_BULK_OUT,
                                             dev->msc_bulk_out_max_packet, 0, dev->msc_bulk_out_max_burst) ||
                    !xhci_configure_endpoint(slot_id, dev->msc_bulk_in_endpoint, EP_TYPE_BULK_IN,
                                             dev->msc_bulk_in_max_packet, 0, dev->msc_bulk_in_max_burst)) {
-            KLOG(LogModule::Usb, LogLevel::Error, "USB: Configure MSC endpoints failed (Slot %d, IN %d, OUT %d)",
-                 slot_id, dev->msc_bulk_in_endpoint, dev->msc_bulk_out_endpoint);
+            KLOG(LogModule::Usb, LogLevel::Error, "configure MSC endpoints failed (slot %d, IN %d, OUT %d)", slot_id,
+                 dev->msc_bulk_in_endpoint, dev->msc_bulk_out_endpoint);
             dev->has_mass_storage = false;
         } else {
-            KLOG(LogModule::Usb, LogLevel::Trace, "USB: Mass-storage endpoints configured (Slot %d)", slot_id);
+            KLOG(LogModule::Usb, LogLevel::Trace, "mass-storage endpoints configured (slot %d)", slot_id);
         }
     }
     if (dev->has_hub && dev->hub_endpoint != 0) {
@@ -487,17 +487,16 @@ int usb_enumerate_device(uint8_t port, uint8_t parent_hub_slot, uint8_t parent_h
         // the device to the hub driver; submitting transfers to an
         // unconfigured endpoint fails with "EP Not Enabled" forever.
         if (dev->hub_alt_setting != 0 && !usb_set_interface(slot_id, dev->hub_interface, dev->hub_alt_setting)) {
-            KLOG(LogModule::Usb, LogLevel::Error, "USB: Set hub interface %d alt %d failed (Slot %d)",
-                 dev->hub_interface, dev->hub_alt_setting, slot_id);
+            KLOG(LogModule::Usb, LogLevel::Error, "set hub interface %d alt %d failed (slot %d)", dev->hub_interface,
+                 dev->hub_alt_setting, slot_id);
             dev->hub_endpoint = 0;
         } else if (!xhci_configure_endpoint(slot_id, dev->hub_endpoint, EP_TYPE_INTERRUPT_IN, dev->hub_max_packet,
                                             dev->hub_interval, 0, 0, dev->hub_max_packet)) {
-            KLOG(LogModule::Usb, LogLevel::Error, "USB: Configure hub endpoint failed (Slot %d, EP %d)", slot_id,
+            KLOG(LogModule::Usb, LogLevel::Error, "configure hub endpoint failed (slot %d, EP %d)", slot_id,
                  dev->hub_endpoint);
             dev->hub_endpoint = 0;
         } else {
-            KLOG(LogModule::Usb, LogLevel::Trace, "USB: Hub endpoint %d configured (Slot %d)", dev->hub_endpoint,
-                 slot_id);
+            KLOG(LogModule::Usb, LogLevel::Trace, "hub endpoint %d configured (slot %d)", dev->hub_endpoint, slot_id);
         }
     }
     dev->configured = true;
@@ -562,7 +561,7 @@ void usb_remove_device(uint8_t parent_hub_slot, uint8_t parent_hub_port)
     for (int i = 0; i < g_usb_device_count; i++) {
         if (g_usb_devices[i].parent_hub_slot == parent_hub_slot &&
             g_usb_devices[i].parent_hub_port == parent_hub_port && g_usb_devices[i].configured) {
-            KLOG(LogModule::Usb, LogLevel::Info, "Removing USB device from Hub %d Port %d", parent_hub_slot,
+            KLOG(LogModule::Usb, LogLevel::Info, "removing USB device from hub %d port %d", parent_hub_slot,
                  parent_hub_port);
             usb_hid_device_disconnected(&g_usb_devices[i]);
             usb_msc_device_disconnected(&g_usb_devices[i]);
@@ -661,7 +660,7 @@ static void usb_service_pass()
             if (connected) {
                 if (existing_idx != -1) {
                     // Force re-enumeration on change
-                    KLOG(LogModule::Usb, LogLevel::Info, "USB Port %d status changed while connected, re-enumerating",
+                    KLOG(LogModule::Usb, LogLevel::Info, "usb port %d status changed while connected, re-enumerating",
                          port);
                     usb_hid_device_disconnected(&g_usb_devices[existing_idx]);
                     usb_msc_device_disconnected(&g_usb_devices[existing_idx]);
@@ -671,7 +670,7 @@ static void usb_service_pass()
                 usb_enumerate_device(port);
             } else {
                 if (existing_idx != -1) {
-                    KLOG(LogModule::Usb, LogLevel::Info, "USB Device on port %d disconnected", port);
+                    KLOG(LogModule::Usb, LogLevel::Info, "usb device on port %d disconnected", port);
                     usb_hid_device_disconnected(&g_usb_devices[existing_idx]);
                     usb_msc_device_disconnected(&g_usb_devices[existing_idx]);
                     xhci_disable_slot(g_usb_devices[existing_idx].slot_id);
@@ -728,7 +727,7 @@ void usb_poll()
 
 static void usb_service_task()
 {
-    KLOG(LogModule::Usb, LogLevel::Info, "USB service task started");
+    KLOG(LogModule::Usb, LogLevel::Info, "usb service task started");
     Process *self = process_get_current();
     for (;;) {
         // Clear before the pass: a kick landing during the pass leaves the
@@ -762,7 +761,7 @@ void usb_start_service_task()
         return;
     Process *task = scheduler_create_task_deferred(usb_service_task, "UsbService");
     if (!task) {
-        KLOG(LogModule::Usb, LogLevel::Error, "USB: service task creation failed; staying in synchronous poll mode");
+        KLOG(LogModule::Usb, LogLevel::Error, "service task creation failed; staying in synchronous poll mode");
         return;
     }
     task->priority = 1;

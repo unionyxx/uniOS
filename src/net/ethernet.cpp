@@ -84,7 +84,7 @@ bool ethernet_send(const uint8_t *dst_mac, uint16_t ethertype, const void *data,
     if (eth_mac_is_zero(dst_mac))
         return false;
     if (length > ETH_DATA_LEN) {
-        DEBUG_WARN("ethernet: payload too large (%d > %d)", length, ETH_DATA_LEN);
+        KLOG(LogModule::Net, LogLevel::Warn, "ethernet: payload too large (%d > %d)", length, ETH_DATA_LEN);
         return false;
     }
 

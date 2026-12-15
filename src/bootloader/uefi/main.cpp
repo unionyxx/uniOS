@@ -439,7 +439,7 @@ static void console_write_hex(uint64_t value)
 
 static EFI_STATUS fail_status(const char *message, EFI_STATUS status)
 {
-    console_write("[UEFI] ");
+    console_write("meridian: error: ");
     console_write(message);
     console_write(" (status=");
     console_write_hex(status);
@@ -1796,7 +1796,7 @@ extern "C" EFI_STATUS EFIAPI efi_main(EFI_HANDLE image_handle, EFI_SYSTEM_TABLE 
     g_boot_services = system_table ? system_table->BootServices : nullptr;
     g_con_out = system_table ? system_table->ConOut : nullptr;
 
-    console_write_line("[UEFI] Meridian loader");
+    console_write_line("meridian: loader started");
 
     if (!system_table || !g_boot_services)
         return EFI_INVALID_PARAMETER;
@@ -1804,13 +1804,13 @@ extern "C" EFI_STATUS EFIAPI efi_main(EFI_HANDLE image_handle, EFI_SYSTEM_TABLE 
     if (g_boot_services->SetWatchdogTimer)
         g_boot_services->SetWatchdogTimer(0, 0, 0, nullptr);
 
-    console_write_line("[UEFI] opening EFI volume");
+    console_write_line("meridian: opening EFI volume");
     EFI_FILE_PROTOCOL *root = nullptr;
     EFI_STATUS status = open_root_volume(image_handle, &root);
     if (efi_error(status))
         return status;
 
-    console_write_line("[UEFI] reading KERNEL.ELF");
+    console_write_line("meridian: reading KERNEL.ELF");
     void *kernel_file = nullptr;
     UINTN kernel_file_size = 0;
     status = read_entire_file(root, k_kernel_path, &kernel_file, &kernel_file_size);
@@ -1819,7 +1819,7 @@ extern "C" EFI_STATUS EFIAPI efi_main(EFI_HANDLE image_handle, EFI_SYSTEM_TABLE 
         return status;
     }
 
-    console_write_line("[UEFI] reading UNIFS.IMG");
+    console_write_line("meridian: reading UNIFS.IMG");
     uint64_t module_phys_base = 0;
     uint64_t module_size = 0;
     status = read_file_to_pages(root, k_unifs_path, &module_phys_base, &module_size);
@@ -1835,7 +1835,7 @@ extern "C" EFI_STATUS EFIAPI efi_main(EFI_HANDLE image_handle, EFI_SYSTEM_TABLE 
     uint64_t framebuffer_size = 0;
     BootFramebuffer framebuffer = {};
     BootVideoMode mode = {};
-    console_write_line("[UEFI] locating framebuffer");
+    console_write_line("meridian: locating framebuffer");
     status = locate_framebuffer(&gop, &framebuffer_base, &framebuffer_size, &framebuffer, &mode);
     if (efi_error(status)) {
         g_boot_services->FreePool(kernel_file);
@@ -1843,7 +1843,7 @@ extern "C" EFI_STATUS EFIAPI efi_main(EFI_HANDLE image_handle, EFI_SYSTEM_TABLE 
         return status;
     }
 
-    console_write_line("[UEFI] loading kernel image");
+    console_write_line("meridian: loading kernel image");
     uint64_t kernel_entry = 0;
     uint64_t kernel_virt_base = 0;
     uint64_t kernel_phys_base = 0;
@@ -1856,7 +1856,7 @@ extern "C" EFI_STATUS EFIAPI efi_main(EFI_HANDLE image_handle, EFI_SYSTEM_TABLE 
         return status;
     }
 
-    console_write_line("[UEFI] allocating boot payload");
+    console_write_line("meridian: allocating boot payload");
     EFI_PHYSICAL_ADDRESS payload_phys = 0;
     status = g_boot_services->AllocatePages(AllocateAnyPages, EfiLoaderData, k_boot_payload_pages, &payload_phys);
     if (efi_error(status))
@@ -1889,13 +1889,13 @@ extern "C" EFI_STATUS EFIAPI efi_main(EFI_HANDLE image_handle, EFI_SYSTEM_TABLE 
     UINTN map_key = 0;
     UINTN descriptor_size = 0;
     UINT32 descriptor_version = 0;
-    console_write_line("[UEFI] fetching EFI memory map");
+    console_write_line("meridian: fetching EFI memory map");
     status =
         g_boot_services->GetMemoryMap(&memory_map_size, memory_map, &map_key, &descriptor_size, &descriptor_version);
     if (efi_error(status))
         return fail_status("failed to fetch EFI memory map", status);
 
-    console_write_line("[UEFI] sizing page tables");
+    console_write_line("meridian: sizing page tables");
     g_table_estimator.reset();
     if (!estimate_page_tables(&g_table_estimator, memory_map, memory_map_size, descriptor_size, framebuffer_base,
                               framebuffer_size, kernel_virt_base, kernel_image_size)) {
@@ -1911,7 +1911,7 @@ extern "C" EFI_STATUS EFIAPI efi_main(EFI_HANDLE image_handle, EFI_SYSTEM_TABLE 
 
     PageTables page_tables = {};
     bool exited_boot_services = false;
-    console_write_line("[UEFI] exiting boot services");
+    console_write_line("meridian: exiting boot services");
     for (int attempt = 0; attempt < 4; attempt++) {
         memory_map_size = k_memory_map_buffer_pages * k_page_size;
         status = g_boot_services->GetMemoryMap(&memory_map_size, memory_map, &map_key, &descriptor_size,

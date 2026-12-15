@@ -106,7 +106,7 @@ void boot_display_timing_init(uint64_t efi_system_table_addr, uint64_t firmware_
     s_boot_display_timing_valid = false;
 
     if (firmware_type != BOOT_FIRMWARE_UEFI64 || efi_system_table_addr == 0) {
-        DEBUG_TRACE("display timing handoff unavailable on non-UEFI boot");
+        KLOG(LogModule::Kernel, LogLevel::Trace, "display timing handoff unavailable on non-UEFI boot");
         return;
     }
 
@@ -116,11 +116,11 @@ void boot_display_timing_init(uint64_t efi_system_table_addr, uint64_t firmware_
         return;
     }
     if (!system_table->configuration_table || system_table->number_of_table_entries == 0) {
-        DEBUG_TRACE("display timing handoff unavailable: no EFI configuration table");
+        KLOG(LogModule::Kernel, LogLevel::Trace, "display timing handoff unavailable: no EFI configuration table");
         return;
     }
     if (system_table->number_of_table_entries > k_max_efi_config_table_entries) {
-        BOOT_WARN("Display: EFI system table entry count %llu is unreasonable, exact timing handoff unavailable",
+        BOOT_WARN("display: EFI system table entry count %llu is unreasonable, exact timing handoff unavailable",
                   (unsigned long long)system_table->number_of_table_entries);
         return;
     }
@@ -128,7 +128,7 @@ void boot_display_timing_init(uint64_t efi_system_table_addr, uint64_t firmware_
     const EfiConfigurationTable *config_tables =
         efi_ptr_to_kernel_ptr<EfiConfigurationTable>(reinterpret_cast<uint64_t>(system_table->configuration_table));
     if (!config_tables) {
-        BOOT_WARN("Display: EFI configuration table pointer is invalid, exact timing handoff unavailable");
+        BOOT_WARN("display: EFI configuration table pointer is invalid, exact timing handoff unavailable");
         return;
     }
 
@@ -137,28 +137,28 @@ void boot_display_timing_init(uint64_t efi_system_table_addr, uint64_t firmware_
         if (!efi_guid_equal(entry.vendor_guid, k_boot_display_timing_guid))
             continue;
         if (!entry.vendor_table) {
-            BOOT_WARN("Display: EFI exact timing handoff entry is present but empty");
+            BOOT_WARN("display: EFI exact timing handoff entry is present but empty");
             continue;
         }
 
         const BootDisplayTiming *timing =
             efi_ptr_to_kernel_ptr<BootDisplayTiming>(reinterpret_cast<uint64_t>(entry.vendor_table));
         if (!timing || !boot_display_timing_sane(*timing)) {
-            BOOT_WARN("Display: EFI exact timing handoff present but invalid");
+            BOOT_WARN("display: EFI exact timing handoff present but invalid");
             return;
         }
 
         s_boot_display_timing = *timing;
         s_boot_display_timing_valid = true;
         char frac_buf[4];
-        BOOT_LOG("Display: exact boot timing handoff found: %ux%u @ %u.%s Hz (pixel clock %u kHz, totals %ux%u%s)",
+        BOOT_LOG("display: exact boot timing handoff found: %ux%u @ %u.%s Hz (pixel clock %u kHz, totals %ux%u%s)",
                  timing->width, timing->height, timing->refresh_millihz / 1000u,
                  format_millihz_fraction(timing->refresh_millihz, frac_buf), timing->pixel_clock_khz, timing->h_total,
                  timing->v_total, timing->interlaced ? ", interlaced" : "");
         return;
     }
 
-    BOOT_LOG("Display: EFI exact timing handoff not published by boot stage");
+    BOOT_LOG("display: EFI exact timing handoff not published by boot stage");
 }
 
 bool boot_display_timing_get(BootDisplayTiming *out_timing)

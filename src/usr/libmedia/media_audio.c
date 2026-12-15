@@ -31,17 +31,17 @@ bool media_audio_probe(const void *data, size_t size, uint64_t file_size, struct
     const uint8_t *p = (const uint8_t *)data;
 
     if (size < WAV_PROBE_MIN) {
-        LOG_ERROR("media_audio", "size: buffer holds %llu bytes, the parser must read %u", (unsigned long long)size,
+        LOG_ERROR("media.audio", "size: buffer holds %llu bytes, the parser must read %u", (unsigned long long)size,
                   WAV_PROBE_MIN);
         return false;
     }
 
     if (!magic_is(p, "RIFF")) {
-        LOG_ERROR("media_audio", "riff: magic %02x%02x%02x%02x is not RIFF", p[0], p[1], p[2], p[3]);
+        LOG_ERROR("media.audio", "riff: magic %02x%02x%02x%02x is not RIFF", p[0], p[1], p[2], p[3]);
         return false;
     }
     if (!magic_is(p + 8, "WAVE")) {
-        LOG_ERROR("media_audio", "wave: magic %02x%02x%02x%02x is not WAVE", p[8], p[9], p[10], p[11]);
+        LOG_ERROR("media.audio", "wave: magic %02x%02x%02x%02x is not WAVE", p[8], p[9], p[10], p[11]);
         return false;
     }
 
@@ -63,7 +63,7 @@ bool media_audio_probe(const void *data, size_t size, uint64_t file_size, struct
         const uint32_t csz = rd_u32le(ch + 4);
         if (magic_is(ch, "fmt ")) {
             if (csz < WAV_FMT_BODY_BYTES || off + 8 + WAV_FMT_BODY_BYTES > size) {
-                LOG_ERROR("media_audio", "fmt: chunk holds %u bytes, the parser must read %u", csz, WAV_FMT_BODY_BYTES);
+                LOG_ERROR("media.audio", "fmt: chunk holds %u bytes, the parser must read %u", csz, WAV_FMT_BODY_BYTES);
                 return false;
             }
             audio_format = rd_u16le(ch + 8);
@@ -81,35 +81,35 @@ bool media_audio_probe(const void *data, size_t size, uint64_t file_size, struct
         off += 8 + (uint64_t)csz + (csz & 1);
     }
     if (!have_fmt) {
-        LOG_ERROR("media_audio", "fmt: no fmt chunk in the %llu-byte header window", (unsigned long long)size);
+        LOG_ERROR("media.audio", "fmt: no fmt chunk in the %llu-byte header window", (unsigned long long)size);
         return false;
     }
     if (!have_data) {
-        LOG_ERROR("media_audio", "data: no data chunk in the %llu-byte header window", (unsigned long long)size);
+        LOG_ERROR("media.audio", "data: no data chunk in the %llu-byte header window", (unsigned long long)size);
         return false;
     }
 
     if (audio_format != 1) {
-        LOG_ERROR("media_audio", "audio_format: %u is not PCM", audio_format);
+        LOG_ERROR("media.audio", "audio_format: %u is not PCM", audio_format);
         return false;
     }
     if (channels < 1 || channels > 2) {
-        LOG_ERROR("media_audio", "channels: %u is not mono or stereo", channels);
+        LOG_ERROR("media.audio", "channels: %u is not mono or stereo", channels);
         return false;
     }
     if (sample_rate < 8000 || sample_rate > 48000) {
-        LOG_ERROR("media_audio", "sample_rate: %u is outside 8000-48000 Hz", sample_rate);
+        LOG_ERROR("media.audio", "sample_rate: %u is outside 8000-48000 Hz", sample_rate);
         return false;
     }
     if (bits_per_sample != 16) {
-        LOG_ERROR("media_audio", "bits_per_sample: %u is not 16", bits_per_sample);
+        LOG_ERROR("media.audio", "bits_per_sample: %u is not 16", bits_per_sample);
         return false;
     }
 
     // data_size is attacker-controlled and the payload is not part of the
     // header window, so the bounds check runs against the file size.
     if (data_start + data_size > file_size) {
-        LOG_ERROR("media_audio", "data_size: %llu payload bytes at offset %llu run past the %llu-byte file",
+        LOG_ERROR("media.audio", "data_size: %llu payload bytes at offset %llu run past the %llu-byte file",
                   (unsigned long long)data_size, (unsigned long long)data_start, (unsigned long long)file_size);
         return false;
     }

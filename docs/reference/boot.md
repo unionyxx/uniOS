@@ -90,8 +90,10 @@ The kernel entry point `_start` is a C++ function (`src/kernel/core/kmain.cpp`) 
 
 ## Logging
 
-Kernel logs go through `klog()`: a 16 KiB ring buffer, serial always, and the framebuffer console when enabled. Format: `[seconds.mmm] [MODULE] [level] message`.
+Kernel and userspace logs use one record format: `[seconds.mmm] subsystem: message`. Informational records have no severity label. Other records insert `debug:`, `notice:`, `warning:`, `error:`, or `fatal:` before the message, as in `[1.245] net: warning: DHCP configuration failed`. `notice` marks noteworthy normal events such as self-test completion. Messages use concise diagnostic statements without decorative status symbols or trailing ellipses.
+
+Kernel logs go through `klog()`: a 16 KiB ring buffer, serial always, and the framebuffer console when enabled. Each record is formatted once and shared by all three sinks. Meridian uses the same subsystem-and-message style without a monotonic prefix.
 
 - Debug builds enable framebuffer logging and verbose boot logs after `debug_init`.
-- Release builds are quiet: only Warn and above pass.
+- Release builds are quiet: only notices and above pass.
 - `dmesg` in the shell reads the kernel log buffer; `SYS_SET_QUIET` toggles framebuffer logging at runtime (the window manager silences it after the first frame).

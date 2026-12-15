@@ -14,7 +14,7 @@ static uint16_t ip_id_counter = 0;
 void ipv4_init()
 {
     ip_id_counter = 0;
-    DEBUG_INFO("ipv4: layer initialized");
+    KLOG(LogModule::Net, LogLevel::Info, "ipv4: layer initialized");
 }
 
 uint16_t ipv4_checksum(const void *data, uint16_t length)
@@ -98,7 +98,7 @@ void ipv4_receive(const void *data, uint16_t length)
         reinterpret_cast<IPv4Header *>(header_copy)->checksum = 0;
 
         if (ipv4_checksum(header_copy, ihl) != orig_checksum) {
-            DEBUG_WARN("ipv4: bad checksum");
+            KLOG(LogModule::Net, LogLevel::Warn, "ipv4: bad checksum");
             return;
         }
     }
@@ -157,7 +157,7 @@ bool ipv4_send(uint32_t dst_ip, uint8_t protocol, const void *data, uint16_t len
     if ((!data && length > 0) || dst_ip == 0)
         return false;
     if (length > 1480) { // MTU - IP header
-        DEBUG_WARN("ipv4: payload too large");
+        KLOG(LogModule::Net, LogLevel::Warn, "ipv4: payload too large");
         return false;
     }
 

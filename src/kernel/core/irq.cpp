@@ -174,13 +174,15 @@ bool icr_wait_delivery_status_deadline(uint8_t vector, uint64_t tsc_budget, bool
             return true;
         if (tsc_budget != 0 && read_tsc() - start >= tsc_budget) {
             if (!*loud_logged) {
-                DEBUG_ERROR("APIC: ICR wait exceeded ~1ms TSC budget (vector %u, polls %u)", vector, i);
+                KLOG(LogModule::Kernel, LogLevel::Error,
+                     "apic: ICR wait exceeded ~1ms TSC budget (vector %u, polls %u)", vector, i);
                 *loud_logged = true;
             }
             return false;
         }
         if (!*loud_logged && tsc_budget == 0 && i > kIcrLoudPollIterations) {
-            DEBUG_ERROR("APIC: ICR wait stalled %u polls with no TSC budget (vector %u)", i, vector);
+            KLOG(LogModule::Kernel, LogLevel::Error, "apic: ICR wait stalled %u polls with no TSC budget (vector %u)",
+                 i, vector);
             *loud_logged = true;
         }
         asm volatile("pause");
@@ -313,7 +315,7 @@ void apic_timer_init(uint32_t frequency)
 
     uint64_t ticks_per_10ms = elapsed;
     if (!calibrated || ticks_per_10ms == 0) {
-        BOOT_WARN("APIC: PIT/PM-timer calibration failed, using fallback");
+        BOOT_WARN("apic: PIT/PM-timer calibration failed, using fallback");
         ticks_per_10ms = 100000; // 10 MHz fallback for a 10 ms window
     }
 
@@ -324,7 +326,7 @@ void apic_timer_init(uint32_t frequency)
         initcnt = 0xFFFFFFFFull;
 
     g_lapic_timer_initcnt = static_cast<uint32_t>(initcnt);
-    BOOT_LOG("APIC: timer calibrated (initcnt=%u)", g_lapic_timer_initcnt);
+    BOOT_LOG("apic: timer calibrated (initcnt=%u)", g_lapic_timer_initcnt);
 
     apic_timer_start_this_core(g_lapic_timer_initcnt);
     timer_set_frequency(frequency);
@@ -406,7 +408,7 @@ static void apic_force_xapic_mode()
     if ((base & kApicX2ApicEnable) == 0)
         return;
 
-    BOOT_WARN("APIC: x2APIC mode is enabled, attempting transition to xAPIC");
+    BOOT_WARN("apic: x2APIC mode is enabled, attempting transition to xAPIC");
 
     // Disable the APIC, clear x2APIC, then re-enable.
     base &= ~kApicGlobalEnable;
@@ -424,9 +426,9 @@ static void apic_force_xapic_mode()
     asm volatile("rdmsr" : "=a"(lo), "=d"(hi) : "c"(kIa32ApicBase));
     const uint64_t check = (static_cast<uint64_t>(hi) << 32) | lo;
     if (check & kApicX2ApicEnable)
-        BOOT_WARN("APIC: unable to leave x2APIC mode; MMIO APIC access may not function");
+        BOOT_WARN("apic: unable to leave x2APIC mode; MMIO APIC access may not function");
     else
-        BOOT_LOG("APIC: switched to xAPIC mode");
+        BOOT_LOG("apic: switched to xAPIC mode");
 }
 
 void apic_init()
@@ -442,9 +444,9 @@ void apic_init()
     if (madt) {
         if (madt->local_apic_address != 0) {
             lapic_phys = madt->local_apic_address;
-            BOOT_LOG("APIC: LAPIC base from MADT header: 0x%lx", lapic_phys);
+            BOOT_LOG("apic: LAPIC base from MADT header: 0x%lx", lapic_phys);
         } else {
-            BOOT_WARN("APIC: MADT LAPIC base is zero, falling back to default 0x%lx", k_default_lapic_phys);
+            BOOT_WARN("apic: MADT LAPIC base is zero, falling back to default 0x%lx", k_default_lapic_phys);
         }
 
         uint8_t *ptr = reinterpret_cast<uint8_t *>(madt) + sizeof(AcpiMadtHeader);
@@ -452,7 +454,7 @@ void apic_init()
         while (ptr + sizeof(AcpiMadtRecord) <= end) {
             auto *record = reinterpret_cast<AcpiMadtRecord *>(ptr);
             if (record->length < sizeof(AcpiMadtRecord) || ptr + record->length > end) {
-                BOOT_WARN("APIC: malformed MADT record type %u length %u", record->type, record->length);
+                BOOT_WARN("apic: malformed MADT record type %u length %u", record->type, record->length);
                 break;
             }
 
@@ -460,9 +462,9 @@ void apic_init()
                 if (record->length >= sizeof(AcpiMadtLapicAddressOverride)) {
                     auto *override_record = reinterpret_cast<AcpiMadtLapicAddressOverride *>(ptr);
                     lapic_phys = override_record->local_apic_address;
-                    BOOT_LOG("APIC: LAPIC base override from MADT: 0x%lx", lapic_phys);
+                    BOOT_LOG("apic: LAPIC base override from madt: 0x%lx", lapic_phys);
                 } else {
-                    BOOT_WARN("APIC: short MADT LAPIC address override record");
+                    BOOT_WARN("apic: short MADT LAPIC address override record");
                 }
                 break;
             }
@@ -470,19 +472,19 @@ void apic_init()
             ptr += record->length;
         }
     } else {
-        BOOT_WARN("APIC: MADT not found, using default LAPIC address 0xFEE00000");
+        BOOT_WARN("apic: MADT not found, using default LAPIC address 0xFEE00000");
     }
 
     g_lapic_base = vmm_map_mmio(lapic_phys, 0x1000);
     if (!g_lapic_base) {
         if (lapic_phys != k_default_lapic_phys) {
-            BOOT_WARN("APIC: failed to map LAPIC MMIO at 0x%lx, retrying default 0x%lx", lapic_phys,
+            BOOT_WARN("apic: failed to map LAPIC MMIO at 0x%lx, retrying default 0x%lx", lapic_phys,
                       k_default_lapic_phys);
             lapic_phys = k_default_lapic_phys;
             g_lapic_base = vmm_map_mmio(lapic_phys, 0x1000);
         }
         if (!g_lapic_base) {
-            BOOT_ERROR("APIC: failed to map LAPIC MMIO at 0x%lx, keeping PIC/PIT fallback active", lapic_phys);
+            BOOT_ERROR("apic: failed to map LAPIC MMIO at 0x%lx, keeping PIC/PIT fallback active", lapic_phys);
             return;
         }
     }
@@ -493,7 +495,7 @@ void apic_init()
 
     lapic_write(LAPIC_SVR, LAPIC_SW_ENABLE | kVectorSpurious);
     g_apic_enabled = true;
-    BOOT_SUCCESS("APIC: LAPIC enabled at virtual address 0x%lx", g_lapic_base);
+    BOOT_LOG("apic: LAPIC enabled at virtual address 0x%lx", g_lapic_base);
 
     ioapic_init();
 
@@ -561,7 +563,7 @@ void apic_stop_other_cpus()
     }
     const int stopped = __atomic_load_n(&g_cpu_stopped_count, __ATOMIC_ACQUIRE);
     if (stopped < target)
-        DEBUG_ERROR("apic: stop IPI gave up: %d/%d CPUs halted", stopped, target);
+        KLOG(LogModule::Kernel, LogLevel::Error, "apic: stop IPI gave up: %d/%d CPUs halted", stopped, target);
 }
 
 extern "C" void irq_handler(void *stack_frame)
@@ -674,7 +676,8 @@ static bool icr_send_to(uint8_t dest_apic_id, uint32_t icr_low)
     // Wait for any previous IPI to clear
     const uint32_t pre_polls = icr_wait_delivery_status(kIcrMaxStatusPolls);
     if (pre_polls > kIcrLoudPollIterations) {
-        DEBUG_ERROR("APIC: ICR idle wait stalled %u polls (vector %u, apic %u)", pre_polls, vector, dest_apic_id);
+        KLOG(LogModule::Kernel, LogLevel::Error, "apic: ICR idle wait stalled %u polls (vector %u, apic %u)", pre_polls,
+             vector, dest_apic_id);
         loud_logged = true;
     }
 
@@ -682,7 +685,8 @@ static bool icr_send_to(uint8_t dest_apic_id, uint32_t icr_low)
     lapic_write(LAPIC_ICR_LO, icr_low);
     const uint32_t post_polls = icr_wait_delivery_status(kIcrMaxStatusPolls);
     if (post_polls > kIcrLoudPollIterations && !loud_logged)
-        DEBUG_ERROR("APIC: ICR delivery wait stalled %u polls (vector %u, apic %u)", post_polls, vector, dest_apic_id);
+        KLOG(LogModule::Kernel, LogLevel::Error, "apic: ICR delivery wait stalled %u polls (vector %u, apic %u)",
+             post_polls, vector, dest_apic_id);
     return (lapic_read(LAPIC_ICR_LO) & (1u << 12)) == 0;
 }
 
@@ -721,7 +725,8 @@ void apic_send_ipi_all_excluding_self(uint8_t vector)
     // the tight TSC-deadlined send in apic_send_resched_ipi_to_others).
     const uint32_t pre_polls = icr_wait_delivery_status(kIcrMaxStatusPolls);
     if (pre_polls > kIcrLoudPollIterations) {
-        DEBUG_ERROR("APIC: broadcast ICR idle wait stalled %u polls (vector %u)", pre_polls, vector);
+        KLOG(LogModule::Kernel, LogLevel::Error, "apic: broadcast ICR idle wait stalled %u polls (vector %u)",
+             pre_polls, vector);
         loud_logged = true;
     }
 
@@ -735,5 +740,6 @@ void apic_send_ipi_all_excluding_self(uint8_t vector)
 
     const uint32_t post_polls = icr_wait_delivery_status(kIcrMaxStatusPolls);
     if (post_polls > kIcrLoudPollIterations && !loud_logged)
-        DEBUG_ERROR("APIC: broadcast ICR delivery wait stalled %u polls (vector %u)", post_polls, vector);
+        KLOG(LogModule::Kernel, LogLevel::Error, "apic: broadcast ICR delivery wait stalled %u polls (vector %u)",
+             post_polls, vector);
 }

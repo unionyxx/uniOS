@@ -139,7 +139,7 @@ static int64_t ata_pio_read_sector(uint64_t lba, uint8_t *out)
         return -1;
 
     if (inb(ATA_PRIMARY_STATUS) & (ATA_STATUS_ERR | ATA_STATUS_DF)) {
-        DEBUG_ERROR("ATA: read error at LBA %llu", lba);
+        KLOG(LogModule::Storage, LogLevel::Error, "ata: read error at LBA %llu", lba);
         return -1;
     }
 
@@ -183,7 +183,7 @@ static int64_t ata_pio_write_sector(uint64_t lba, const uint8_t *in)
     if (!ata_wait_bsy())
         return -1;
     if (inb(ATA_PRIMARY_STATUS) & (ATA_STATUS_ERR | ATA_STATUS_DF)) {
-        DEBUG_ERROR("ATA: write error at LBA %llu", lba);
+        KLOG(LogModule::Storage, LogLevel::Error, "ata: write error at LBA %llu", lba);
         return -1;
     }
     return 1;
@@ -398,17 +398,17 @@ void ata_init()
 {
     // Guard against floating bus on missing hardware (0xFF returns all bits set, including BSY)
     if (inb(ATA_PRIMARY_STATUS) == 0xFF) {
-        DEBUG_INFO("ATA: no IDE controller found at 0x1F0 (floating bus detected)");
+        KLOG(LogModule::Storage, LogLevel::Info, "ata: no IDE controller found at 0x1F0 (floating bus detected)");
         return;
     }
 
     uint16_t identify[256] = {};
     if (!ata_identify(identify)) {
-        DEBUG_INFO("ATA: no primary master ATA device detected");
+        KLOG(LogModule::Storage, LogLevel::Info, "ata: no primary master ATA device detected");
         return;
     }
 
-    DEBUG_INFO("ATA: initializing Primary Master PIO...");
+    KLOG(LogModule::Storage, LogLevel::Info, "ata: initializing primary master PIO");
 
     ata_cache_init();
 
@@ -433,6 +433,6 @@ void ata_init()
     g_ata0_dev.private_data = nullptr;
 
     block_dev_register(&g_ata0_dev);
-    DEBUG_SUCCESS("ATA: registered ata0 (%s, %llu sectors)", g_ata0_dev.model[0] ? g_ata0_dev.model : "unknown",
-                  g_ata0_dev.total_blocks);
+    KLOG(LogModule::Storage, LogLevel::Info, "ata: registered ata0 (%s, %llu sectors)",
+         g_ata0_dev.model[0] ? g_ata0_dev.model : "unknown", g_ata0_dev.total_blocks);
 }

@@ -279,7 +279,7 @@ bool start_ap(uint32_t slot, uint32_t apic_id, uint8_t sipi_vector, uint8_t *tra
 
     Process *idle = scheduler_create_idle_task(smp_idle_entry, "Idle");
     if (!idle) {
-        BOOT_ERROR("SMP: no idle task for AP %u", apic_id);
+        BOOT_ERROR("smp: no idle task for AP %u", apic_id);
         return false;
     }
     cpu->idle = idle;
@@ -292,7 +292,7 @@ bool start_ap(uint32_t slot, uint32_t apic_id, uint8_t sipi_vector, uint8_t *tra
     // machine). The bootstrap stack is abandoned after the handoff.
     void *boot_stack = pmm_alloc_frames(KERNEL_STACK_SIZE / 4096);
     if (!boot_stack) {
-        BOOT_ERROR("SMP: no bootstrap stack for AP %u", apic_id);
+        BOOT_ERROR("smp: no bootstrap stack for AP %u", apic_id);
         return false;
     }
     const uint64_t stack_top = reinterpret_cast<uint64_t>(boot_stack) + vmm_get_hhdm_offset() + KERNEL_STACK_SIZE;
@@ -315,12 +315,12 @@ bool start_ap(uint32_t slot, uint32_t apic_id, uint8_t sipi_vector, uint8_t *tra
     // them back into real mode before the SIPI can take effect. Real chipsets
     // occasionally lose the first SIPI (SMM interference, posted IPIs), so
     // the sequence is INIT, deassert, SIPI, short wait, second SIPI.
-    BOOT_LOG("SMP: sending INIT to AP %u", apic_id);
+    BOOT_LOG("smp: sending INIT to AP %u", apic_id);
     apic_send_init_ipi(static_cast<uint8_t>(apic_id));
     timer_poll_wait_ms(SMP_INIT_DELAY_MS);
     apic_send_init_deassert_ipi(static_cast<uint8_t>(apic_id));
 
-    BOOT_LOG("SMP: sending SIPI vector 0x%x to AP %u", sipi_vector, apic_id);
+    BOOT_LOG("smp: sending SIPI vector 0x%x to AP %u", sipi_vector, apic_id);
     apic_send_sipi(static_cast<uint8_t>(apic_id), sipi_vector);
 
     // Brief poll (~200 us or more) before the second SIPI; it is ignored by
@@ -331,11 +331,11 @@ bool start_ap(uint32_t slot, uint32_t apic_id, uint8_t sipi_vector, uint8_t *tra
         asm volatile("pause");
     }
     if (!__atomic_load_n(&cpu->online, __ATOMIC_ACQUIRE)) {
-        BOOT_LOG("SMP: sending second SIPI to AP %u", apic_id);
+        BOOT_LOG("smp: sending second SIPI to AP %u", apic_id);
         apic_send_sipi(static_cast<uint8_t>(apic_id), sipi_vector);
     }
     interrupts_restore(flags);
-    BOOT_LOG("SMP: waiting for AP %u online flag", apic_id);
+    BOOT_LOG("smp: waiting for AP %u online flag", apic_id);
 
     // Ticks must advance for the timeout below, but the boot thread must not
     // be switched away from (the scheduler would land in an idle task and
@@ -370,7 +370,7 @@ bool start_ap(uint32_t slot, uint32_t apic_id, uint8_t sipi_vector, uint8_t *tra
         // afterwards would otherwise consume another core's stack/PerCpu.
         // INIT puts it back into wait-for-SIPI (no further SIPI is sent to
         // it), so it stays parked.
-        BOOT_WARN("SMP: AP %u did not come online in time, re-parking", apic_id);
+        BOOT_WARN("smp: AP %u did not come online in time, re-parking", apic_id);
         const uint64_t park_flags = interrupts_save_disable();
         apic_send_init_ipi(static_cast<uint8_t>(apic_id));
         timer_poll_wait_ms(1);
@@ -386,17 +386,17 @@ bool start_ap(uint32_t slot, uint32_t apic_id, uint8_t sipi_vector, uint8_t *tra
 void smp_init()
 {
     const uint32_t ap_count = enumerate_madt_aps();
-    BOOT_LOG("SMP: MADT lists %u AP(s)", ap_count);
+    BOOT_LOG("smp: MADT lists %u AP(s)", ap_count);
     if (ap_count == 0) {
         return;
     }
 
     uint64_t tramp_phys = 0;
     if (!find_low_trampoline_page(tramp_phys) || !pmm_reserve_range(tramp_phys, 1)) {
-        BOOT_WARN("SMP: no free low-memory page for trampoline, staying single-core");
+        BOOT_WARN("smp: no free low-memory page for trampoline, staying single-core");
         return;
     }
-    BOOT_LOG("SMP: trampoline page at phys 0x%lx", tramp_phys);
+    BOOT_LOG("smp: trampoline page at phys 0x%lx", tramp_phys);
 
     auto *tramp_page = reinterpret_cast<uint8_t *>(vmm_phys_to_virt(tramp_phys));
     const size_t blob_size =
@@ -405,7 +405,7 @@ void smp_init()
 
     uint32_t tpml4_phys = 0;
     if (!build_trampoline_page_tables(tramp_page, tpml4_phys)) {
-        BOOT_WARN("SMP: failed to build trampoline page tables, staying single-core");
+        BOOT_WARN("smp: failed to build trampoline page tables, staying single-core");
         return;
     }
 
@@ -418,25 +418,25 @@ void smp_init()
         static_cast<uint32_t>(tramp_phys + TR_OFF_LM_CONT);
 
     const uint8_t sipi_vector = static_cast<uint8_t>(tramp_phys >> 12);
-    BOOT_LOG("SMP: trampoline ready (vector=0x%x, tpml4=0x%x)", sipi_vector, tpml4_phys);
+    BOOT_LOG("smp: trampoline ready (vector=0x%x, tpml4=0x%x)", sipi_vector, tpml4_phys);
 
     uint32_t started = 0;
     uint32_t slot = 1;
     for (uint32_t i = 0; i < ap_count && slot < CONFIG_SMP_MAX_CPUS; i++) {
-        BOOT_LOG("SMP: starting AP %u -> slot %u", g_madt_ap_ids[i], slot);
+        BOOT_LOG("smp: starting AP %u -> slot %u", g_madt_ap_ids[i], slot);
         if (start_ap(slot, g_madt_ap_ids[i], sipi_vector, tramp_page))
             started++;
         slot++;
     }
 
     if (started == 0) {
-        BOOT_WARN("SMP: no APs started, continuing single-core");
+        BOOT_WARN("smp: no APs started, continuing single-core");
         return;
     }
 
-    BOOT_SUCCESS("SMP: %u of %u AP(s) online (%d CPUs total)", started, ap_count,
-                 __atomic_load_n(&g_cpu_online_count, __ATOMIC_ACQUIRE));
-    BOOT_SUCCESS("SMP scheduler ready on %d CPUs", __atomic_load_n(&g_cpu_online_count, __ATOMIC_ACQUIRE));
+    BOOT_LOG("smp: %u of %u AP(s) online (%d CPUs total)", started, ap_count,
+             __atomic_load_n(&g_cpu_online_count, __ATOMIC_ACQUIRE));
+    BOOT_LOG("smp: scheduler ready on %d CPUs", __atomic_load_n(&g_cpu_online_count, __ATOMIC_ACQUIRE));
 }
 
 uint32_t smp_ap_count()

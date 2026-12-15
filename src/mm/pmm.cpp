@@ -221,10 +221,10 @@ void pmm_init()
         PmmZone{k_dma32_limit_frame, static_cast<uint64_t>(g_bitmap_bits) - dma32_frames, "ZONE_NORMAL"};
     g_dma32_cursor = 1;
     g_normal_cursor = static_cast<size_t>(g_pmm_zone_normal.base_frame);
-    DEBUG_INFO("pmm: %s frames [0x%lx, 0x%lx), %s frames [0x%lx, 0x%lx)", g_pmm_zone_dma32.name,
-               g_pmm_zone_dma32.base_frame, g_pmm_zone_dma32.base_frame + g_pmm_zone_dma32.frame_count,
-               g_pmm_zone_normal.name, g_pmm_zone_normal.base_frame,
-               g_pmm_zone_normal.base_frame + g_pmm_zone_normal.frame_count);
+    KLOG(LogModule::Mem, LogLevel::Info, "pmm: %s frames [0x%lx, 0x%lx), %s frames [0x%lx, 0x%lx)",
+         g_pmm_zone_dma32.name, g_pmm_zone_dma32.base_frame, g_pmm_zone_dma32.base_frame + g_pmm_zone_dma32.frame_count,
+         g_pmm_zone_normal.name, g_pmm_zone_normal.base_frame,
+         g_pmm_zone_normal.base_frame + g_pmm_zone_normal.frame_count);
 
     uint64_t bitmap_start_frame = bitmap_phys_addr / k_frame_size;
     uint64_t bitmap_frame_count = bitmap_size_bytes / k_frame_size;
@@ -415,7 +415,8 @@ void *pmm_alloc_frames(size_t count)
         (static_cast<uint64_t>(frame_idx) + count - 1) > g_highest_page) {
         spinlock_release_irqrestore(&g_pmm_lock, flags);
         if (from_normal) {
-            DEBUG_ERROR("pmm: no contiguous run of %zu frames in ZONE_NORMAL; refusing ZONE_DMA32 fallback", count);
+            KLOG(LogModule::Mem, LogLevel::Error,
+                 "pmm: no contiguous run of %zu frames in ZONE_NORMAL; refusing ZONE_DMA32 fallback", count);
         }
         return nullptr;
     }
@@ -524,7 +525,8 @@ void pmm_refcount_dec(void *frame)
         // A free of a frame with no live owner is a double-free or a wild
         // pointer; swallowing it silently let real bugs masquerade as
         // working code. Surface it loudly in debug builds.
-        DEBUG_ERROR("pmm: invalid free of frame 0x%lx (double free or stray ref)", frame_idx * k_frame_size);
+        KLOG(LogModule::Mem, LogLevel::Error, "pmm: invalid free of frame 0x%lx (double free or stray ref)",
+             frame_idx * k_frame_size);
         return;
     }
 
@@ -578,7 +580,8 @@ void pmm_free_frames(void *frame, size_t count)
 
     const uint64_t first = reinterpret_cast<uint64_t>(frame) / k_frame_size;
     if (first >= g_bitmap_bits) {
-        DEBUG_ERROR("pmm: invalid free of frame 0x%lx (double free or stray ref)", first * k_frame_size);
+        KLOG(LogModule::Mem, LogLevel::Error, "pmm: invalid free of frame 0x%lx (double free or stray ref)",
+             first * k_frame_size);
         return;
     }
     if (count > g_bitmap_bits - first)
@@ -597,7 +600,8 @@ void pmm_free_frames(void *frame, size_t count)
     for (size_t i = 0; i < count; i++) {
         const size_t idx = static_cast<size_t>(first + i);
         if (g_pmm_refcounts[idx] == 0) {
-            DEBUG_ERROR("pmm: invalid free of frame 0x%lx (double free or stray ref)", idx * k_frame_size);
+            KLOG(LogModule::Mem, LogLevel::Error, "pmm: invalid free of frame 0x%lx (double free or stray ref)",
+                 idx * k_frame_size);
             continue;
         }
         if (--g_pmm_refcounts[idx] == 0) {

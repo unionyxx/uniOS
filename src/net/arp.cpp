@@ -235,7 +235,7 @@ bool arp_resolve_blocking(uint32_t ip, uint8_t *out_mac, uint64_t timeout_ms)
             return true;
     }
 
-    DEBUG_WARN("arp: resolution timeout for %d.%d.%d.%d", ip & 0xFF, (ip >> 8) & 0xFF, (ip >> 16) & 0xFF,
-               (ip >> 24) & 0xFF);
+    KLOG(LogModule::Net, LogLevel::Warn, "arp: resolution timeout for %d.%d.%d.%d", ip & 0xFF, (ip >> 8) & 0xFF,
+         (ip >> 16) & 0xFF, (ip >> 24) & 0xFF);
     return false;
 }

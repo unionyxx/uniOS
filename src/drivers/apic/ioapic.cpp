@@ -64,7 +64,7 @@ static bool ioapic_polarity_low(uint16_t flags)
         case 0x3: // active low
             return true;
         default:
-            BOOT_WARN("IOAPIC: reserved polarity encoding 0x%x in ISO flags", flags & 0x3);
+            BOOT_WARN("ioapic: reserved polarity encoding 0x%x in ISO flags", flags & 0x3);
             return false;
     }
 }
@@ -78,7 +78,7 @@ static bool ioapic_trigger_level(uint16_t flags)
         case 0x3: // level
             return true;
         default:
-            BOOT_WARN("IOAPIC: reserved trigger encoding 0x%x in ISO flags", (flags >> 2) & 0x3);
+            BOOT_WARN("ioapic: reserved trigger encoding 0x%x in ISO flags", (flags >> 2) & 0x3);
             return false;
     }
 }
@@ -106,7 +106,7 @@ void ioapic_init()
 {
     const auto *madt = reinterpret_cast<const AcpiMadtHeader *>(acpi_find_table("APIC"));
     if (!madt) {
-        BOOT_WARN("APIC: MADT not found, IOAPIC not initialized");
+        BOOT_WARN("apic: MADT not found, IOAPIC not initialized");
         return;
     }
 
@@ -120,26 +120,26 @@ void ioapic_init()
         const auto *record = reinterpret_cast<const AcpiMadtRecord *>(ptr);
 
         if (record->length < sizeof(AcpiMadtRecord) || ptr + record->length > end) {
-            BOOT_WARN("MADT: malformed record type %u length %u", record->type, record->length);
+            BOOT_WARN("madt: malformed record type %u length %u", record->type, record->length);
             break;
         }
 
         switch (record->type) {
             case 1: { // I/O APIC
                 if (record->length < sizeof(AcpiMadtIoApic)) {
-                    BOOT_WARN("MADT: short IOAPIC record");
+                    BOOT_WARN("madt: short IOAPIC record");
                     break;
                 }
 
                 if (g_num_ioapics >= static_cast<int>(sizeof(g_ioapics) / sizeof(g_ioapics[0]))) {
-                    BOOT_WARN("IOAPIC: too many IOAPICs, ignoring extras");
+                    BOOT_WARN("ioapic: too many IOAPICs, ignoring extras");
                     break;
                 }
 
                 const auto *ioapic = reinterpret_cast<const AcpiMadtIoApic *>(ptr);
                 const uint64_t base = vmm_map_mmio(ioapic->io_apic_address, 0x1000);
                 if (!base) {
-                    BOOT_WARN("IOAPIC: failed to map MMIO at 0x%x", ioapic->io_apic_address);
+                    BOOT_WARN("ioapic: failed to map MMIO at 0x%x", ioapic->io_apic_address);
                     break;
                 }
 
@@ -149,7 +149,7 @@ void ioapic_init()
                 g_ioapics[g_num_ioapics] = {base, ioapic->global_system_interrupt_base, max_redir};
                 ioapic_mask_all(g_ioapics[g_num_ioapics]);
 
-                BOOT_LOG("IOAPIC %d: phys=0x%x gsi=%u-%u ver=0x%x", g_num_ioapics, ioapic->io_apic_address,
+                BOOT_LOG("ioapic %d: phys=0x%x gsi=%u-%u ver=0x%x", g_num_ioapics, ioapic->io_apic_address,
                          ioapic->global_system_interrupt_base, ioapic->global_system_interrupt_base + max_redir, ver);
 
                 ++g_num_ioapics;
@@ -158,25 +158,25 @@ void ioapic_init()
 
             case 2: { // Interrupt Source Override
                 if (record->length < sizeof(AcpiMadtIso)) {
-                    BOOT_WARN("MADT: short ISO record");
+                    BOOT_WARN("madt: short ISO record");
                     break;
                 }
 
                 if (g_num_isos >= static_cast<int>(sizeof(g_isos) / sizeof(g_isos[0]))) {
-                    BOOT_WARN("IOAPIC: too many ISOs, ignoring extras");
+                    BOOT_WARN("ioapic: too many ISOs, ignoring extras");
                     break;
                 }
 
                 const auto *iso = reinterpret_cast<const AcpiMadtIso *>(ptr);
 
                 if (iso->bus != 0) {
-                    BOOT_WARN("MADT: unsupported ISO bus %u for source %u", iso->bus, iso->irq);
+                    BOOT_WARN("madt: unsupported ISO bus %u for source %u", iso->bus, iso->irq);
                     break;
                 }
 
                 g_isos[g_num_isos++] = {iso->irq, iso->gsi, iso->flags};
 
-                BOOT_LOG("MADT ISO: IRQ %u -> GSI %u flags=0x%x", iso->irq, iso->gsi, iso->flags);
+                BOOT_LOG("madt iso: IRQ %u -> GSI %u flags=0x%x", iso->irq, iso->gsi, iso->flags);
                 break;
             }
 
@@ -274,7 +274,7 @@ void ioapic_set_entry(uint8_t irq, uint8_t vector)
 
     IoApic *target = ioapic_find_for_gsi(gsi);
     if (!target) {
-        BOOT_ERROR("IOAPIC: no controller for IRQ %u (GSI %u)", irq, gsi);
+        BOOT_ERROR("ioapic: no controller for IRQ %u (GSI %u)", irq, gsi);
         return;
     }
 
@@ -306,6 +306,6 @@ void ioapic_set_entry(uint8_t irq, uint8_t vector)
     ioapic_write(target->base, high_index, dest_apic << 24);
     ioapic_write(target->base, low_index, low);
 
-    BOOT_LOG("IOAPIC: IRQ %u (GSI %u) vector %u -> cpu %u (APIC %u)%s", irq, gsi, vector, dest_slot, dest_apic,
+    BOOT_LOG("ioapic: IRQ %u (GSI %u) vector %u -> cpu %u (APIC %u)%s", irq, gsi, vector, dest_slot, dest_apic,
              bsp_pinned ? " [BSP-pinned]" : "");
 }

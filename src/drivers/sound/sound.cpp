@@ -58,7 +58,7 @@ void sound_init()
     sound_available = ac97_available || hda_available;
 
     if (!sound_available) {
-        DEBUG_INFO("No compatible sound card detected; audio disabled");
+        KLOG(LogModule::Audio, LogLevel::Info, "no compatible device detected; playback disabled");
         return;
     }
 
@@ -73,13 +73,13 @@ void sound_init()
 
     sound_stream_ring_init();
 
-    DEBUG_SUCCESS("Sound system active using %s", used_sound_card == SOUND_HD_AUDIO ? "Intel HD Audio" : "AC97");
+    KLOG(LogModule::Audio, LogLevel::Info, "using %s", used_sound_card == SOUND_HD_AUDIO ? "Intel HD Audio" : "AC97");
 }
 
 void sound_reset()
 {
     if (!sound_available) {
-        DEBUG_ERROR("sound card not found. audio is not available");
+        KLOG(LogModule::Audio, LogLevel::Error, "device unavailable");
         return;
     }
 
@@ -89,7 +89,7 @@ void sound_reset()
 void sound_set_volume(uint8_t volume)
 {
     if (!sound_available) {
-        DEBUG_ERROR("sound card not found. audio is not available");
+        KLOG(LogModule::Audio, LogLevel::Error, "device unavailable");
         return;
     }
 
@@ -99,7 +99,7 @@ void sound_set_volume(uint8_t volume)
 uint8_t sound_get_volume()
 {
     if (!sound_available) {
-        DEBUG_ERROR("sound card not found. audio is not available");
+        KLOG(LogModule::Audio, LogLevel::Error, "device unavailable");
         return 0;
     }
 
@@ -109,7 +109,7 @@ uint8_t sound_get_volume()
 void sound_set_channels(uint8_t channels)
 {
     if (!sound_available) {
-        DEBUG_ERROR("sound card not found. audio is not available");
+        KLOG(LogModule::Audio, LogLevel::Error, "device unavailable");
         return;
     }
 
@@ -119,7 +119,7 @@ void sound_set_channels(uint8_t channels)
 void sound_set_bits_per_sample(uint8_t bits_per_sample)
 {
     if (!sound_available) {
-        DEBUG_ERROR("sound card not found. audio is not available");
+        KLOG(LogModule::Audio, LogLevel::Error, "device unavailable");
         return;
     }
 
@@ -130,13 +130,13 @@ void sound_set_bits_per_sample(uint8_t bits_per_sample)
     // AC97 DMAs 16-bit frames, period: asking for the native value is a
     // silent no-op, anything else is genuinely ignored.
     if (bits_per_sample != 16)
-        DEBUG_WARN("not available on ac97");
+        KLOG(LogModule::Audio, LogLevel::Warn, "operation not supported by AC97");
 }
 
 void sound_set_sample_rate(uint32_t sample_rate)
 {
     if (!sound_available) {
-        DEBUG_ERROR("sound card not found. audio is not available");
+        KLOG(LogModule::Audio, LogLevel::Error, "device unavailable");
         return;
     }
 
@@ -147,7 +147,7 @@ void sound_set_sample_rate(uint32_t sample_rate)
 void sound_play_mp3_file(const char *filename)
 {
     if (!sound_available) {
-        DEBUG_ERROR("Sound system not available");
+        KLOG(LogModule::Audio, LogLevel::Error, "device unavailable");
         return;
     }
 
@@ -157,11 +157,12 @@ void sound_play_mp3_file(const char *filename)
     uint32_t channels;
 
     if (!mp3_open(filename, &data_ptr, &data_size, &sample_rate, &channels)) {
-        DEBUG_ERROR("Failed to open MP3 file: %s", filename);
+        KLOG(LogModule::Audio, LogLevel::Error, "failed to open mp3 file: %s", filename);
         return;
     }
 
-    DEBUG_INFO("Playing MP3: %s (%lu Hz, %d channels, %lu bytes)", filename, sample_rate, channels, data_size);
+    KLOG(LogModule::Audio, LogLevel::Info, "playing mp3: %s (%lu Hz, %d channels, %lu bytes)", filename, sample_rate,
+         channels, data_size);
 
     sound_set_bits_per_sample(16);
     sound_set_channels((uint8_t)channels);
@@ -172,7 +173,7 @@ void sound_play_mp3_file(const char *filename)
 void sound_play_wav_file(const char *filename)
 {
     if (!sound_available) {
-        DEBUG_ERROR("Sound system not available");
+        KLOG(LogModule::Audio, LogLevel::Error, "device unavailable");
         return;
     }
 
@@ -183,11 +184,12 @@ void sound_play_wav_file(const char *filename)
     uint8_t *buffer_ptr;
 
     if (!wav_open(filename, &data_ptr, &data_size, &sample_rate, &channels, &buffer_ptr)) {
-        DEBUG_ERROR("Failed to open WAV file: %s", filename);
+        KLOG(LogModule::Audio, LogLevel::Error, "failed to open wav file: %s", filename);
         return;
     }
 
-    DEBUG_INFO("Playing WAV: %s (%lu Hz, %d channels, %lu bytes)", filename, sample_rate, channels, data_size);
+    KLOG(LogModule::Audio, LogLevel::Info, "playing wav: %s (%lu Hz, %d channels, %lu bytes)", filename, sample_rate,
+         channels, data_size);
 
     sound_set_bits_per_sample(16);
     sound_set_channels((uint8_t)channels);
@@ -198,26 +200,26 @@ void sound_play_wav_file(const char *filename)
 void sound_play_pcm_file(const char *filename)
 {
     if (!sound_available) {
-        DEBUG_ERROR("Sound system not available");
+        KLOG(LogModule::Audio, LogLevel::Error, "device unavailable");
         return;
     }
 
     struct stat st;
     if (vfs_stat(filename, &st) < 0) {
-        DEBUG_ERROR("Failed to stat PCM file: %s", filename);
+        KLOG(LogModule::Audio, LogLevel::Error, "failed to stat pcm file: %s", filename);
         return;
     }
 
     int fd = vfs_open(filename, O_RDONLY);
     if (fd < 0) {
-        DEBUG_ERROR("Failed to open PCM file: %s", filename);
+        KLOG(LogModule::Audio, LogLevel::Error, "failed to open pcm file: %s", filename);
         return;
     }
 
     uint8_t *data_ptr = (uint8_t *)malloc(st.st_size);
     if (!data_ptr) {
         vfs_close(fd);
-        DEBUG_ERROR("Out of memory for PCM file");
+        KLOG(LogModule::Audio, LogLevel::Error, "out of memory for pcm file");
         return;
     }
 
@@ -226,11 +228,11 @@ void sound_play_pcm_file(const char *filename)
 
     if (bytes_read < (int64_t)st.st_size) {
         free(data_ptr);
-        DEBUG_ERROR("Failed to read PCM file");
+        KLOG(LogModule::Audio, LogLevel::Error, "failed to read pcm file");
         return;
     }
 
-    DEBUG_INFO("Playing raw PCM: %s (%lu bytes)", filename, st.st_size);
+    KLOG(LogModule::Audio, LogLevel::Info, "playing raw pcm: %s (%lu bytes)", filename, st.st_size);
 
     sound_set_bits_per_sample(16);
     sound_set_channels(2);
@@ -241,7 +243,7 @@ void sound_play_pcm_file(const char *filename)
 void sound_play(uint8_t *data, uint32_t size)
 {
     if (!sound_available) {
-        DEBUG_ERROR("sound card not found. audio is not available");
+        KLOG(LogModule::Audio, LogLevel::Error, "device unavailable");
         return;
     }
 
@@ -251,7 +253,7 @@ void sound_play(uint8_t *data, uint32_t size)
 void sound_resume()
 {
     if (!sound_available) {
-        DEBUG_ERROR("sound card not found. audio is not available");
+        KLOG(LogModule::Audio, LogLevel::Error, "device unavailable");
         return;
     }
 
@@ -261,7 +263,7 @@ void sound_resume()
 void sound_pause()
 {
     if (!sound_available) {
-        DEBUG_ERROR("sound card not found. audio is not available");
+        KLOG(LogModule::Audio, LogLevel::Error, "device unavailable");
         return;
     }
 
@@ -271,7 +273,7 @@ void sound_pause()
 void sound_stop()
 {
     if (!sound_available) {
-        DEBUG_ERROR("sound card not found. audio is not available");
+        KLOG(LogModule::Audio, LogLevel::Error, "device unavailable");
         return;
     }
 
@@ -416,7 +418,7 @@ void sound_stream_ring_init()
         return;
     g_stream.ring = static_cast<uint8_t *>(malloc(STREAM_RING_SIZE));
     if (!g_stream.ring)
-        DEBUG_WARN("sound: failed to allocate stream ring; streaming playback disabled");
+        KLOG(LogModule::Audio, LogLevel::Warn, "failed to allocate stream ring; streaming playback disabled");
 }
 
 bool sound_stream_open(uint32_t sample_rate, uint32_t channels, uint32_t bits_per_sample)
@@ -620,7 +622,7 @@ void sound_release_group(uint64_t leader_pid)
     spinlock_release_irqrestore(&g_stream.lock, flags);
     if (!stop)
         return;
-    DEBUG_WARN("sound: stopping the stream an exited process left open");
+    KLOG(LogModule::Audio, LogLevel::Warn, "stopping stream left open by exited process");
     sound_stream_stop();
 }
 
@@ -771,7 +773,7 @@ void sound_fill_dma_buffer(uint8_t *dst, uint8_t *src, uint32_t src_size, uint32
 uint32_t sound_get_played_bytes()
 {
     if (!sound_available) {
-        DEBUG_ERROR("sound card not found. audio is not available");
+        KLOG(LogModule::Audio, LogLevel::Error, "device unavailable");
         return 0;
     }
 

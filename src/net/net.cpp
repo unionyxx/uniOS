@@ -120,14 +120,14 @@ bool net_init()
     // Try Intel e1000 first (most common in VMs and laptops)
     if (e1000_init()) {
         g_active_nic = NIC_E1000;
-        DEBUG_INFO("net: using Intel e1000/e1000e driver");
+        KLOG(LogModule::Net, LogLevel::Info, "using Intel e1000/e1000e driver");
     }
     // Try Realtek RTL8139 (common in older hardware)
     else if (rtl8139_init()) {
         g_active_nic = NIC_RTL8139;
-        DEBUG_INFO("net: using Realtek RTL8139 driver");
+        KLOG(LogModule::Net, LogLevel::Info, "using Realtek RTL8139 driver");
     } else {
-        DEBUG_WARN("net: no supported NIC found, network disabled");
+        KLOG(LogModule::Net, LogLevel::Warn, "no supported NIC found, network disabled");
         g_net_init_done = true;
         return false;
     }
@@ -151,9 +151,9 @@ bool net_init()
 
     if (net_link_up()) {
         if (dhcp_request()) {
-            DEBUG_INFO("net: configured by DHCP");
+            KLOG(LogModule::Net, LogLevel::Info, "configured by DHCP");
         } else {
-            DEBUG_WARN("net: DHCP did not configure an address");
+            KLOG(LogModule::Net, LogLevel::Warn, "DHCP configuration failed");
         }
     }
 

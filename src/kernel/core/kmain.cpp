@@ -80,7 +80,7 @@ static uint64_t boot_timing_elapsed_ms()
 
 static void boot_timing_log(const char *phase)
 {
-    BOOT_LOG("Boot timing: %s at %llu ms", phase ? phase : "phase", (unsigned long long)boot_timing_elapsed_ms());
+    BOOT_LOG("timing: %s at %llu ms", phase ? phase : "phase", (unsigned long long)boot_timing_elapsed_ms());
 }
 #else
 static void boot_timing_start()
@@ -261,12 +261,12 @@ static bool mount_persistent_data_volume()
 
                 if (mount_fat32_volume(dev, "/data", true, required_label, reject_boot_labels)) {
                     if (phase == 0) {
-                        BOOT_SUCCESS("Persistent data volume mounted at /data from %s",
-                                     dev->name ? dev->name : "(unnamed)");
+                        BOOT_LOG("persistent data volume mounted at /data from %s",
+                                 dev->name ? dev->name : "(unnamed)");
                     } else if (phase == 1) {
-                        BOOT_SUCCESS("FAT32 data volume mounted at /data from %s", dev->name ? dev->name : "(unnamed)");
+                        BOOT_LOG("fat32 data volume mounted at /data from %s", dev->name ? dev->name : "(unnamed)");
                     } else {
-                        BOOT_WARN("Storage: using boot FAT32 volume for /data from %s",
+                        BOOT_WARN("storage: using boot FAT32 volume for /data from %s",
                                   dev->name ? dev->name : "(unnamed)");
                     }
                     g_data_device = dev;
@@ -296,7 +296,7 @@ static void mount_removable_volumes()
             if (!ensure_directory(mount_path))
                 continue;
             if (mount_fat32_volume(dev, mount_path, false))
-                BOOT_SUCCESS("FAT32 mounted at %s from %s", mount_path, dev->name ? dev->name : "(unnamed)");
+                BOOT_LOG("fat32 mounted at %s from %s", mount_path, dev->name ? dev->name : "(unnamed)");
         }
     }
 }
@@ -309,8 +309,8 @@ static void mount_removable_volumes()
 // a host resolver with IPv4 answers, so it is informational; the HTTP leg
 // fetches /hello.txt from 10.0.2.2:8931 where tools/smoke_net.py serves it,
 // and SKIPs when nothing is listening, as on a plain interactive boot).
-// Results land in the serial log (warn-level: quiet mode keeps those) and
-// one summary line is the smoke-net assertion surface.
+// Results use notice level so they remain visible after the desktop silences
+// informational kernel logs. One summary line is the smoke-net assertion surface.
 #define NET_SMOKE_HTTP_IP 0x0202000Au // host-order 10.0.2.2 (slirp gateway)
 #define NET_SMOKE_HTTP_PORT 8931
 
@@ -333,10 +333,12 @@ static void net_self_test_http(const char **status)
             // Nothing is listening on the host port: the normal interactive
             // boot case, since only smoke-net runs tools/smoke_net.py. A
             // refusal is not a TCP failure, so report SKIP rather than FAIL.
-            DEBUG_WARN("net self-test: http skipped (no server at 10.0.2.2:%d)", NET_SMOKE_HTTP_PORT);
+            KLOG(LogModule::Net, LogLevel::Notice, "net self-test: http skipped (no server at 10.0.2.2:%d)",
+                 NET_SMOKE_HTTP_PORT);
             *status = "SKIP";
         } else {
-            DEBUG_WARN("net self-test: http connect to 10.0.2.2:%d failed", NET_SMOKE_HTTP_PORT);
+            KLOG(LogModule::Net, LogLevel::Warn, "net self-test: http connect to 10.0.2.2:%d failed",
+                 NET_SMOKE_HTTP_PORT);
             *status = "FAIL";
         }
         return;
@@ -376,7 +378,8 @@ static void net_self_test_http(const char **status)
     }
 
     tcp_close(sock);
-    DEBUG_WARN("net self-test: http fetch %u bytes: %s", (unsigned)total, found ? "PASS" : "FAIL");
+    KLOG(LogModule::Net, found ? LogLevel::Notice : LogLevel::Warn, "net self-test: http fetch %u bytes: %s",
+         (unsigned)total, found ? "PASS" : "FAIL");
     *status = found ? "PASS" : "FAIL";
 }
 
@@ -461,38 +464,43 @@ static void net_self_test_ntp(const char **status)
     udp_close(sock);
 
     if (ok) {
-        DEBUG_WARN("net self-test: ntp 10.0.2.2:%d wall clock synced: PASS", NET_SMOKE_NTP_PORT);
+        KLOG(LogModule::Net, LogLevel::Notice, "net self-test: ntp 10.0.2.2:%d wall clock synced: PASS",
+             NET_SMOKE_NTP_PORT);
         *status = "PASS";
     } else if (replied) {
-        DEBUG_WARN("net self-test: ntp 10.0.2.2:%d invalid reply: FAIL", NET_SMOKE_NTP_PORT);
+        KLOG(LogModule::Net, LogLevel::Warn, "net self-test: ntp 10.0.2.2:%d invalid reply: FAIL", NET_SMOKE_NTP_PORT);
         *status = "FAIL";
     } else {
-        DEBUG_WARN("net self-test: ntp skipped (no reply from 10.0.2.2:%d)", NET_SMOKE_NTP_PORT);
+        KLOG(LogModule::Net, LogLevel::Notice, "net self-test: ntp skipped (no reply from 10.0.2.2:%d)",
+             NET_SMOKE_NTP_PORT);
     }
 }
 
 static void net_self_test_task()
 {
     if (!net_is_configured()) {
-        DEBUG_INFO("net self-test: skipped (no address)");
+        KLOG(LogModule::Net, LogLevel::Notice, "net self-test: skipped (no address)");
         return;
     }
 
     uint8_t mac[6] = {};
     const uint32_t probe_ip = net_get_gateway() != 0 ? net_get_gateway() : net_get_dns();
     bool arp_ok = arp_resolve_blocking(probe_ip, mac, 3000);
-    DEBUG_WARN("net self-test: arp %d.%d.%d.%d -> %02x:%02x:%02x:%02x:%02x:%02x: %s", probe_ip & 0xFF,
-               (probe_ip >> 8) & 0xFF, (probe_ip >> 16) & 0xFF, (probe_ip >> 24) & 0xFF, mac[0], mac[1], mac[2], mac[3],
-               mac[4], mac[5], arp_ok ? "PASS" : "FAIL");
+    KLOG(LogModule::Net, arp_ok ? LogLevel::Notice : LogLevel::Warn,
+         "net self-test: arp %d.%d.%d.%d -> %02x:%02x:%02x:%02x:%02x:%02x: %s", probe_ip & 0xFF, (probe_ip >> 8) & 0xFF,
+         (probe_ip >> 16) & 0xFF, (probe_ip >> 24) & 0xFF, mac[0], mac[1], mac[2], mac[3], mac[4], mac[5],
+         arp_ok ? "PASS" : "FAIL");
 
     uint32_t ping_rtt = 0;
     const bool ping_ok = icmp_ping_probe(probe_ip, 2000, &ping_rtt) == 0;
-    DEBUG_WARN("net self-test: ping %d.%d.%d.%d: %s (rtt %ums)", probe_ip & 0xFF, (probe_ip >> 8) & 0xFF,
-               (probe_ip >> 16) & 0xFF, (probe_ip >> 24) & 0xFF, ping_ok ? "PASS" : "FAIL", ping_rtt);
+    KLOG(LogModule::Net, ping_ok ? LogLevel::Notice : LogLevel::Warn, "net self-test: ping %d.%d.%d.%d: %s (rtt %ums)",
+         probe_ip & 0xFF, (probe_ip >> 8) & 0xFF, (probe_ip >> 16) & 0xFF, (probe_ip >> 24) & 0xFF,
+         ping_ok ? "PASS" : "FAIL", ping_rtt);
 
     const uint32_t dns_ip = dns_resolve("unicode.org");
-    DEBUG_WARN("net self-test: dns unicode.org -> %d.%d.%d.%d: %s", dns_ip & 0xFF, (dns_ip >> 8) & 0xFF,
-               (dns_ip >> 16) & 0xFF, (dns_ip >> 24) & 0xFF, dns_ip != 0 ? "PASS" : "FAIL");
+    KLOG(LogModule::Net, dns_ip != 0 ? LogLevel::Notice : LogLevel::Warn,
+         "net self-test: dns unicode.org -> %d.%d.%d.%d: %s", dns_ip & 0xFF, (dns_ip >> 8) & 0xFF,
+         (dns_ip >> 16) & 0xFF, (dns_ip >> 24) & 0xFF, dns_ip != 0 ? "PASS" : "FAIL");
 
     const char *http_status = "SKIP";
     net_self_test_http(&http_status);
@@ -501,14 +509,14 @@ static void net_self_test_task()
     net_self_test_ntp(&ntp_status);
 
     // Single summary line: the smoke-net suite's assertion surface.
-    DEBUG_WARN("net self-test summary: arp=%s ping=%s dns=%s http=%s ntp=%s", arp_ok ? "PASS" : "FAIL",
-               ping_ok ? "PASS" : "FAIL", dns_ip != 0 ? "PASS" : "FAIL", http_status, ntp_status);
+    KLOG(LogModule::Net, LogLevel::Notice, "net self-test summary: arp=%s ping=%s dns=%s http=%s ntp=%s",
+         arp_ok ? "PASS" : "FAIL", ping_ok ? "PASS" : "FAIL", dns_ip != 0 ? "PASS" : "FAIL", http_status, ntp_status);
 }
 #endif
 
 static void deferred_boot_services_task()
 {
-    BOOT_LOG("Boot stage: deferred services initialization");
+    BOOT_LOG("deferred services initialization");
     if (!g_data_device) {
         settle_usb_storage(3, 25);
         if (ensure_directory("/data"))
@@ -535,7 +543,7 @@ static void deferred_boot_services_task()
 
 static void launch_init_task()
 {
-    BOOT_LOG("Launching /bin/init.elf");
+    BOOT_LOG("launching /bin/init.elf");
     const int64_t init_pid = kernel_exec("/bin/init.elf");
     if (init_pid < 0) {
         BOOT_ERROR("failed to launch /bin/init.elf");
@@ -583,17 +591,19 @@ static void task_teardown_audit_task()
             kstring::strncpy(prev_survivors, survivors, sizeof(prev_survivors) - 1);
             stuck_deadline = timer_get_ticks() + timer_ms_to_ticks(kStuckMs);
         } else if (timer_get_ticks() >= stuck_deadline) {
-            DEBUG_WARN("task teardown audit: wedged (deferred_total=%llu deferred_kernel=%llu survivors: %s)",
-                       (unsigned long long)deferred_total, (unsigned long long)deferred_kernel,
-                       survivors[0] != '\0' ? survivors : "none");
-            DEBUG_WARN("task teardown audit: FAIL");
+            KLOG(LogModule::Kernel, LogLevel::Error,
+                 "task teardown audit: wedged (deferred_total=%llu deferred_kernel=%llu survivors: %s)",
+                 (unsigned long long)deferred_total, (unsigned long long)deferred_kernel,
+                 survivors[0] != '\0' ? survivors : "none");
+            KLOG(LogModule::Kernel, LogLevel::Error, "task teardown audit: FAIL");
             process_exit(0);
         }
     }
 
-    DEBUG_WARN("task teardown audit: deferred_total=%llu deferred_kernel=0 remaining_kernel_tasks=0 pmm_free_kib=%llu",
-               (unsigned long long)deferred_total, (unsigned long long)(pmm_get_free_memory() / 1024));
-    DEBUG_WARN("task teardown audit: PASS");
+    KLOG(LogModule::Kernel, LogLevel::Notice,
+         "task teardown audit: deferred_total=%llu deferred_kernel=0 remaining_kernel_tasks=0 pmm_free_kib=%llu",
+         (unsigned long long)deferred_total, (unsigned long long)(pmm_get_free_memory() / 1024));
+    KLOG(LogModule::Kernel, LogLevel::Notice, "task teardown audit: PASS");
     process_exit(0);
 }
 #endif
@@ -603,30 +613,30 @@ extern "C" void __stack_chk_guard_init();
 extern "C" [[gnu::target("no-sse")]] void _start(BootInfo *boot_info)
 {
     serial_init();
-    BOOT_LOG("_start reached (Serial Init OK)");
+    BOOT_LOG("kernel entry reached; serial initialized");
     boot_set_info(boot_info);
 
     cpu_init();
-    BOOT_SUCCESS("CPU features initialized");
+    BOOT_LOG("cpu features initialized");
 
     __stack_chk_guard_init();
 
 #ifdef DEBUG
-    BOOT_LOG("BUILD=debug");
+    BOOT_LOG("build=debug");
 #else
-    BOOT_LOG("BUILD=release");
+    BOOT_LOG("build=release");
 #endif
 
     if (!boot_info || boot_info->magic != BOOT_INFO_MAGIC || boot_info->revision != BOOT_INFO_REVISION ||
         !boot_info->framebuffer) {
-        BOOT_ERROR("FATAL: boot info or framebuffer missing");
+        BOOT_ERROR("boot info or framebuffer missing");
         hcf();
     }
 
     gdt_init();
-    BOOT_SUCCESS("GDT/TSS initialized");
+    BOOT_LOG("gdt/tss initialized");
     idt_init();
-    BOOT_SUCCESS("IDT initialized");
+    BOOT_LOG("idt initialized");
 
     BootFramebuffer *fb = boot_info->framebuffer;
     g_framebuffer = fb;
@@ -637,7 +647,7 @@ extern "C" [[gnu::target("no-sse")]] void _start(BootInfo *boot_info)
     boot_splash_init();
     boot_splash_set_progress(16);
 
-    BOOT_LOG("uniOS Kernel starting (Commit %s)...", GIT_COMMIT);
+    BOOT_LOG("uniOS kernel starting (commit %s)", GIT_COMMIT);
 
     copy_boot_string(nullptr, g_bootloader_name_buf, sizeof(g_bootloader_name_buf));
     copy_boot_string(nullptr, g_bootloader_version_buf, sizeof(g_bootloader_version_buf));
@@ -646,34 +656,34 @@ extern "C" [[gnu::target("no-sse")]] void _start(BootInfo *boot_info)
         copy_boot_string(boot_info->bootloader_version, g_bootloader_version_buf, sizeof(g_bootloader_version_buf));
         g_bootloader_name = g_bootloader_name_buf;
         g_bootloader_version = g_bootloader_version_buf;
-        BOOT_LOG("Bootloader: %s %s", g_bootloader_name_buf[0] ? g_bootloader_name_buf : "unknown",
+        BOOT_LOG("bootloader: %s %s", g_bootloader_name_buf[0] ? g_bootloader_name_buf : "unknown",
                  g_bootloader_version_buf[0] ? g_bootloader_version_buf : "unknown");
     }
 
     uint64_t firmware_type = boot_info->firmware_type;
     uint64_t efi_system_table_addr = boot_info->efi_system_table_address;
 
-    BOOT_LOG("Memory initialization");
+    BOOT_LOG("memory initialization");
     boot_splash_set_progress(18);
     vmm_early_init();
     pmm_init();
     vmm_init();
 
-    BOOT_LOG("Heap initialization");
+    BOOT_LOG("heap initialization");
     heap_init(nullptr, 0);
 
     boot_display_timing_init(efi_system_table_addr, firmware_type);
     boot_splash_set_progress(34);
 
-    BOOT_LOG("Global constructors");
+    BOOT_LOG("global constructors");
     call_global_constructors();
     pat_init();
     vmm_protect_kernel();
 
-    BOOT_LOG("ACPI initialization");
+    BOOT_LOG("acpi initialization");
     acpi_init();
 
-    BOOT_LOG("Interrupt controller initialization");
+    BOOT_LOG("interrupt controller initialization");
     pic_remap(32, 40);
     apic_init();
     for (int i = 0; i < 16; i++)
@@ -704,10 +714,10 @@ extern "C" [[gnu::target("no-sse")]] void _start(BootInfo *boot_info)
     }
 
 #ifdef DEBUG
-    BOOT_LOG("Kernel tests enabled");
+    BOOT_LOG("kernel tests enabled");
 #endif
 
-    BOOT_LOG("Driver initialization");
+    BOOT_LOG("driver initialization");
     ps2_keyboard_init();
     ps2_mouse_init();
     timer_init(1000);
@@ -718,11 +728,11 @@ extern "C" [[gnu::target("no-sse")]] void _start(BootInfo *boot_info)
     rtc_init();
     wallclock_init();
     input_set_screen_size((int32_t)fb->width, (int32_t)fb->height);
-    BOOT_LOG("Boot stage: USB host initialization");
+    BOOT_LOG("usb host initialization");
     usb_init();
     usb_hid_init();
     settle_usb_storage(3, 25);
-    BOOT_LOG("Boot stage: USB host initialization complete");
+    BOOT_LOG("usb host initialization complete");
     boot_splash_set_progress(72);
 
     ahci_init();
@@ -735,9 +745,9 @@ extern "C" [[gnu::target("no-sse")]] void _start(BootInfo *boot_info)
     partition_scan_all();
     boot_splash_set_progress(84);
 
-    BOOT_SUCCESS("Core boot complete");
+    BOOT_LOG("core boot complete");
 
-    BOOT_LOG("Filesystem initialization");
+    BOOT_LOG("filesystem initialization");
     vfs_init();
     volume_reset();
     if (boot_info->module_count > 0 && boot_info->modules && boot_info->modules[0].address) {
@@ -752,10 +762,10 @@ extern "C" [[gnu::target("no-sse")]] void _start(BootInfo *boot_info)
     g_vol_mount_ready = ensure_directory("/vol");
 
     if (!data_mount_ready) {
-        BOOT_WARN("Storage: failed to create /data mountpoint, persistent settings unavailable");
+        BOOT_WARN("storage: failed to create /data mountpoint, persistent settings unavailable");
     }
     if (!g_vol_mount_ready) {
-        BOOT_WARN("Storage: failed to create /vol mountpoint, removable volumes unavailable");
+        BOOT_WARN("storage: failed to create /vol mountpoint, removable volumes unavailable");
     }
 
     bool data_mounted = false;
@@ -763,13 +773,13 @@ extern "C" [[gnu::target("no-sse")]] void _start(BootInfo *boot_info)
         data_mounted = mount_persistent_data_volume();
 
     if (data_mount_ready && !data_mounted) {
-        BOOT_LOG("Storage: waiting for late USB storage before giving up on /data");
+        BOOT_LOG("storage: waiting for late USB storage before giving up on /data");
         settle_usb_storage(6, 25);
         data_mounted = mount_persistent_data_volume();
     }
 
     if (!data_mounted)
-        BOOT_WARN("Storage: no persistent /data volume mounted; settings will be session-only");
+        BOOT_WARN("storage: no persistent /data volume mounted; settings will be session-only");
 
     boot_splash_set_progress(96);
     boot_timing_log("kernel critical path ready");
@@ -789,7 +799,7 @@ extern "C" [[gnu::target("no-sse")]] void _start(BootInfo *boot_info)
     gfx_swap_buffers();
     asm volatile("cli" ::: "memory");
 #else
-    DEBUG_TRACE("kernel tests disabled in release build");
+    KLOG(LogModule::Kernel, LogLevel::Trace, "kernel tests disabled in release build");
 #endif
     boot_splash_set_progress(100);
 
@@ -833,7 +843,7 @@ extern "C" [[gnu::target("no-sse")]] void _start(BootInfo *boot_info)
     auto dbg_poll_check = [](uint32_t stage) {
         if (!interrupts_enabled() && (g_dbg_leak_reported & (1u << stage)) == 0) {
             g_dbg_leak_reported |= 1u << stage;
-            DEBUG_WARN("idle: interrupts disabled by poll stage %u (leak)", stage);
+            KLOG(LogModule::Kernel, LogLevel::Warn, "idle: interrupts disabled by poll stage %u (leak)", stage);
         }
     };
 #define DBG_POLL(stage, call)                                                                                          \

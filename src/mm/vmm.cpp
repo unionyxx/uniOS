@@ -644,12 +644,13 @@ static void free_page_table_level(uint64_t *table, int level);
             }
         } else {
             if (src[i] & (1ULL << 7)) {
-                panic("vmm_clone: huge pages in userspace not supported yet!");
+                panic("vmm_clone: huge pages in userspace are not supported");
             }
 
             void *next_level_frame = pmm_alloc_frame();
             if (!next_level_frame) {
-                DEBUG_ERROR("clone_page_table_level: pmm_alloc_frame failed at level %d", level);
+                KLOG(LogModule::Mem, LogLevel::Error, "clone_page_table_level: pmm_alloc_frame failed at level %d",
+                     level);
                 free_page_table_level(dst, level);
                 return false;
             }
@@ -697,7 +698,7 @@ uint64_t *vmm_clone_address_space(const uint64_t *src_pml4)
 
         void *new_pdpt = pmm_alloc_frame();
         if (!new_pdpt) {
-            DEBUG_ERROR("vmm_clone_address_space: failed to allocate PDPT for index %d", i);
+            KLOG(LogModule::Mem, LogLevel::Error, "vmm_clone_address_space: failed to allocate PDPT for index %d", i);
             vmm_free_address_space(new_pml4);
             return nullptr;
         }
@@ -820,7 +821,7 @@ void vmm_protect_kernel()
         }
     };
 
-    DEBUG_INFO("Protecting kernel sections...");
+    KLOG(LogModule::Mem, LogLevel::Info, "protecting kernel sections");
     protect_range(reinterpret_cast<uintptr_t>(__text_start), reinterpret_cast<uintptr_t>(__text_end), PTE_PRESENT);
     protect_range(reinterpret_cast<uintptr_t>(__rodata_start), reinterpret_cast<uintptr_t>(__rodata_end),
                   PTE_PRESENT | PTE_NX);
@@ -828,7 +829,7 @@ void vmm_protect_kernel()
                   PTE_PRESENT | PTE_NX);
     protect_range(reinterpret_cast<uintptr_t>(__data_start), reinterpret_cast<uintptr_t>(__kernel_end),
                   PTE_PRESENT | PTE_WRITABLE | PTE_NX);
-    DEBUG_SUCCESS("Kernel sections protected");
+    KLOG(LogModule::Mem, LogLevel::Info, "kernel sections protected");
 }
 
 static uint64_t g_mmio_next_virt = 0xFFFFFE0000000000ULL;
@@ -912,7 +913,7 @@ static void dma_free_virt_range(uint64_t virt, uint64_t size)
     }
 
     if (!inserted) {
-        DEBUG_ERROR("vmm: DMA free range list exhausted, leaking %llu bytes", size);
+        KLOG(LogModule::Mem, LogLevel::Error, "vmm: DMA free range list exhausted, leaking %llu bytes", size);
     }
 
     for (size_t i = 0; i < MAX_DMA_FREE_RANGES; i++) {
@@ -963,12 +964,12 @@ uint64_t vmm_map_mmio(uint64_t phys_addr, uint64_t size)
     uint64_t virt_base = dma_alloc_virt_range(map_size);
 
     if (pages > 1024) {
-        BOOT_LOG("VMM: Mapping large MMIO region: %llu pages (0x%lx -> 0x%lx)", pages, phys_page, virt_base);
+        BOOT_LOG("vmm: mapping large MMIO region: %llu pages (0x%lx -> 0x%lx)", pages, phys_page, virt_base);
     }
 
     for (uint64_t i = 0; i < pages; i++) {
         if (pages > 16384 && (i % 8192 == 0)) {
-            BOOT_LOG("VMM: Mapping progress: %llu/%llu pages...", i, pages);
+            BOOT_LOG("vmm: mapping progress: %llu/%llu pages", i, pages);
         }
         if (!vmm_map_page_no_flush_in(g_pml4, virt_base + i * 0x1000, phys_page + i * 0x1000, PTE_MMIO)) {
             for (uint64_t j = 0; j < i; j++) {
@@ -1055,7 +1056,7 @@ void vmm_remap_framebuffer(uint64_t virt_addr, uint64_t size)
         uint64_t v = virt_start + i * 0x1000;
         uint64_t phys = vmm_virt_to_phys(v);
         if (phys == 0) {
-            DEBUG_WARN("vmm: framebuffer hole at virt 0x%lx, page stays uncached", v);
+            KLOG(LogModule::Mem, LogLevel::Warn, "vmm: framebuffer hole at virt 0x%lx, page stays uncached", v);
             continue;
         }
 
@@ -1138,8 +1139,8 @@ uint64_t vmm_map_kernel_stack(uint64_t stack_phys)
         slot = g_kstack_next_slot++;
     } else {
         spinlock_release_irqrestore(&g_kstack_lock, sl_flags);
-        DEBUG_ERROR("vmm: kernel-stack region exhausted (%llu stacks live)",
-                    (unsigned long long)VMM_KSTACK_REGION_CAPACITY);
+        KLOG(LogModule::Mem, LogLevel::Error, "vmm: kernel-stack region exhausted (%llu stacks live)",
+             (unsigned long long)VMM_KSTACK_REGION_CAPACITY);
         return 0;
     }
     spinlock_release_irqrestore(&g_kstack_lock, sl_flags);
@@ -1181,7 +1182,7 @@ void vmm_unmap_kernel_stack(uint64_t stack_base)
 {
     if (!vmm_is_kernel_stack_region(stack_base) ||
         ((stack_base - VMM_KSTACK_REGION_START - 0x1000) % VMM_KSTACK_SLOT_SIZE) != 0) {
-        DEBUG_ERROR("vmm: kernel stack unmap of non-region base 0x%lx", stack_base);
+        KLOG(LogModule::Mem, LogLevel::Error, "vmm: kernel stack unmap of non-region base 0x%lx", stack_base);
         return;
     }
 

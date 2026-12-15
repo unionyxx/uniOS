@@ -48,7 +48,7 @@ static inline void e1000_write_reg(uint32_t reg, uint32_t value)
         for (volatile int j = 0; j < 100; j++)
             ;
     }
-    DEBUG_WARN("e1000: eEPROM read timeout at %d", addr);
+    KLOG(LogModule::Net, LogLevel::Warn, "e1000: EEPROM read timeout at %d", addr);
     return 0;
 }
 
@@ -64,7 +64,7 @@ static void e1000_read_mac()
         g_e1000.mac[3] = (ral >> 24) & 0xFF;
         g_e1000.mac[4] = rah & 0xFF;
         g_e1000.mac[5] = (rah >> 8) & 0xFF;
-        KLOG(LogModule::Net, LogLevel::Trace, "e1000: MAC from RAL/RAH: %02x:%02x:%02x:%02x:%02x:%02x", g_e1000.mac[0],
+        KLOG(LogModule::Net, LogLevel::Trace, "e1000: MAC from RAL/rah: %02x:%02x:%02x:%02x:%02x:%02x", g_e1000.mac[0],
              g_e1000.mac[1], g_e1000.mac[2], g_e1000.mac[3], g_e1000.mac[4], g_e1000.mac[5]);
         return;
     }
@@ -77,7 +77,7 @@ static void e1000_read_mac()
     g_e1000.mac[4] = w2 & 0xFF;
     g_e1000.mac[5] = (w2 >> 8) & 0xFF;
 
-    KLOG(LogModule::Net, LogLevel::Trace, "e1000: MAC from EEPROM: %02x:%02x:%02x:%02x:%02x:%02x", g_e1000.mac[0],
+    KLOG(LogModule::Net, LogLevel::Trace, "e1000: MAC from eeprom: %02x:%02x:%02x:%02x:%02x:%02x", g_e1000.mac[0],
          g_e1000.mac[1], g_e1000.mac[2], g_e1000.mac[3], g_e1000.mac[4], g_e1000.mac[5]);
     e1000_write_reg(E1000_REG_RAL0,
                     static_cast<uint32_t>(g_e1000.mac[0]) | (static_cast<uint32_t>(g_e1000.mac[1]) << 8) |
@@ -92,7 +92,7 @@ static void e1000_read_mac()
     // physical address, the driver dereferences the kernel VA.
     const DMAAllocation rx_ring = vmm_alloc_dma(1);
     if (!rx_ring.phys) {
-        DEBUG_ERROR("e1000: failed to allocate RX ring");
+        KLOG(LogModule::Net, LogLevel::Error, "e1000: failed to allocate RX ring");
         return false;
     }
 
@@ -103,7 +103,7 @@ static void e1000_read_mac()
     for (int i = 0; i < E1000_NUM_RX_DESC; i++) {
         const DMAAllocation buf = vmm_alloc_dma(1);
         if (!buf.phys) {
-            DEBUG_ERROR("e1000: failed to allocate RX buffer %d", i);
+            KLOG(LogModule::Net, LogLevel::Error, "e1000: failed to allocate RX buffer %d", i);
             return false;
         }
         g_e1000.rx_buffers[i] = reinterpret_cast<uint8_t *>(buf.virt);
@@ -127,7 +127,7 @@ static void e1000_read_mac()
 {
     const DMAAllocation tx_ring = vmm_alloc_dma(1);
     if (!tx_ring.phys) {
-        DEBUG_ERROR("e1000: failed to allocate TX ring");
+        KLOG(LogModule::Net, LogLevel::Error, "e1000: failed to allocate TX ring");
         return false;
     }
 
@@ -141,7 +141,7 @@ static void e1000_read_mac()
     for (int i = 0; i < E1000_NUM_TX_DESC; i++) {
         const DMAAllocation buf = vmm_alloc_dma(1);
         if (!buf.phys) {
-            DEBUG_ERROR("e1000: failed to allocate TX buffer %d", i);
+            KLOG(LogModule::Net, LogLevel::Error, "e1000: failed to allocate TX buffer %d", i);
             return false;
         }
         g_e1000.tx_buffers[i] = reinterpret_cast<uint8_t *>(buf.virt);
@@ -166,7 +166,7 @@ bool e1000_init()
 {
     if (g_e1000.initialized)
         return true;
-    KLOG(LogModule::Net, LogLevel::Trace, "e1000: Scanning for Intel NIC...");
+    KLOG(LogModule::Net, LogLevel::Trace, "e1000: scanning for Intel NIC");
     PciDevice nic;
     bool found = false;
     for (uint16_t b = 0; b < 256 && !found; b++) {
@@ -180,8 +180,9 @@ bool e1000_init()
                 if (pci_config_read8(b, d, f, PCI_CLASS) == 0x02 && pci_config_read8(b, d, f, PCI_SUBCLASS) == 0x00) {
                     const uint16_t device_id = pci_config_read16(b, d, f, PCI_DEVICE_ID);
                     if (!e1000_device_supported(device_id)) {
-                        DEBUG_WARN("e1000: Intel NIC %04x:%04x at %d:%d.%d is not supported by this legacy driver",
-                                   E1000_VENDOR_ID, device_id, b, d, f);
+                        KLOG(LogModule::Net, LogLevel::Warn,
+                             "e1000: Intel NIC %04x:%04x at %d:%d.%d is not supported by this legacy driver",
+                             E1000_VENDOR_ID, device_id, b, d, f);
                         continue;
                     }
                     nic = {static_cast<uint8_t>(b),
@@ -195,13 +196,14 @@ bool e1000_init()
                            pci_config_read8(b, d, f, PCI_HEADER_TYPE),
                            pci_config_read8(b, d, f, PCI_INTERRUPT_LINE)};
                     found = true;
-                    DEBUG_INFO("e1000: found Intel NIC %04x:%04x at %d:%d.%d", nic.vendor_id, nic.device_id, b, d, f);
+                    KLOG(LogModule::Net, LogLevel::Info, "e1000: found Intel NIC %04x:%04x at %d:%d.%d", nic.vendor_id,
+                         nic.device_id, b, d, f);
                 }
             }
         }
     }
     if (!found) {
-        DEBUG_WARN("e1000: no Intel NIC found");
+        KLOG(LogModule::Net, LogLevel::Warn, "e1000: no Intel NIC found");
         return false;
     }
     pci_enable_bus_mastering(&nic);
@@ -209,12 +211,12 @@ bool e1000_init()
     uint64_t bar_sz;
     uint64_t bar0 = pci_get_bar(&nic, 0, &bar_sz);
     if (!pci_bar_is_mmio(&nic, 0)) {
-        DEBUG_ERROR("e1000: bAR0 is not MMIO!");
+        KLOG(LogModule::Net, LogLevel::Error, "e1000: BAR0 is not MMIO");
         return false;
     }
     g_e1000.mmio_base = vmm_map_mmio(bar0, bar_sz);
     if (!g_e1000.mmio_base) {
-        DEBUG_ERROR("e1000: failed to map MMIO");
+        KLOG(LogModule::Net, LogLevel::Error, "e1000: failed to map MMIO");
         return false;
     }
     KLOG(LogModule::Net, LogLevel::Trace, "e1000: MMIO base 0x%lx (phys 0x%lx), size %lu", g_e1000.mmio_base, bar0,
@@ -239,14 +241,14 @@ bool e1000_init()
             ;
         if (e1000_read_reg(E1000_REG_STATUS) & E1000_STATUS_LU) {
             g_e1000.link_up = true;
-            DEBUG_INFO("e1000: link UP");
+            KLOG(LogModule::Net, LogLevel::Info, "e1000: link up");
             break;
         }
     }
     if (!g_e1000.link_up)
-        DEBUG_WARN("e1000: link DOWN");
+        KLOG(LogModule::Net, LogLevel::Warn, "e1000: link down");
     g_e1000.initialized = true;
-    DEBUG_INFO("e1000: initialized");
+    KLOG(LogModule::Net, LogLevel::Info, "e1000: initialized");
     return true;
 }
 
@@ -264,7 +266,7 @@ bool e1000_send(const void *data, uint16_t length)
         for (volatile int i = 0; i < 100; i++)
             ;
     if (timeout <= 0) {
-        DEBUG_WARN("e1000: tX timeout");
+        KLOG(LogModule::Net, LogLevel::Warn, "e1000: TX timeout");
         return false;
     }
     kstring::memcpy(g_e1000.tx_buffers[slot], data, length);
@@ -283,7 +285,7 @@ bool e1000_send(const void *data, uint16_t length)
         // buffer stays where it is either way. Retire the descriptor locally
         // so the ring slot is not wedged forever.
         desc->status = E1000_TXD_STAT_DD;
-        DEBUG_WARN("e1000: TX completion timeout");
+        KLOG(LogModule::Net, LogLevel::Warn, "e1000: TX completion timeout");
         return false;
     }
     return true;
@@ -297,7 +299,7 @@ int e1000_receive(void *buffer, uint16_t max_length)
     if (!(desc->status & E1000_RXD_STAT_DD))
         return 0;
     if (desc->errors) {
-        DEBUG_WARN("e1000: rX error 0x%02x", desc->errors);
+        KLOG(LogModule::Net, LogLevel::Warn, "e1000: RX error 0x%02x", desc->errors);
         desc->status = 0;
         g_e1000.rx_cur = (g_e1000.rx_cur + 1) % E1000_NUM_RX_DESC;
         e1000_write_reg(E1000_REG_RDT, (g_e1000.rx_cur + E1000_NUM_RX_DESC - 1) % E1000_NUM_RX_DESC);

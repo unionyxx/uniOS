@@ -208,7 +208,7 @@ uint32_t cpu_bsp_apic_id()
     kstring::memcpy(&vendor[4], &edx, sizeof(edx));
     kstring::memcpy(&vendor[8], &ecx, sizeof(ecx));
     vendor[12] = '\0';
-    DEBUG_INFO("CPU Vendor: %s (Max Leaf: 0x%x)", vendor, max_basic_leaf);
+    KLOG(LogModule::Kernel, LogLevel::Info, "cpu vendor: %s (max leaf: 0x%x)", vendor, max_basic_leaf);
 
     cpuid(0x80000000U, 0, eax, ebx, ecx, edx);
     const uint32_t max_extended_leaf = eax;
@@ -263,7 +263,7 @@ uint32_t cpu_bsp_apic_id()
     cpu_core_setup(0, g_bsp_apic_id);
     g_cpus[0].online = true;
 
-    BOOT_LOG("Features: SSE:%d SSE2:%d XSAVE:%d AVX:%d ERMS:%d SMEP:%d SMAP:%d NX:%d RDRAND:%d", g_cpu_features.has_sse,
+    BOOT_LOG("features: sse:%d sse2:%d xsave:%d avx:%d erms:%d smep:%d smap:%d nx:%d rdrand:%d", g_cpu_features.has_sse,
              g_cpu_features.has_sse2, g_cpu_features.has_xsave, g_cpu_features.has_avx, g_cpu_features.has_erms,
              g_cpu_features.has_smep, g_cpu_features.has_smap, g_cpu_features.has_nx, g_cpu_features.has_rdrand);
 }

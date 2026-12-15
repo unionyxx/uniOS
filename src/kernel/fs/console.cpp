@@ -65,8 +65,8 @@ static int64_t console_write(VNode *, const void *buf, uint64_t size, uint64_t, 
     const auto *in = static_cast<const uint8_t *>(buf);
 
     if (g_boot_user_stdout_to_framebuffer) {
-        // Boot log: lines that carry a "[...]" prefix are printed raw, the
-        // rest is logged at Info (klog appends its own newline).
+        // Timestamped userspace log records are already formatted. Other
+        // output is logged at info level (klog appends its own newline).
         char line[520];
         uint64_t n = size < sizeof(line) - 1 ? size : sizeof(line) - 1;
         kstring::memcpy(line, in, static_cast<size_t>(n));
@@ -78,7 +78,7 @@ static int64_t console_write(VNode *, const void *buf, uint64_t size, uint64_t, 
         if (n > 0 && line[n - 1] == '\n')
             line[--n] = '\0';
         if (n > 0)
-            klog(LogModule::Boot, LogLevel::Info, nullptr, "%s", line);
+            klog(LogModule::Boot, LogLevel::Info, "%s", line);
         return static_cast<int64_t>(size);
     }
 

@@ -490,7 +490,7 @@ static void reap_kernel_zombies()
         if (!target)
             return;
         process_release_reaped_fds(target);
-        DEBUG_INFO("Reaped detached zombie PID %d", target->pid);
+        KLOG(LogModule::Sched, LogLevel::Info, "reaped detached zombie pid %d", target->pid);
         if (freeable)
             process_free_now(target);
     }
@@ -1093,8 +1093,8 @@ void scheduler_enter_idle(Process *idle)
     vmm_tlb_mark_this_cpu_synced();
     __atomic_store_n(&cpu_get_local()->online, true, __ATOMIC_RELEASE);
     __sync_fetch_and_add(&g_cpu_online_count, 1);
-    BOOT_SUCCESS("SMP: core %u online (%d CPUs total)", cpu_get_local()->cpu_id,
-                 __atomic_load_n(&g_cpu_online_count, __ATOMIC_ACQUIRE));
+    BOOT_LOG("smp: core %u online (%d CPUs total)", cpu_get_local()->cpu_id,
+             __atomic_load_n(&g_cpu_online_count, __ATOMIC_ACQUIRE));
 
     switch_to_task(&bootstrap_prev, idle);
 }
@@ -1344,11 +1344,11 @@ static void shutdown_prepare(uint32_t action, const char *message)
     uint32_t expected = 0;
     if (!__atomic_compare_exchange_n(&g_shutdown_action, &expected, action, false, __ATOMIC_ACQ_REL,
                                      __ATOMIC_ACQUIRE)) {
-        DEBUG_WARN("Shutdown already in progress; ignoring duplicate request.");
+        KLOG(LogModule::Sched, LogLevel::Warn, "shutdown already in progress; ignoring duplicate request");
         halt_forever();
     }
 
-    DEBUG_INFO("%s", message);
+    KLOG(LogModule::Sched, LogLevel::Info, "%s", message);
     shutdown_mark_user_processes_zombie();
     vfs_sync();
     apic_stop_other_cpus();
@@ -1393,7 +1393,7 @@ static void reboot_via_triple_fault()
 
 void system_reboot()
 {
-    shutdown_prepare(1, "System rebooting...");
+    shutdown_prepare(1, "system rebooting");
 
     asm volatile("wbinvd" ::: "memory");
     asm volatile("cli" ::: "memory");
@@ -1407,13 +1407,13 @@ void system_reboot()
 
 void system_poweroff()
 {
-    shutdown_prepare(2, "System powering off...");
+    shutdown_prepare(2, "system powering off");
 
     asm volatile("wbinvd" ::: "memory");
     asm volatile("cli" ::: "memory");
 
     acpi_poweroff();
-    DEBUG_WARN("Poweroff failed, halting CPU.");
+    KLOG(LogModule::Sched, LogLevel::Warn, "poweroff failed, halting CPU");
     halt_forever();
 }
 
@@ -1452,10 +1452,10 @@ void system_poweroff()
 
 void scheduler_init()
 {
-    DEBUG_INFO("Initializing O(1) MLFQ Scheduler...");
+    KLOG(LogModule::Sched, LogLevel::Info, "initializing O(1) MLFQ scheduler");
     Process *kproc = static_cast<Process *>(aligned_alloc(64, sizeof(Process)));
     if (!kproc)
-        panic("Failed to allocate initial process!");
+        panic("scheduler: failed to allocate initial process");
 
     kstring::zero_memory(kproc, sizeof(Process));
     event_init(kproc->event_queue);
@@ -1493,7 +1493,7 @@ void scheduler_init()
 
     cpu_get_local()->kernel_stack = current_rsp;
 
-    DEBUG_INFO("Scheduler Initialized.");
+    KLOG(LogModule::Sched, LogLevel::Info, "scheduler initialized");
 }
 
 extern "C" void kernel_task_wrapper(void (*entry)())
@@ -1512,7 +1512,7 @@ Process *scheduler_create_task(void (*entry)(), const char *name)
     const uint64_t flags = interrupts_save_disable();
     Process *proc = static_cast<Process *>(aligned_alloc(64, sizeof(Process)));
     if (!proc) {
-        DEBUG_ERROR("Failed to allocate process struct");
+        KLOG(LogModule::Sched, LogLevel::Error, "failed to allocate process struct");
         interrupts_restore(flags);
         return nullptr;
     }
@@ -1793,7 +1793,8 @@ static void timed_wait_grow_locked()
     const size_t new_count = g_timed_wait_bucket_count ? g_timed_wait_bucket_count * 2 : k_timed_wait_initial_buckets;
     auto *fresh = static_cast<TimedWaitEntry **>(malloc(new_count * sizeof(TimedWaitEntry *)));
     if (!fresh) {
-        DEBUG_WARN("timed-wait registry cannot grow past %zu buckets", g_timed_wait_bucket_count);
+        KLOG(LogModule::Sched, LogLevel::Warn, "timed-wait registry cannot grow past %zu buckets",
+             g_timed_wait_bucket_count);
         return;
     }
     kstring::zero_memory(fresh, new_count * sizeof(TimedWaitEntry *));
@@ -1849,12 +1850,12 @@ bool scheduler_note_wake_deadline(Process *p, uint64_t deadline_ticks, bool is_e
             // wait's exit path missed its clear. Arming over it could
             // mis-timeout the earlier wait; refuse and let the caller
             // surface the error instead of degrading silently.
-            DEBUG_ERROR("process %p already holds a timed-wait registration (missing clear on an exit path)",
-                        (void *)p);
+            KLOG(LogModule::Sched, LogLevel::Error,
+                 "process %p already holds a timed-wait registration (missing clear on an exit path)", (void *)p);
         } else {
             TimedWaitEntry *e = static_cast<TimedWaitEntry *>(malloc(sizeof(TimedWaitEntry)));
             if (!e) {
-                DEBUG_ERROR("timed-wait entry allocation failed for process %p", (void *)p);
+                KLOG(LogModule::Sched, LogLevel::Error, "timed-wait entry allocation failed for process %p", (void *)p);
             } else {
                 e->proc = p;
                 e->deadline = deadline_ticks;
@@ -2062,7 +2063,7 @@ void scheduler_schedule_elapsed(uint32_t elapsed_jiffies)
         return;
     if (current->stack_base) {
         if (current->stack_base[0] != 0xDEADBEEFDEADBEEFULL || current->stack_base[7] != 0xDEADBEEFDEADBEEFULL)
-            panic("Stack overflow detected!");
+            panic("scheduler: stack overflow detected");
     }
 
     const uint64_t flags = interrupts_save_disable();
@@ -2348,8 +2349,8 @@ void sys_thread_exit(int64_t status)
 
 [[noreturn]] static void process_exit_common(int32_t status, uint64_t value, bool group_kill)
 {
-    DEBUG_INFO("Process %d (%s) exiting with status %d on cpu%u", current_proc()->pid, current_proc()->name, status,
-               cpu_get_local()->cpu_id);
+    KLOG(LogModule::Sched, LogLevel::Info, "process %d (%s) exiting with status %d on cpu%u", current_proc()->pid,
+         current_proc()->name, status, cpu_get_local()->cpu_id);
 
     // exit() from any thread terminates the whole group: signal the siblings
     // before releasing this member's resources so dying members cannot race
@@ -2606,7 +2607,7 @@ void sys_thread_exit(int64_t status)
             process_release_reaped_fds(target);
             if (freeable)
                 process_free_now(target);
-            DEBUG_INFO("Reaped zombie PID %d", child_pid);
+            KLOG(LogModule::Sched, LogLevel::Info, "reaped zombie pid %d", child_pid);
             return static_cast<int64_t>(child_pid);
         }
 

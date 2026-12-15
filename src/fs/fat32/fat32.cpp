@@ -1187,7 +1187,8 @@ static int64_t fat32_vfs_write(VNode *node, const void *buf, uint64_t size, uint
         node->size = offset + bytes_written;
         uint32_t new_size = (uint32_t)node->size;
         if (!dir_update_short_entry(fs, node_data, set_entry_size, &new_size))
-            DEBUG_WARN("fat32: failed to persist new size for %s", node_data->fs->volume_label);
+            KLOG(LogModule::Fs, LogLevel::Warn, "fat32: failed to persist new size for %s",
+                 node_data->fs->volume_label);
     }
 
     spinlock_release(&fs->lock);
@@ -1732,7 +1733,8 @@ bool fat32_init(BlockDevice *dev, FAT32Filesystem *fs_out)
         return false;
 
     if (dev->read_blocks(dev, 0, 1, boot_sector) < 0) {
-        DEBUG_ERROR("fat32: failed to read boot sector from %s", dev->name ? dev->name : "(unnamed)");
+        KLOG(LogModule::Fs, LogLevel::Error, "fat32: failed to read boot sector from %s",
+             dev->name ? dev->name : "(unnamed)");
         free(boot_sector);
         return false;
     }
@@ -1745,8 +1747,8 @@ bool fat32_init(BlockDevice *dev, FAT32Filesystem *fs_out)
     free(boot_sector);
 
     if (dev->block_size != parsed.bytes_per_sector) {
-        DEBUG_WARN("fat32: %s block size %llu does not match FAT sector size %u", dev->name ? dev->name : "(unnamed)",
-                   dev->block_size, parsed.bytes_per_sector);
+        KLOG(LogModule::Fs, LogLevel::Warn, "fat32: %s block size %llu does not match FAT sector size %u",
+             dev->name ? dev->name : "(unnamed)", dev->block_size, parsed.bytes_per_sector);
         return false;
     }
 
@@ -1754,8 +1756,8 @@ bool fat32_init(BlockDevice *dev, FAT32Filesystem *fs_out)
     fs_out->dev = dev;
     fat32_load_fsinfo(fs_out);
 
-    DEBUG_INFO("fat32: initialized on %s label=%s", dev->name ? dev->name : "(unnamed)",
-               fs_out->volume_label[0] ? fs_out->volume_label : "(none)");
+    KLOG(LogModule::Fs, LogLevel::Info, "fat32: initialized on %s label=%s", dev->name ? dev->name : "(unnamed)",
+         fs_out->volume_label[0] ? fs_out->volume_label : "(none)");
     return true;
 }
 

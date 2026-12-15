@@ -399,7 +399,7 @@ void usb_msc_device_connected(UsbDeviceInfo *usb)
 
     auto *dev = alloc_msc_device();
     if (!dev) {
-        KLOG(LogModule::Usb, LogLevel::Warn, "usb-storage: no free device slots");
+        KLOG(LogModule::Usb, LogLevel::Warn, "storage: no free device slots");
         return;
     }
 
@@ -418,13 +418,13 @@ void usb_msc_device_connected(UsbDeviceInfo *usb)
     char model[64] = {};
     usb_msc_inquiry(dev, model, sizeof(model));
     if (!usb_msc_test_unit_ready(dev) || !usb_msc_read_capacity(dev, &dev->block_count, &dev->block_size)) {
-        KLOG(LogModule::Usb, LogLevel::Warn, "usb-storage: device on slot %d is not ready", usb->slot_id);
+        KLOG(LogModule::Usb, LogLevel::Warn, "storage: device on slot %d is not ready", usb->slot_id);
         dev->used = false;
         return;
     }
 
     if (dev->block_size < 512 || dev->block_size > 4096 || (dev->block_size & (dev->block_size - 1)) != 0) {
-        KLOG(LogModule::Usb, LogLevel::Warn, "usb-storage: unsupported logical block size %u", dev->block_size);
+        KLOG(LogModule::Usb, LogLevel::Warn, "storage: unsupported logical block size %u", dev->block_size);
         dev->used = false;
         return;
     }
@@ -450,8 +450,8 @@ void usb_msc_device_connected(UsbDeviceInfo *usb)
 
     block_dev_register(&dev->block_dev);
     partition_scan_all();
-    KLOG(LogModule::Usb, LogLevel::Success, "usb-storage: registered %s (%s, %llu blocks of %u bytes)",
-         dev->block_dev.name, dev->block_dev.model, dev->block_count, dev->block_size);
+    KLOG(LogModule::Usb, LogLevel::Info, "storage: registered %s (%s, %llu blocks of %u bytes)", dev->block_dev.name,
+         dev->block_dev.model, dev->block_count, dev->block_size);
 }
 
 void usb_msc_device_disconnected(const UsbDeviceInfo *usb)

@@ -60,7 +60,7 @@ static void feeder_set_error(MediaPlayer *p, const char *msg)
     p->phase = MEDIA_PLAYER_ERROR;
     snprintf(p->error_msg, sizeof(p->error_msg), "%s", msg);
     pthread_mutex_unlock(&p->lock);
-    LOG_INFO("media", "error: %s", msg);
+    LOG_ERROR("media", "%s", msg);
 }
 
 static void *feeder_thread(void *arg)
@@ -314,7 +314,7 @@ void media_player_start(MediaPlayer *p, const char *path, uint64_t start_rel)
         p->phase = MEDIA_PLAYER_ERROR;
         snprintf(p->error_msg, sizeof(p->error_msg), "thread create failed");
         pthread_mutex_unlock(&p->lock);
-        LOG_INFO("media", "%s", "error: thread create failed");
+        LOG_ERROR("media", "%s", "thread creation failed");
     }
 }
 

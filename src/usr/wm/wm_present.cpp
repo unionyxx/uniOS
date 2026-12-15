@@ -379,7 +379,7 @@ bool wm_present_end_frame(Registry *registry, bool manip, bool inter, uint32_t l
 #ifdef DEBUG
             if ((g_frame_stats.frames_submitted % 120u) == 0) {
                 LOG_INFO("wm",
-                         "stats: sub=%llu skip=%llu comp=%lluus pres=%lluus frame=%lluus max=%lluus "
+                         "stats: sub=%llu SKIP=%llu comp=%lluus pres=%lluus frame=%lluus max=%lluus "
                          "dmg=%llukpx in>sub=%lluus",
                          static_cast<unsigned long long>(g_frame_stats.frames_submitted),
                          static_cast<unsigned long long>(g_frame_stats.frames_skipped),
@@ -418,7 +418,7 @@ bool wm_present_end_frame(Registry *registry, bool manip, bool inter, uint32_t l
             g_wait_start_ticks = get_ticks();
         }
         if (get_ticks() - g_wait_start_ticks > g_wait_warn_interval) {
-            LOG_ERROR("wm", "Display driver has not completed the pending frame");
+            LOG_ERROR("wm", "display driver has not completed the pending frame");
             g_wait_start_ticks = get_ticks();
             if (g_wait_warn_interval < 4000)
                 g_wait_warn_interval *= 2;

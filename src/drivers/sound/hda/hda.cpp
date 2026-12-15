@@ -6,9 +6,6 @@
 #include <kernel/fs/unifs.h>
 #include <kernel/time/timer.h>
 
-#undef DEBUG_INFO
-#undef DEBUG_WARN
-#undef DEBUG_ERROR
 #define DEBUG_INFO(...)
 #define DEBUG_WARN(...)
 #define DEBUG_ERROR(...)
@@ -48,7 +45,7 @@ void hda_init()
         return;
     }
 
-    DEBUG_INFO("Found HDA controller at %02x:%02x.%x", pci_dev.bus, pci_dev.device, pci_dev.function);
+    DEBUG_INFO("hda: controller found at %02x:%02x.%x", pci_dev.bus, pci_dev.device, pci_dev.function);
 
     pci_enable_memory_space(&pci_dev);
     pci_enable_bus_mastering(&pci_dev);
@@ -58,7 +55,7 @@ void hda_init()
 
     hda_info.base = vmm_map_mmio(bar0_base, bar0_size);
     if (!hda_info.base) {
-        DEBUG_ERROR("hda: mMIO mapping failed");
+        DEBUG_ERROR("hda: MMIO mapping failed");
         return;
     }
 
@@ -174,7 +171,7 @@ void hda_init()
             }
             DEBUG_INFO("input buffers allocated");
         } else {
-            DEBUG_WARN("failed to allocate input buffers - recording disabled");
+            DEBUG_WARN("failed to allocate input buffers; recording disabled");
             hda_info.input_stream = 0;
         }
     }
@@ -283,7 +280,7 @@ void hda_init()
 
     // Check if we found any usable codec.
     if (hda_info.codec == HDA_INVALID) {
-        DEBUG_ERROR("failed to find codec.");
+        DEBUG_ERROR("failed to find codec");
         return;
     }
 
@@ -308,7 +305,7 @@ void hda_init()
     }
 
     if (hda_info.afg.node == HDA_INVALID) {
-        DEBUG_ERROR("failed to find afg node.");
+        DEBUG_ERROR("failed to find afg node");
         return;
     }
 
@@ -343,7 +340,7 @@ void hda_init()
 
     // Failsafe: if the controller is offline or returned garbage data, abort cleanly
     if (node_count == 0xFFFFFFFF || node_count == 0) {
-        DEBUG_ERROR("HDA controller returned invalid node count! Aborting HDA init.");
+        DEBUG_ERROR("hda: invalid node count; initialization aborted");
         return;
     }
 
@@ -353,7 +350,7 @@ void hda_init()
     for (uint32_t node = first_node; node < last_node; node++) {
         // CRITICAL: Prevent array out-of-bounds memory corruption
         if (node >= HDA_MAX_AFG_NODES) {
-            DEBUG_WARN("Skipping out-of-bounds HDA node: %d", node);
+            DEBUG_WARN("skipping out-of-bounds HDA node: %d", node);
             continue;
         }
 
@@ -426,7 +423,7 @@ void hda_init()
 
     hda_set_volume(100);
 
-    DEBUG_INFO("init completed");
+    DEBUG_INFO("hda: initialized");
 }
 
 uint16_t hda_get_node_connection_entry(HdAudioNode *node, uint32_t connection_entry_number)
@@ -468,7 +465,7 @@ void hda_init_pin(HdAudioNode *node)
 {
     // Check if node widget type is pin complex.
     if (node->node_type != HDA_WIDGET_PIN_COMPLEX) {
-        DEBUG_WARN("trying to initialize non pin widget");
+        DEBUG_WARN("cannot initialize non-pin widget");
         return;
     }
 
@@ -502,7 +499,7 @@ void hda_init_mixer(HdAudioNode *node)
 {
     // Check if node widget type is mixer.
     if (node->node_type != HDA_WIDGET_AUDIO_MIXER) {
-        DEBUG_WARN("trying to initialize non audio output widget");
+        DEBUG_WARN("cannot initialize non-audio output widget");
         return;
     }
 
@@ -529,7 +526,7 @@ void hda_init_output(HdAudioNode *node)
 {
     // Check if node widget type is output.
     if (node->node_type != HDA_WIDGET_AUDIO_OUTPUT) {
-        DEBUG_WARN("trying to initialize non audio output widget");
+        DEBUG_WARN("cannot initialize non-audio output widget");
         return;
     }
 
@@ -561,7 +558,7 @@ void hda_init_output(HdAudioNode *node)
 void hda_reset()
 {
     if (!hda_info.is_initialized) {
-        DEBUG_ERROR("hd audio device is not initialized");
+        DEBUG_ERROR("hda: device not initialized");
         return;
     }
 
@@ -654,7 +651,7 @@ void hda_set_node_volume(HdAudioNode *node, uint32_t volume)
     }
 
     if (!output_amplifier_capabilities) {
-        DEBUG_WARN("output amp capabilities are 0 at node %d | %d", node->node, node->node_type);
+        DEBUG_WARN("output amp capabilities are 0 at node %d, %d", node->node, node->node_type);
         return;
     }
 
@@ -667,14 +664,14 @@ void hda_set_node_volume(HdAudioNode *node, uint32_t volume)
     // Set gain.
     hda_send_command(hda_info.codec, node->node, HDA_VERB_SET_AMPLIFIER_GAIN, payload);
 
-    DEBUG_INFO("set node %d | %d volume to %d (amp capabilities: %p)", node->node, node->node_type, volume,
+    DEBUG_INFO("set node %d, %d volume to %d (amp capabilities: %p)", node->node, node->node_type, volume,
                output_amplifier_capabilities);
 }
 
 void hda_set_volume(uint8_t volume)
 {
     if (!hda_info.is_initialized) {
-        DEBUG_ERROR("hd audio device is not initialized");
+        DEBUG_ERROR("hda: device not initialized");
         return;
     }
 
@@ -846,19 +843,19 @@ static void hda_begin_playback()
 void hda_play(uint8_t *data, uint32_t size)
 {
     if (!hda_info.is_initialized) {
-        DEBUG_ERROR("hd audio device is not initialized");
+        DEBUG_ERROR("hda: device not initialized");
         return;
     }
 
     // Do not play if sound card is already busy. In future we may add sound mixing.
     if (hda_info.is_playing) {
-        DEBUG_WARN("already playing! stop current playback before playing next sound");
+        DEBUG_WARN("playback already active");
         return;
     }
 
     hda_reset_stream_registers();
 
-    DEBUG_INFO("playing sound data ptr: %p | data size: %d", data, size);
+    DEBUG_INFO("playing sound data ptr: %p, data size: %d", data, size);
 
     hda_info.sound_data = data;
     hda_info.sound_data_size = size;
@@ -884,12 +881,12 @@ void hda_play(uint8_t *data, uint32_t size)
 void hda_stream_start(uint32_t (*refill)(uint8_t *dst, uint32_t len, bool *drained))
 {
     if (!hda_info.is_initialized) {
-        DEBUG_ERROR("hd audio device is not initialized");
+        DEBUG_ERROR("hda: device not initialized");
         return;
     }
 
     if (hda_info.is_playing) {
-        DEBUG_WARN("already playing! stop current playback before starting a stream");
+        DEBUG_WARN("stream playback already active");
         return;
     }
 
@@ -930,13 +927,13 @@ void hda_stream_start(uint32_t (*refill)(uint8_t *dst, uint32_t len, bool *drain
 void hda_resume()
 {
     if (!hda_info.is_initialized) {
-        DEBUG_ERROR("hd audio device is not initialized");
+        DEBUG_ERROR("hda: device not initialized");
         return;
     }
 
     // Nothing to resume?
     if (!hda_info.is_playing) {
-        DEBUG_WARN("trying to resume playback, but nothing is played!");
+        DEBUG_WARN("cannot resume playback while stopped");
         return;
     }
 
@@ -949,13 +946,13 @@ void hda_resume()
 void hda_pause()
 {
     if (!hda_info.is_initialized) {
-        DEBUG_ERROR("hd audio device is not initialized");
+        DEBUG_ERROR("hda: device not initialized");
         return;
     }
 
     // Nothing to pause?
     if (!hda_info.is_playing) {
-        DEBUG_WARN("trying to pause playback, but nothing is played!");
+        DEBUG_WARN("cannot pause playback while stopped");
         return;
     }
 
@@ -968,17 +965,17 @@ void hda_pause()
 void hda_stop()
 {
     if (!hda_info.is_initialized) {
-        DEBUG_ERROR("hd audio device is not initialized");
+        DEBUG_ERROR("hda: device not initialized");
         return;
     }
 
     // Nothing to stop?
     if (!hda_info.is_playing) {
-        DEBUG_WARN("trying to stop playback, but nothing is played!");
+        DEBUG_WARN("cannot stop playback while stopped");
         return;
     }
 
-    DEBUG_INFO("trying to reset stream");
+    DEBUG_INFO("resetting stream");
 
     // Stop stream.
     mmio_write8((void *)(hda_info.output_stream + HDA_STREAM_DESCRIPTOR_STREAM_CONTROL_1),
@@ -1092,13 +1089,13 @@ uint32_t hda_get_played_bytes()
 uint32_t hda_get_stream_position()
 {
     if (!hda_info.is_initialized) {
-        DEBUG_ERROR("hd audio device is not initialized");
+        DEBUG_ERROR("hda: device not initialized");
         return 0;
     }
 
     // Nothing is playing?
     if (!hda_info.is_playing) {
-        DEBUG_WARN("nothing is playing");
+        DEBUG_WARN("playback is stopped");
         return 0;
     }
 
@@ -1109,7 +1106,7 @@ uint32_t hda_get_stream_position()
 void hda_set_channel_volume(uint32_t node_id, uint8_t left, uint8_t right)
 {
     if (!hda_info.is_initialized) {
-        DEBUG_ERROR("hd audio device is not initialized");
+        DEBUG_ERROR("hda: device not initialized");
         return;
     }
 
@@ -1160,7 +1157,7 @@ void hda_set_channel_volume(uint32_t node_id, uint8_t left, uint8_t right)
 void hda_init_input_pin(HdAudioNode *node)
 {
     if (node->node_type != HDA_WIDGET_PIN_COMPLEX) {
-        DEBUG_WARN("trying to initialize non pin widget as input");
+        DEBUG_WARN("cannot initialize non-pin widget as input");
         return;
     }
 
@@ -1195,7 +1192,7 @@ bool hda_is_recording()
 void hda_record_start(uint8_t *buffer, uint32_t size)
 {
     if (!hda_info.is_initialized) {
-        DEBUG_ERROR("hd audio device is not initialized");
+        DEBUG_ERROR("hda: device not initialized");
         return;
     }
 
@@ -1267,7 +1264,7 @@ void hda_record_start(uint8_t *buffer, uint32_t size)
 void hda_record_stop()
 {
     if (!hda_info.is_initialized) {
-        DEBUG_ERROR("hd audio device is not initialized");
+        DEBUG_ERROR("hda: device not initialized");
         return;
     }
 

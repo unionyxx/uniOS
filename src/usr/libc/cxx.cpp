@@ -39,8 +39,8 @@ void *operator new[](size_t, void *p) noexcept
 
 extern "C" void __cxa_pure_virtual()
 {
-    const char *err = "FATAL: Pure virtual call!\n";
-    __asm__ __volatile__("syscall" : : "a"(1), "D"(1), "S"(err), "d"(26) : "rcx", "r11", "memory");
+    const char *err = "c++ runtime: pure virtual call\n";
+    __asm__ __volatile__("syscall" : : "a"(1), "D"(1), "S"(err), "d"(31) : "rcx", "r11", "memory");
     while (1)
         ;
 }

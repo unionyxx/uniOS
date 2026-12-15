@@ -61,7 +61,7 @@ bool viewer_load(ViewerState *st, const char *path)
     uint8_t *data = nullptr;
     uint32_t size = 0;
     if (!gui_load_file(path, &data, &size)) {
-        LOG_INFO("imageviewer", "load failed: %s", path);
+        LOG_ERROR("imageviewer", "failed to load %s", path);
         st->status = VIEWER_ERROR;
         viewer_update_title(st);
         return false;
@@ -69,7 +69,7 @@ bool viewer_load(ViewerState *st, const char *path)
     bool ok = media_image_decode(data, size, &st->image);
     free(data);
     if (!ok) {
-        LOG_INFO("imageviewer", "decode failed: %s", path);
+        LOG_ERROR("imageviewer", "failed to decode %s", path);
         st->status = VIEWER_ERROR;
         viewer_update_title(st);
         return false;
@@ -113,7 +113,7 @@ void viewer_ensure_scaled(ViewerState *st, int dw, int dh)
     st->scaled_w = dw;
     st->scaled_h = dh;
     if (!media_image_scale(&st->image, &st->scaled, dw, dh)) {
-        LOG_INFO("imageviewer", "scale to %dx%d failed, blitting native", dw, dh);
+        LOG_WARN("imageviewer", "failed to scale to %dx%d; using native size", dw, dh);
         st->scaled_w = 0;
         st->scaled_h = 0;
     }

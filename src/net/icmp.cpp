@@ -41,7 +41,7 @@ void icmp_init()
     for (auto &e : g_ping_ring)
         e.state = PING_UNUSED;
     spinlock_release_irqrestore(&g_ping_ring_lock, flags);
-    DEBUG_INFO("icmp: layer initialized");
+    KLOG(LogModule::Net, LogLevel::Info, "icmp: layer initialized");
 }
 
 uint32_t icmp_rtt_ms(uint64_t sent_ticks, uint64_t now_ticks)
@@ -135,7 +135,7 @@ void icmp_receive(const void *data, uint16_t length, uint32_t src_ip)
     // otherwise drive echo replies with garbage RTTs (IPv4/UDP/TCP all
     // validate on receive; ICMP must too).
     if (ipv4_checksum(data, length) != 0) {
-        DEBUG_WARN("icmp: bad checksum");
+        KLOG(LogModule::Net, LogLevel::Warn, "icmp: bad checksum");
         return;
     }
 
@@ -178,8 +178,9 @@ void icmp_receive(const void *data, uint16_t length, uint32_t src_ip)
                 if (e.state == PING_IN_FLIGHT && e.id == id && e.seq == seq) {
                     e.rtt_ms = icmp_rtt_ms(e.sent_ticks, now);
                     e.state = PING_REPLIED;
-                    DEBUG_INFO("icmp: echo reply from %d.%d.%d.%d seq=%d rtt=%ums", src_ip & 0xFF, (src_ip >> 8) & 0xFF,
-                               (src_ip >> 16) & 0xFF, (src_ip >> 24) & 0xFF, seq, e.rtt_ms);
+                    KLOG(LogModule::Net, LogLevel::Info, "icmp: echo reply from %d.%d.%d.%d seq=%d rtt=%ums",
+                         src_ip & 0xFF, (src_ip >> 8) & 0xFF, (src_ip >> 16) & 0xFF, (src_ip >> 24) & 0xFF, seq,
+                         e.rtt_ms);
                     break;
                 }
             }

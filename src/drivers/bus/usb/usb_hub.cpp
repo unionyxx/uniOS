@@ -57,7 +57,7 @@ static void hub_interrupt_cb(uint8_t slot_id, uint8_t ep_num, void *data, uint16
 
 void usb_hub_init()
 {
-    KLOG(LogModule::Usb, LogLevel::Info, "USB Hub Driver Initialized");
+    KLOG(LogModule::Usb, LogLevel::Info, "hub: driver initialized");
     g_num_hubs = 0;
 }
 
@@ -68,7 +68,7 @@ bool usb_hub_register(uint8_t slot_id, uint8_t root_port, uint8_t speed, uint8_t
         return false;
 
     if (intr_endpoint == 0) {
-        KLOG(LogModule::Usb, LogLevel::Warn, "USB Hub (Slot %d) has no configured interrupt endpoint; skipping",
+        KLOG(LogModule::Usb, LogLevel::Warn, "usb hub (slot %d) has no configured interrupt endpoint; skipping",
              slot_id);
         return false;
     }
@@ -77,11 +77,11 @@ bool usb_hub_register(uint8_t slot_id, uint8_t root_port, uint8_t speed, uint8_t
     uint16_t transferred;
     if (!xhci_control_transfer(slot_id, USB_REQ_DEVICE_TO_HOST | USB_REQ_TYPE_CLASS | USB_REQ_RECIPIENT_DEVICE,
                                HUB_REQ_GET_DESCRIPTOR, (0x29 << 8), 0, sizeof(HubDescriptor), &desc, &transferred)) {
-        KLOG(LogModule::Usb, LogLevel::Error, "Failed to get Hub Descriptor for slot %d", slot_id);
+        KLOG(LogModule::Usb, LogLevel::Error, "failed to get hub descriptor for slot %d", slot_id);
         return false;
     }
 
-    KLOG(LogModule::Usb, LogLevel::Info, "USB Hub: %d ports, PowerOn2Good=%dms", desc.bNbrPorts,
+    KLOG(LogModule::Usb, LogLevel::Info, "usb hub: %d ports, PowerOn2Good=%dms", desc.bNbrPorts,
          desc.bPwrOn2PwrGood * 2);
 
     UsbHub *hub = &g_hubs[g_num_hubs];
@@ -143,7 +143,7 @@ void usb_hub_poll()
 
                     // If device connected, reset and enumerate
                     if (status & HUB_STAT_PORT_CONNECTION) {
-                        KLOG(LogModule::Usb, LogLevel::Info, "Device connected on Hub Slot %d Port %d",
+                        KLOG(LogModule::Usb, LogLevel::Info, "device connected on hub slot %d port %d",
                              hub->device_slot, port);
 
                         // Reset the port
@@ -172,10 +172,10 @@ void usb_hub_poll()
                         else if (status & HUB_STAT_PORT_HIGH_SPEED)
                             speed = XHCI_SPEED_HIGH;
 
-                        KLOG(LogModule::Usb, LogLevel::Trace, "Hub Port Speed: %d", speed);
+                        KLOG(LogModule::Usb, LogLevel::Trace, "hub port speed: %d", speed);
                         usb_enumerate_device(port, hub->device_slot, port, speed);
                     } else {
-                        KLOG(LogModule::Usb, LogLevel::Info, "Device disconnected from Hub Slot %d Port %d",
+                        KLOG(LogModule::Usb, LogLevel::Info, "device disconnected from hub slot %d port %d",
                              hub->device_slot, port);
                         usb_remove_device(hub->device_slot, port);
                     }

@@ -398,7 +398,7 @@ static void keyboard_interrupt_cb(uint8_t slot_id, uint8_t ep_num, void *data, u
 
     if (!keyboard_report_layout.valid) {
         if (!keyboard_warned_unsupported) {
-            KLOG(LogModule::Usb, LogLevel::Warn, "HID: Unsupported keyboard report format, ignoring input safely");
+            KLOG(LogModule::Usb, LogLevel::Warn, "hid: unsupported keyboard report format, ignoring input safely");
             keyboard_warned_unsupported = true;
         }
         clear_repeat_state();
@@ -502,14 +502,14 @@ static void attach_keyboard(UsbDeviceInfo *dev)
         keyboard_boot_protocol = hid_set_protocol(dev, dev->kbd_interface, HID_PROTOCOL_BOOT);
         if (!keyboard_boot_protocol) {
             KLOG(LogModule::Usb, LogLevel::Info,
-                 "HID: Keyboard boot protocol unavailable, falling back to report descriptor decoding");
+                 "hid: keyboard boot protocol unavailable, falling back to report descriptor decoding");
         }
     }
 
     if (!keyboard_boot_protocol) {
         if (!load_keyboard_report_layout(dev)) {
             KLOG(LogModule::Usb, LogLevel::Warn,
-                 "HID: Failed to parse keyboard report descriptor, ignoring unsupported input safely");
+                 "hid: failed to parse keyboard report descriptor, ignoring unsupported input safely");
         }
     }
 
@@ -524,15 +524,14 @@ static void attach_keyboard(UsbDeviceInfo *dev)
     if (packet_size > 64)
         packet_size = 64;
     if (!xhci_submit_interrupt_transfer(dev->slot_id, dev->kbd_endpoint, packet_size)) {
-        KLOG(LogModule::Usb, LogLevel::Error, "HID: Failed to arm keyboard interrupt endpoint (Slot %d, EP %d)",
+        KLOG(LogModule::Usb, LogLevel::Error, "hid: failed to arm keyboard interrupt endpoint (slot %d, EP %d)",
              dev->slot_id, dev->kbd_endpoint);
         keyboard_available = false;
         keyboard_device = nullptr;
         reset_keyboard_decoder_state();
         return;
     }
-    KLOG(LogModule::Usb, LogLevel::Success, "HID: Keyboard initialized (Slot %d, EP %d)", dev->slot_id,
-         dev->kbd_endpoint);
+    KLOG(LogModule::Usb, LogLevel::Info, "hid: keyboard initialized (slot %d, EP %d)", dev->slot_id, dev->kbd_endpoint);
 }
 
 static void attach_mouse(UsbDeviceInfo *dev)
@@ -546,10 +545,10 @@ static void attach_mouse(UsbDeviceInfo *dev)
 
     if (dev->mouse_is_boot) {
         if (hid_set_protocol(dev, dev->mouse_interface, HID_PROTOCOL_BOOT)) {
-            KLOG(LogModule::Usb, LogLevel::Info, "HID: Set Mouse Boot Protocol OK");
+            KLOG(LogModule::Usb, LogLevel::Info, "hid: set mouse boot protocol ok");
         } else {
             KLOG(LogModule::Usb, LogLevel::Info,
-                 "HID: Mouse boot protocol unavailable, continuing with device default protocol");
+                 "hid: mouse boot protocol unavailable, continuing with device default protocol");
         }
     }
 
@@ -562,15 +561,14 @@ static void attach_mouse(UsbDeviceInfo *dev)
     if (packet_size > 64)
         packet_size = 64;
     if (!xhci_submit_interrupt_transfer(dev->slot_id, dev->mouse_endpoint, packet_size)) {
-        KLOG(LogModule::Usb, LogLevel::Error, "HID: Failed to arm mouse interrupt endpoint (Slot %d, EP %d)",
+        KLOG(LogModule::Usb, LogLevel::Error, "hid: failed to arm mouse interrupt endpoint (slot %d, EP %d)",
              dev->slot_id, dev->mouse_endpoint);
         mouse_available = false;
         mouse_data_received = false;
         mouse_device = nullptr;
         return;
     }
-    KLOG(LogModule::Usb, LogLevel::Success, "HID: Mouse initialized (Slot %d, EP %d)", dev->slot_id,
-         dev->mouse_endpoint);
+    KLOG(LogModule::Usb, LogLevel::Info, "hid: mouse initialized (slot %d, EP %d)", dev->slot_id, dev->mouse_endpoint);
 }
 
 void usb_hid_device_connected(UsbDeviceInfo *dev)
@@ -608,8 +606,8 @@ void usb_hid_init()
     keyboard_available = keyboard_device != nullptr;
     mouse_available = mouse_device != nullptr;
 
-    KLOG(LogModule::Usb, LogLevel::Info, "hid: keyboard=%s mouse=%s", keyboard_available ? "YES" : "NO",
-         mouse_available ? "YES" : "NO");
+    KLOG(LogModule::Usb, LogLevel::Info, "hid: keyboard=%s mouse=%s", keyboard_available ? "yes" : "no",
+         mouse_available ? "yes" : "no");
 }
 
 void usb_hid_update()

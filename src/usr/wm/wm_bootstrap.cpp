@@ -68,11 +68,11 @@ Registry *wm_bootstrap()
         bool pixops_ok = gui_pixops_self_test();
         LOG_INFO("wm", "pixel op self-test: %s", pixops_ok ? "PASS" : "FAIL");
         if (!pixops_ok)
-            LOG_ERROR("wm", "SIMD pixel ops diverge from scalar reference; rendering may be corrupt");
+            LOG_ERROR("wm", "simd pixel ops diverge from scalar reference; rendering may be corrupt");
         bool glass_ok = glass_self_test();
         LOG_INFO("wm", "glass self-test: %s", glass_ok ? "PASS" : "FAIL");
         if (!glass_ok)
-            LOG_ERROR("wm", "Glass lens map or sampler is inconsistent; dock glass may be corrupt");
+            LOG_ERROR("wm", "glass lens map or sampler is inconsistent; dock glass may be corrupt");
         bool font_ok = gui_font_self_test();
         LOG_INFO("wm", "font self-test: %s", font_ok ? "PASS" : "FAIL");
         if (!font_ok)
