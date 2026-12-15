@@ -9,7 +9,7 @@ import os
 import struct
 from pathlib import Path
 
-from PIL import Image
+from PIL import Image, ImageOps
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
@@ -41,9 +41,9 @@ except AttributeError:  # Pillow < 9.1
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Package SVG wallpapers into a UOWP wallpaper container.")
-    parser.add_argument("--light", required=True, help="Light wallpaper SVG source.")
-    parser.add_argument("--dark", required=True, help="Dark wallpaper SVG source.")
+    parser = argparse.ArgumentParser(description="Package wallpapers into a UOWP wallpaper container.")
+    parser.add_argument("--light", required=True, help="Light wallpaper SVG or raster image source.")
+    parser.add_argument("--dark", required=True, help="Dark wallpaper SVG or raster image source.")
     parser.add_argument("--output", required=True, help="Output .uowp package.")
     parser.add_argument("--width", type=int, default=2560, help="Rendered wallpaper width.")
     parser.add_argument("--height", type=int, default=1440, help="Rendered wallpaper height.")
@@ -52,12 +52,17 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
-def render_svg(svg_path: Path, width: int, height: int, variant: int) -> Image.Image:
-    # Pass the SVG as bytes: cairosvg's url= handling is fragile with
-    # non-URI paths (especially Windows drive letters).
-    svg_bytes = svg_path.read_bytes()
-    png_bytes = cairosvg.svg2png(bytestring=svg_bytes, output_width=width, output_height=height)
-    return Image.open(io.BytesIO(png_bytes)).convert("RGBA")
+def render_wallpaper(source_path: Path, width: int, height: int) -> Image.Image:
+    if source_path.suffix.lower() == ".svg":
+        # Pass the SVG as bytes: cairosvg's url= handling is fragile with
+        # non-URI paths (especially Windows drive letters).
+        svg_bytes = source_path.read_bytes()
+        png_bytes = cairosvg.svg2png(bytestring=svg_bytes, output_width=width, output_height=height)
+        return Image.open(io.BytesIO(png_bytes)).convert("RGBA")
+
+    with Image.open(source_path) as source:
+        image = ImageOps.exif_transpose(source).convert("RGBA")
+    return ImageOps.fit(image, (width, height), method=RESAMPLE.LANCZOS)
 
 
 def raw_bgra_bytes(image: Image.Image) -> bytes:
@@ -150,7 +155,7 @@ def main() -> int:
         raise SystemExit("preview dimensions must be positive")
     for source in (light_path, dark_path):
         if not source.is_file():
-            raise SystemExit(f"wallpaper SVG not found: {source}")
+            raise SystemExit(f"wallpaper source not found: {source}")
 
     sources = [
         (UOWP_VARIANT_LIGHT, "light", light_path),
@@ -158,7 +163,7 @@ def main() -> int:
     ]
     entries = []
     for variant, _name, source in sources:
-        image = render_svg(source, args.width, args.height, variant)
+        image = render_wallpaper(source, args.width, args.height)
         entries.append(
             {
                 "variant": variant,

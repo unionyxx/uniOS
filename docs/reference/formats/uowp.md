@@ -62,12 +62,12 @@ See [Runtime configuration](../config.md) and [Window manager](../wm.md).
 
 ## Generation
 
-The default package is generated from `assets/wallpapers/wp_light.svg` and `wp_dark.svg` (gitignored inputs):
+The default package is generated from the tracked `assets/wallpapers/wp_light.JPG` and `wp_dark.JPG` inputs:
 
 ```sh
 python3 tools/wallpaper_package.py \
-    --light assets/wallpapers/wp_light.svg \
-    --dark assets/wallpapers/wp_dark.svg \
+    --light assets/wallpapers/wp_light.JPG \
+    --dark assets/wallpapers/wp_dark.JPG \
     --output default.uowp
 ```
 
