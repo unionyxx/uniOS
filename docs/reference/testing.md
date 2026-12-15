@@ -6,7 +6,7 @@ Kernel tests use the `KTEST()` macro (`include/kernel/ktest.h`); system-level va
 
 - `KTEST(name)` defines a test function and registers a `KTestCase{name, func}` in the `.ktests` linker section, bracketed by `__ktests_start`/`__ktests_end`.
 - `ktest_run_all()` walks the section, runs each test, records failures with condition/file/line, and prints a pass/fail summary.
-- Assertions: `KTEST_EXPECT` (returns from the test on failure) and `KTEST_EXPECT_EQ`.
+- Assertions: `KTEST_EXPECT` (returns from the test on failure) and `KTEST_EXPECT_EQ`. The first failure prints `ktest failure: <name> failed: <condition> (<file>:<line>)`; QEMU smoke treats that prefix as an immediate failure so a later crash cannot hide the original assertion.
 - Tests run only in debug builds, after filesystem mounts and before SMP bring-up. Release builds boot straight to the desktop.
 - The suite runs with interrupts enabled (BSP-local, before SMP): timed waits need real timer ticks, and the tick counter only advances from the timer IRQ — parked waiters would hang without it. `kmain` restores IF=0 before SMP bring-up, which expects to enter that way.
 - Test files live next to the code they cover as `*_tests.cpp`: PMM/VMM/heap tests in `src/mm/tests/`, scheduler/SMP/syscall tests in `src/kernel/tests/`, congestion-control and DNS tests in `src/net/`.
@@ -23,9 +23,9 @@ meson test -C build/debug --suite smoke --print-errorlogs
 The harness (`tools/qemu_smoke.py`) boots `boot.img` headless with serial on stdio and enforces:
 
 - Success markers: `first desktop frame submitted` (always), `ktest suite passed` and `task teardown audit: PASS` (debug builds).
-- Failure markers: `ktest suite failed`, `KERNEL PANIC`, and `task teardown audit: FAIL` (debug builds).
+- Failure markers: the first `ktest failure:`, `ktest suite failed`, `EXCEPTION CAUGHT!`, `KERNEL PANIC`, AP bring-up failures, and `task teardown audit: FAIL` (debug builds).
 
-The suite runs the boot at both 512 MiB and 8 GiB (`qemu-smoke-highmem`). The latter puts physical RAM above 4 GiB and covers the handoff identity-map cleanup, anonymous mappings, TLS installation, and `mprotect` in that layout.
+The suite runs the boot at both 512 MiB and 8 GiB (`qemu-smoke-highmem`). The latter puts physical RAM above 4 GiB and uses two cores, covering the handoff identity-map cleanup, anonymous mappings, TLS installation, `mprotect`, and DMA32 allocation of the AP trampoline page tables in that layout.
 
 Debug builds also run a userspace thread self-test: the deferred boot-services task `kernel_exec`s `/bin/threadtest.elf` (plain C, `crt0 + libc`, no GUI) after the net self-test spawn. It exercises create (with cross-thread fd visibility), mutex, condvar (timedwait timeout cycles), join, detach, tls, and wavprobe scenarios, exits nonzero when any scenario fails, and prints one serial summary line:
 

@@ -18,8 +18,8 @@ bool ktest_verbose_enabled()
 void ktest_record_failure(const char *condition, const char *file, int line)
 {
     g_current_test_failed = true;
-    DEBUG_ERROR("ktest %s failed: %s (%s:%d)", g_current_test_name ? g_current_test_name : "<unknown>", condition, file,
-                line);
+    DEBUG_ERROR("ktest failure: %s failed: %s (%s:%d)", g_current_test_name ? g_current_test_name : "<unknown>",
+                condition, file, line);
 }
 
 void ktest_run_all()

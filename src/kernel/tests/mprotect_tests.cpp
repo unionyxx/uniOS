@@ -6,6 +6,7 @@
 #include <kernel/process.h>
 #include <kernel/syscall.h>
 #include <kernel/user_ptr.h>
+#include <uapi/errno.h>
 #include <uapi/syscalls.h>
 
 extern "C" int64_t sys_mprotect(void *addr, size_t len, int prot);
@@ -169,4 +170,35 @@ KTEST(mprotect_subrange_split_then_unmap)
 
     leader->page_table = orig_page_table;
     leader->vmalist->head = orig_vma_list;
+}
+
+// A boot identity alias can have a present PTE without being a user mapping.
+// This must not depend on how much physical RAM the host happened to map.
+KTEST(mprotect_rejects_present_pte_without_vma)
+{
+    Process *leader = process_get_current();
+    KTEST_EXPECT(leader != nullptr);
+
+    uint64_t *orig_page_table = leader->page_table;
+    VMA *orig_vma_list = leader->vmalist->head;
+    if (!leader->page_table)
+        leader->page_table = vmm_get_kernel_pml4();
+
+    void *frame = pmm_alloc_frame();
+    KTEST_EXPECT(frame != nullptr);
+    const Result<void> map = vmm_replace_page_in(leader->page_table, TEST_VADDR, reinterpret_cast<uint64_t>(frame),
+                                                 PTE_PRESENT | PTE_USER | PTE_WRITABLE);
+    KTEST_EXPECT(map.ok());
+    leader->vmalist->head = nullptr;
+
+    const int64_t res = sys_mprotect(reinterpret_cast<void *>(TEST_VADDR), 4096, PROT_NONE);
+    const uint64_t flags_after = vmm_get_page_flags_in(leader->page_table, TEST_VADDR);
+
+    vmm_unmap_page_in(leader->page_table, TEST_VADDR);
+    pmm_free_frame(frame);
+    leader->page_table = orig_page_table;
+    leader->vmalist->head = orig_vma_list;
+
+    KTEST_EXPECT_EQ(res, -ENOMEM);
+    KTEST_EXPECT((flags_after & PTE_WRITABLE) != 0);
 }

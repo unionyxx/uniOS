@@ -879,10 +879,16 @@ if qemu.found() and ovmf_code != '' and fs.exists(ovmf_code)
     ]
   endif
   qemu_smoke_fail_args = [
-    '--fail',
-    'ktest suite failed',
-    '--fail',
-    'KERNEL PANIC',
+    '--fail', 'ktest failure:',
+    '--fail', 'ktest suite failed',
+    '--fail', 'EXCEPTION CAUGHT!',
+    '--fail', 'KERNEL PANIC',
+    # A multi-core test must not degrade to one CPU and then merely time out
+    # waiting for its desktop marker. Report the actual bring-up failure.
+    '--fail', 'did not come online in time',
+    '--fail', 'SMP: no APs started',
+    '--fail', 'SMP: failed to build trampoline page tables',
+    '--fail', 'SMP: no free low-memory page',
   ]
   if build_is_debug
     qemu_smoke_fail_args += [
@@ -921,7 +927,8 @@ if qemu.found() and ovmf_code != '' and fs.exists(ovmf_code)
   )
 
   # RAM above 4 GiB changes the boot identity map and exercises user address
-  # allocation next to it. The later -m overrides the base command's 512M.
+  # allocation next to it. Two cores also cover low-address AP page tables.
+  # The later -m overrides the base command's 512M.
   test(
     'qemu-smoke-highmem',
     py,
@@ -929,9 +936,9 @@ if qemu.found() and ovmf_code != '' and fs.exists(ovmf_code)
       qemu_smoke,
       '--timeout',
       smoke_qemu_timeout,
-    ] + qemu_smoke_success_args + qemu_smoke_fail_args + [
+    ] + qemu_smoke_success_args + ['--success', 'SMP scheduler ready on 2 CPUs'] + qemu_smoke_fail_args + [
       '--',
-    ] + qemu_base_command + ['-m', '8G'] + qemu_disk_boot_command + qemu_headless + qemu_no_reboot + qemu_test_hermetic,
+    ] + qemu_base_command + ['-m', '8G'] + qemu_smp2 + qemu_disk_boot_command + qemu_headless + qemu_no_reboot + qemu_test_hermetic,
     depends : [boot_disk],
     suite : 'smoke',
     timeout : smoke_qemu_test_timeout,
