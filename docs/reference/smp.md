@@ -17,7 +17,7 @@ The trampoline page is position-independent:
 | `0x180` | Parameter block: trampoline PML4, stack top, kernel CR3, entry point, per-CPU pointer |
 | `0x200` | Minimal GDT (64-bit code/data) |
 
-The trampoline CR3 identity-maps the first 2 MiB with one large page and shares the kernel PML4's upper-half entries.
+The trampoline CR3 identity-maps the first 2 MiB with one large page and shares the kernel PML4's upper-half entries. Its PML4, PDPT, and PD come from the DMA32 zone because the 16-bit entry loads the root CR3 through a 32-bit register; ordinary frame allocation could otherwise place the root above 4 GiB and truncate it.
 
 Startup sequence per AP: INIT IPI, 10 ms delay, INIT deassert, SIPI, bounded wait for the online flag, second SIPI if needed. The online timeout is 200 ticks; a straggler is re-parked with INIT+deassert (no further SIPI) so it cannot consume the next AP's parameter block. ICR sends use bounded delivery-status polling.
 

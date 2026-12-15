@@ -196,9 +196,11 @@ bool find_low_trampoline_page(uint64_t &out_phys)
 
 bool build_trampoline_page_tables(uint8_t *tramp_page, uint32_t &tpml4_phys_out)
 {
-    void *pml4 = pmm_alloc_frame();
-    void *pdpt = pmm_alloc_frame();
-    void *pd = pmm_alloc_frame();
+    // The 16-bit entry loads CR3 with a 32-bit register. Keep every table in
+    // the low zone so the root address is representable on hosts with high RAM.
+    void *pml4 = pmm_alloc_frame_dma32();
+    void *pdpt = pmm_alloc_frame_dma32();
+    void *pd = pmm_alloc_frame_dma32();
     if (!pml4 || !pdpt || !pd)
         return false;
 
