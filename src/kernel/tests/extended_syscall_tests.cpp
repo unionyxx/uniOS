@@ -907,7 +907,7 @@ KTEST(extended_syscalls_mmap_offset)
     frame.arg6 = 0; // offset 0
 
     uint64_t mmap_full = syscall_handler(SYS_MMAP, 0, 12288, PROT_READ | PROT_WRITE, &frame);
-    KTEST_EXPECT(mmap_full != static_cast<uint64_t>(-1));
+    KTEST_EXPECT(static_cast<int64_t>(mmap_full) > 0);
 
     volatile char *full_ptr = reinterpret_cast<volatile char *>(mmap_full);
     KSTAC();
@@ -928,7 +928,7 @@ KTEST(extended_syscalls_mmap_offset)
     // Map offset-based: starts at offset 4096 (page 1), length 8192 (2 pages)
     frame.arg6 = 4096; // page-aligned offset
     uint64_t mmap_offset = syscall_handler(SYS_MMAP, 0, 8192, PROT_READ | PROT_WRITE, &frame);
-    KTEST_EXPECT(mmap_offset != static_cast<uint64_t>(-1));
+    KTEST_EXPECT(static_cast<int64_t>(mmap_offset) > 0);
 
     volatile char *offset_ptr = reinterpret_cast<volatile char *>(mmap_offset);
     char page1 = 0;

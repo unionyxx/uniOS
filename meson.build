@@ -920,6 +920,23 @@ if qemu.found() and ovmf_code != '' and fs.exists(ovmf_code)
     timeout : smoke_qemu_test_timeout,
   )
 
+  # RAM above 4 GiB changes the boot identity map and exercises user address
+  # allocation next to it. The later -m overrides the base command's 512M.
+  test(
+    'qemu-smoke-highmem',
+    py,
+    args : [
+      qemu_smoke,
+      '--timeout',
+      smoke_qemu_timeout,
+    ] + qemu_smoke_success_args + qemu_smoke_fail_args + [
+      '--',
+    ] + qemu_base_command + ['-m', '8G'] + qemu_disk_boot_command + qemu_headless + qemu_no_reboot + qemu_test_hermetic,
+    depends : [boot_disk],
+    suite : 'smoke',
+    timeout : smoke_qemu_test_timeout,
+  )
+
   # Opt-in SMP smoke: meson test -C build/debug --suite smoke-smp
   test(
     'qemu-smoke-smp',

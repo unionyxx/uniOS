@@ -352,6 +352,20 @@ void vmm_init()
     asm volatile("mov %%cr3, %0" : "=r"(cr3));
     g_pml4 = reinterpret_cast<uint64_t *>(cr3 + g_hhdm_offset);
 
+    // Meridian identity-maps physical RAM for its handoff. Once the kernel is
+    // running in the higher half, aliases at or above the 4 GiB mmap floor
+    // would make a fresh user mapping collide with physical memory on hosts
+    // with enough RAM. Drop those aliases but keep low RAM for boot code and
+    // kernel tests. The HHDM remains intact, and SMP uses its own low map.
+    if (g_pml4[0] & PTE_PRESENT) {
+        uint64_t *identity_pdpt = reinterpret_cast<uint64_t *>((g_pml4[0] & 0x000FFFFFFFFFF000ULL) + g_hhdm_offset);
+        for (size_t i = 4; i < 512; i++) // one PDPT entry per GiB
+            identity_pdpt[i] = 0;
+    }
+    for (size_t i = 1; i < 256; i++)
+        g_pml4[i] = 0;
+    asm volatile("mov %0, %%cr3" ::"r"(cr3) : "memory");
+
     // Materialize the kernel PML4 entries for the MMIO/DMA window now, while
     // no process address space exists. Address spaces snapshot the kernel half
     // of g_pml4 at creation; a window entry created later would be invisible
