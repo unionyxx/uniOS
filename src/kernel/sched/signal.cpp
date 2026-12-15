@@ -492,6 +492,19 @@ Process *signal_group_target_locked(uint64_t leader_pid, int sig)
     return leader ? leader : fallback;
 }
 
+void signal_notify_child_exit(Process *parent, const Process *child)
+{
+    if (!parent || !child)
+        return;
+
+    int code = CLD_EXITED;
+    const int termsig = child->exit_status & 0x7F;
+    if (termsig != 0)
+        code = (termsig < NSIG && kDefaultAction[termsig] == SigDefault::Core) ? CLD_DUMPED : CLD_KILLED;
+    signal_send_with_code_locked(signal_group_target_locked(parent->leader_pid, SIGCHLD), SIGCHLD, child,
+                                 child->exit_status, code);
+}
+
 void signal_inherit(Process *child, const Process *parent, bool forked)
 {
     SignalControl &signals = child->signals;

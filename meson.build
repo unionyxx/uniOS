@@ -856,6 +856,7 @@ if qemu.found() and ovmf_code != '' and fs.exists(ovmf_code)
       '--success', 'exec=PASS',
       '--success', 'sig=PASS',
       '--success', 'fault=PASS',
+      '--success', 'child=PASS',
       # net is PASS on a networked boot and SKIP otherwise; only its failure
       # is a failure everywhere.
       '--fail', 'net=FAIL',
@@ -911,6 +912,7 @@ if qemu.found() and ovmf_code != '' and fs.exists(ovmf_code)
       '--fail', 'exec=FAIL',
       '--fail', 'sig=FAIL',
       '--fail', 'fault=FAIL',
+      '--fail', 'child=FAIL',
     ]
   endif
 

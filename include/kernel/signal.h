@@ -32,6 +32,11 @@ extern "C" void signal_send_current(int sig);
 // the group has no live member.
 Process *signal_group_target_locked(uint64_t leader_pid, int sig);
 
+// Report a child's final thread-group exit to its parent. The child is the
+// group leader, so siginfo carries its pid, uid, and final wait status.
+// Caller holds the scheduler lock.
+void signal_notify_child_exit(Process *parent, const Process *child);
+
 // A new thread starts with its creator's dispositions and mask. A forked
 // child keeps ignored dispositions; caught ones return to the default.
 void signal_inherit(Process *child, const Process *parent, bool forked);

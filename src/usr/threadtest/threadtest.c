@@ -1725,6 +1725,103 @@ static bool scenario_fault(void)
     return true;
 }
 
+/* ---- child: a process reports its final state to its parent. ------------ */
+
+static volatile int g_sigchld_count;
+static volatile int g_sigchld_codes[3];
+static volatile int g_sigchld_pids[3];
+static volatile int g_sigchld_statuses[3];
+
+static void record_sigchld(int sig, siginfo_t *info, void *context)
+{
+    (void)sig;
+    (void)context;
+    const int index = g_sigchld_count;
+    if (index >= 3)
+        _exit(94);
+    g_sigchld_codes[index] = info->si_code;
+    g_sigchld_pids[index] = info->si_pid;
+    g_sigchld_statuses[index] = info->si_status;
+    g_sigchld_count = index + 1;
+}
+
+static pid_t wait_for_child(pid_t child, int *status)
+{
+    for (;;) {
+        const pid_t got = waitpid(child, status, 0);
+        if (got >= 0 || errno != EINTR)
+            return got;
+    }
+}
+
+static void *sigchld_worker(void *arg)
+{
+    (void)arg;
+    return NULL;
+}
+
+static bool scenario_sigchld(void)
+{
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_sigaction = record_sigchld;
+    sa.sa_flags = SA_SIGINFO;
+    if (sigaction(SIGCHLD, &sa, NULL) != 0)
+        return false;
+    g_sigchld_count = 0;
+
+    const pid_t exited = fork();
+    if (exited == 0)
+        _exit(42);
+    if (exited < 0)
+        return false;
+    int exit_status = 0;
+    if (wait_for_child(exited, &exit_status) != exited)
+        return false;
+
+    const pid_t killed = fork();
+    if (killed == 0) {
+        kill(getpid(), SIGKILL);
+        _exit(95);
+    }
+    if (killed < 0)
+        return false;
+    int kill_status = 0;
+    if (wait_for_child(killed, &kill_status) != killed)
+        return false;
+
+    // A worker exiting inside the child is not a process death. Only the
+    // final member of that child's group may notify this parent.
+    const pid_t threaded = fork();
+    if (threaded == 0) {
+        pthread_t worker;
+        if (pthread_create(&worker, NULL, sigchld_worker, NULL) != 0)
+            _exit(96);
+        if (pthread_join(worker, NULL) != 0)
+            _exit(97);
+        _exit(7);
+    }
+    if (threaded < 0)
+        return false;
+    int threaded_status = 0;
+    if (wait_for_child(threaded, &threaded_status) != threaded)
+        return false;
+
+    if (g_sigchld_count != 3 || g_sigchld_pids[0] != exited || g_sigchld_pids[1] != killed ||
+        g_sigchld_pids[2] != threaded || g_sigchld_codes[0] != CLD_EXITED || g_sigchld_codes[1] != CLD_KILLED ||
+        g_sigchld_codes[2] != CLD_EXITED || g_sigchld_statuses[0] != (42 << 8) || g_sigchld_statuses[1] != SIGKILL ||
+        g_sigchld_statuses[2] != (7 << 8) || !WIFEXITED(exit_status) || WEXITSTATUS(exit_status) != 42 ||
+        !WIFSIGNALED(kill_status) || WTERMSIG(kill_status) != SIGKILL || !WIFEXITED(threaded_status) ||
+        WEXITSTATUS(threaded_status) != 7) {
+        LOG_ERROR(LOG_SCOPE, "scenario child: count %d pids %d/%d/%d codes %d/%d/%d statuses %x/%x/%x/%x/%x",
+                  g_sigchld_count, g_sigchld_pids[0], g_sigchld_pids[1], g_sigchld_pids[2], g_sigchld_codes[0],
+                  g_sigchld_codes[1], g_sigchld_codes[2], g_sigchld_statuses[0], g_sigchld_statuses[1],
+                  g_sigchld_statuses[2], exit_status, kill_status, threaded_status);
+        return false;
+    }
+    return true;
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 6 && strcmp(argv[5], EXEC_MARKER) == 0)
@@ -1741,17 +1838,19 @@ int main(int argc, char **argv)
     const bool net_ok = scenario_net();
     const bool sig_ok = scenario_signal();
     const bool fault_ok = scenario_fault();
+    const bool child_ok = scenario_sigchld();
 
     LOG_INFO(LOG_SCOPE,
              "thread self-test summary: create=%s mutex=%s cond=%s join=%s detach=%s tls=%s wavprobe=%s exec=%s "
-             "net=%s sig=%s fault=%s",
+             "net=%s sig=%s fault=%s child=%s",
              create_ok ? "PASS" : "FAIL", mutex_ok ? "PASS" : "FAIL", cond_ok ? "PASS" : "FAIL",
              join_ok ? "PASS" : "FAIL", detach_ok ? "PASS" : "FAIL", tls_ok ? "PASS" : "FAIL",
              wavprobe_ok ? "PASS" : "FAIL", exec_ok ? "PASS" : "FAIL",
-             net_ok ? (g_net_skipped ? "SKIP" : "PASS") : "FAIL", sig_ok ? "PASS" : "FAIL", fault_ok ? "PASS" : "FAIL");
+             net_ok ? (g_net_skipped ? "SKIP" : "PASS") : "FAIL", sig_ok ? "PASS" : "FAIL", fault_ok ? "PASS" : "FAIL",
+             child_ok ? "PASS" : "FAIL");
 
     return (create_ok && mutex_ok && cond_ok && join_ok && detach_ok && tls_ok && wavprobe_ok && exec_ok && net_ok &&
-            sig_ok && fault_ok)
+            sig_ok && fault_ok && child_ok)
                ? 0
                : 1;
 }

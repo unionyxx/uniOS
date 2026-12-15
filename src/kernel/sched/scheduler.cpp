@@ -2479,9 +2479,51 @@ void sys_thread_exit(int64_t status)
         parent->exec_exit_value = value;
     }
 
+    // A process reports SIGCHLD when its last thread dies, not for every
+    // pthread_exit. The leader may already be a zombie; its record still
+    // names the real parent of the process. If it was already reaped, the
+    // parent has consumed the group's exit and there is nobody left to tell.
+    Process *leader = nullptr;
+    bool last_member = true;
+    Process *member = g_proc_list;
+    if (member) {
+        do {
+            if (member->leader_pid == current_proc()->leader_pid) {
+                if (member->pid == current_proc()->leader_pid)
+                    leader = member;
+                if (member != current_proc() && member->state != ProcessState_Zombie)
+                    last_member = false;
+            }
+            member = member->next;
+        } while (member != g_proc_list);
+    }
+
+    bool child_notified = false;
+    if (last_member && leader) {
+        Process *child_parent = nullptr;
+        Process *candidate = g_proc_list;
+        if (candidate) {
+            do {
+                if (candidate->pid == leader->parent_pid) {
+                    child_parent = candidate;
+                    break;
+                }
+                candidate = candidate->next;
+            } while (candidate != g_proc_list);
+        }
+        if (child_parent) {
+            signal_notify_child_exit(child_parent, leader);
+            child_notified = true;
+        }
+    }
+
     vmm_switch_address_space(
         reinterpret_cast<uint64_t *>(reinterpret_cast<uint64_t>(vmm_get_kernel_pml4()) - vmm_get_hhdm_offset()));
 
+    // Wake idle cores without opening a reap window for this zombie. They
+    // take the scheduler lock only after the following switch releases it.
+    if (child_notified)
+        scheduler_notify_idle_cpus();
     scheduler_schedule_internal();
     for (;;)
         ;
