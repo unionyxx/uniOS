@@ -165,7 +165,10 @@ int system_window_hit(int px, int py)
         const Window &w = g_windows[i];
         if (!is_window_visible(w) || !w.buffer)
             continue;
-        if (w.transparent ? point_hits_window_visible_pixel(w, px, py) : point_in_client(w, px, py))
+        // The compositor paints the dock's Glass under its canvas, so the
+        // panel is empty there; it still belongs to the dock.
+        if ((w.transparent ? point_hits_window_visible_pixel(w, px, py) : point_in_client(w, px, py)) ||
+            (i == WM_DOCK_WINDOW && dock_glass_hit_test(px, py)))
             return i;
     }
     return -1;

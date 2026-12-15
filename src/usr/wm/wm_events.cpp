@@ -568,6 +568,8 @@ void wm_handle_events(Registry *registry, Event &ev)
                 invalidate_window_visibility_cache();
                 enqueue_damage_rect(0, 0, static_cast<int>(g_screen.width), static_cast<int>(g_screen.height));
                 focus_window(find_top_visible_user_window(), false);
+                // The whole stack changed order: so did what sits behind the dock.
+                recapture_shell_glass_sources(registry);
             }
         } else if (ev.type == EVT_MOUSE_DOWN || ev.type == EVT_MOUSE_UP) {
             if (ev.type == EVT_MOUSE_UP && g_input.client_grab_entry && g_input.client_grab_button == ev.mouse.button) {

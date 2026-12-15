@@ -51,8 +51,6 @@ static constexpr DockItem k_dock_items[] = {
 static DockIconAsset g_dock_icon_assets[(int)(sizeof(k_dock_items) / sizeof(k_dock_items[0]))] = {};
 static DockIconAsset g_calendar_day_assets[7] = {};
 static DockIconAsset g_calendar_num_assets[10] = {};
-static Surface g_glass_surface = {};
-static int g_last_glass_shm_id = -1;
 
 // Launch feedback: while an app is starting (no window yet), its dock item
 // shows a hollow indicator and further launches are suppressed. A click also
@@ -198,65 +196,17 @@ static void load_dock_icons()
     }
 }
 
-static bool ensure_glass_surface(Registry *registry, uint32_t panel_w, uint32_t panel_h)
-{
-    auto reset_glass_surface = []() {
-        if (g_glass_surface.buffer && gui_shm_id_is_valid(g_last_glass_shm_id))
-            syscall1(SYS_SHM_UNMAP, (uint64_t)g_last_glass_shm_id);
-        g_glass_surface = {};
-        g_last_glass_shm_id = -1;
-    };
-
-    if (!registry || !gui_shm_id_is_valid(registry->dk_glass_shm_id) || registry->dk_glass_generation == 0) {
-        reset_glass_surface();
-        return false;
-    }
-
-    bool needs_remap = !g_glass_surface.buffer || g_last_glass_shm_id != registry->dk_glass_shm_id ||
-                       g_glass_surface.width != panel_w || g_glass_surface.height != panel_h ||
-                       g_glass_surface.pitch != panel_w * 4u;
-    if (!needs_remap)
-        return true;
-
-    if (g_glass_surface.buffer && gui_shm_id_is_valid(g_last_glass_shm_id)) {
-        syscall1(SYS_SHM_UNMAP, (uint64_t)g_last_glass_shm_id);
-        g_glass_surface = {};
-        g_last_glass_shm_id = -1;
-    }
-
-    uint64_t required_bytes = (uint64_t)panel_w * (uint64_t)panel_h * 4u;
-    uint64_t shm_bytes = syscall1(SYS_SHM_INFO, (uint64_t)registry->dk_glass_shm_id);
-    if (shm_bytes == (uint64_t)-1 || shm_bytes < required_bytes) {
-        reset_glass_surface();
-        return false;
-    }
-
-    uint64_t map = syscall1(SYS_SHM_MAP, (uint64_t)registry->dk_glass_shm_id);
-    if (map == 0 || map == (uint64_t)-1) {
-        reset_glass_surface();
-        return false;
-    }
-
-    g_glass_surface.buffer = (uint32_t *)map;
-    g_glass_surface.width = panel_w;
-    g_glass_surface.height = panel_h;
-    g_glass_surface.pitch = panel_w * 4u;
-    g_glass_surface.owns_buffer = false;
-    g_last_glass_shm_id = registry->dk_glass_shm_id;
-    return true;
-}
-
 static inline uint32_t dock_unpremultiply_channel(uint32_t value, uint32_t alpha)
 {
     uint32_t out = (value * 255u + alpha / 2u) / alpha;
     return out > 255u ? 255u : out;
 }
 
-// Source-over of a premultiplied pixel (UOIC icons, the WM's Glass panel)
-// onto the dock canvas. The canvas is a straight-alpha overlay: the
-// compositor blends it as rgb * a + desktop * (1 - a). Copying a
-// premultiplied edge into it as-is scales that edge by its alpha a second
-// time, which reads as dark corners around the glass and dark rims on icons.
+// Source-over of a premultiplied pixel (UOIC icons) onto the dock canvas.
+// The canvas is a straight-alpha overlay: the compositor blends it as
+// rgb * a + desktop * (1 - a). Copying a premultiplied edge into it as-is
+// scales that edge by its alpha a second time, which reads as dark rims on
+// icons.
 static inline uint32_t dock_blend_premultiplied(uint32_t dst, uint32_t src)
 {
     uint32_t src_alpha = src >> 24;
@@ -272,41 +222,23 @@ static inline uint32_t dock_blend_premultiplied(uint32_t dst, uint32_t src)
     return gui_blend_pixel(dst, straight, 255);
 }
 
-static void blit_glass_panel(Surface *canvas, const Surface *glass, int x, int y)
-{
-    if (!canvas || !canvas->buffer || !glass || !glass->buffer)
-        return;
-    int x0 = x < 0 ? 0 : x;
-    int y0 = y < 0 ? 0 : y;
-    int x1 = x + (int)glass->width < (int)canvas->width ? x + (int)glass->width : (int)canvas->width;
-    int y1 = y + (int)glass->height < (int)canvas->height ? y + (int)glass->height : (int)canvas->height;
-    if (x0 >= x1 || y0 >= y1)
-        return;
-
-    uint32_t dst_stride = canvas->pitch / 4u;
-    uint32_t src_stride = glass->pitch / 4u;
-    for (int py = y0; py < y1; py++) {
-        uint32_t *dst_row = &canvas->buffer[(size_t)py * dst_stride];
-        const uint32_t *src_row = &glass->buffer[(size_t)(py - y) * src_stride];
-        for (int px = x0; px < x1; px++)
-            dst_row[px] = dock_blend_premultiplied(dst_row[px], src_row[px - x]);
-    }
-}
-
+// The dock's backdrop. The compositor paints the drop shadow and the Glass
+// panel under this canvas, in the frame the desktop they refract changes,
+// so with a compositor backdrop the panel is left empty here and only the
+// icons go on top. Without one the dock paints its own shadow and body.
 static void draw_dock_glass(Surface *canvas, Registry *registry, int panel_x, int panel_y, int panel_w, int panel_h,
                             int radius)
 {
-    bool is_light = registry && registry->theme_mode == GUI_THEME_LIGHT;
-    bool solid = registry && registry->transparency_level >= 255;
+    if (!registry || registry->dk_glass_backdrop == DOCK_BACKDROP_COMPOSITOR)
+        return;
 
-    // Approximate glass body color; the solid-mode fill and the fallback when
-    // the WM cannot provide a Glass surface (no compositor at all).
+    bool is_light = registry->theme_mode == GUI_THEME_LIGHT;
     uint32_t body = is_light ? 0xFFF6F5F4u : 0xFF26262Bu;
 
     // Drop shadow: the canonical layer stack, restricted to the region below
     // the panel's top-corner band. The shadow under the body is covered by
-    // the opaque Glass interior, so only the bottom-corner band and the drop
-    // below the panel ever show — identical shape to a full-panel shadow.
+    // the opaque body, so only the bottom-corner band and the drop below the
+    // panel ever show.
     int shadow_top = panel_y + radius;
     int shadow_h_base = panel_h - radius;
     if (shadow_h_base > 0) {
@@ -318,20 +250,9 @@ static void draw_dock_glass(Surface *canvas, Registry *registry, int panel_x, in
                               0x10000000u);
     }
 
-    if (solid) {
+    if (registry->transparency_level >= 255)
         gui_draw_window_frame(canvas, panel_x, panel_y, panel_w, panel_h, radius, body);
-        return;
-    }
-
-    // The WM renders the refracted, tinted Glass panel into a premultiplied
-    // block; it is sourced over the canvas at the dock's panel origin. Glass
-    // paints its own rim, so the shared black window ring must not sit on top
-    // of it: in the light theme that hairline reads as a black outline down
-    // both sides of the dock.
-    bool glass_ready = ensure_glass_surface(registry, (uint32_t)panel_w, (uint32_t)panel_h);
-    if (glass_ready) {
-        blit_glass_panel(canvas, &g_glass_surface, panel_x, panel_y);
-    } else {
+    else {
         gui_fill_rounded_rect(canvas, panel_x, panel_y, panel_w, panel_h, radius, body);
         gui_draw_window_ring(canvas, panel_x, panel_y, panel_w, panel_h, radius);
     }
@@ -858,7 +779,6 @@ extern "C" int main(int argc, char **argv)
     int last_hovered = -1;
     uint32_t last_sig = dock_visual_signature(registry);
     bool last_theme_dark = (registry->theme_mode != GUI_THEME_LIGHT);
-    uint32_t last_glass_generation = registry->dk_glass_generation;
     uint64_t next_frame_ticks = get_ticks() + 16;
 
     while (1) {
@@ -866,13 +786,6 @@ extern "C" int main(int argc, char **argv)
         if (current_theme_dark != last_theme_dark) {
             gui_apply_theme(current_theme_dark ? GUI_THEME_DARK : GUI_THEME_LIGHT);
             last_theme_dark = current_theme_dark;
-            draw_dock(&local_canvas, registry, last_hovered);
-            gui_copy_to_canvas((volatile uint32_t *)canvas_ptr, local_buffer, dock_w, dock_h);
-            submit_damage(registry->windows[1], dock_full_rect(dock_w, dock_h));
-        }
-
-        if (registry->dk_glass_generation != last_glass_generation) {
-            last_glass_generation = registry->dk_glass_generation;
             draw_dock(&local_canvas, registry, last_hovered);
             gui_copy_to_canvas((volatile uint32_t *)canvas_ptr, local_buffer, dock_w, dock_h);
             submit_damage(registry->windows[1], dock_full_rect(dock_w, dock_h));

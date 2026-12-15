@@ -399,9 +399,9 @@ void wm_commit_windows(Registry *registry)
                         // user windows over the wallpaper), so re-capture the
                         // backdrop for this rect. Shell windows
                         // (menubar/dock, i < WM_FIRST_USER_WINDOW) are NOT
-                        // part of the Glass source: their own redraw damage
-                        // must not feed back into a re-render, or the shell
-                        // and the WM ping-pong generations forever.
+                        // part of the Glass source: the compositor paints
+                        // the Glass itself, and their redraw damage must not
+                        // feed back into a re-render.
                         if (i >= WM_FIRST_USER_WINDOW)
                             capture_shell_backdrop_for_rect(visible, registry);
                     }

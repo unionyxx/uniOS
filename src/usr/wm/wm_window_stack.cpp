@@ -206,10 +206,13 @@ int focus_window(int index, bool raise)
 
     bool hover_cleared_on_target = raise && target_entry && hover_entry == target_entry;
     bool focus_changed = !target_was_focused;
-    if (z_order_changed)
+    if (z_order_changed) {
+        // Raising a window changes what sits behind the dock.
         mark_window_frame_damage(w);
-    else if (focus_changed || hover_cleared_on_target)
+        capture_shell_backdrop_for_rect(window_outer_bounds(w), gui_registry());
+    } else if (focus_changed || hover_cleared_on_target) {
         mark_window_chrome_damage(w);
+    }
     int updated_prev = find_window_by_entry(prev_entry);
     if (updated_prev >= 2 && updated_prev < g_window_count && updated_prev != index &&
         is_window_visible(g_windows[updated_prev]))
@@ -236,6 +239,9 @@ void restore_window(int index, bool raise)
     // restore and flip the window back.
     cancel_window_resize_configure(w);
     set_window_bounds(w, w.entry->restore_x, w.entry->restore_y, rw, rh);
+    // The window shows again where it was, which changes the dock's backdrop
+    // even when its bounds did not change.
+    capture_shell_backdrop_for_rect(window_outer_bounds(w), gui_registry());
     close_context_menu();
     invalidate_window_visibility_cache();
     if (raise)
@@ -295,7 +301,7 @@ void minimize_window(int index)
     asm volatile("sfence" ::: "memory");
     mark_window_frame_damage(w);
 
-    DirtyRect covered = window_opaque_bounds(w);
+    DirtyRect covered = window_outer_bounds(w);
     capture_shell_backdrop_for_rect(covered, gui_registry());
 
     if (g_input.drag_index == index) {
@@ -344,7 +350,7 @@ void close_window(int index, bool kill_owner)
 
     mark_window_frame_damage(doomed);
 
-    DirtyRect covered = window_opaque_bounds(doomed);
+    DirtyRect covered = window_outer_bounds(doomed);
     capture_shell_backdrop_for_rect(covered, gui_registry());
 
     close_context_menu();
@@ -520,6 +526,7 @@ bool add_win_internal(int shm_id, int x, int y, int w, int h, const char *title,
         DirtyRect o = window_outer_bounds(win);
         enqueue_damage_rect(o.x, o.y, o.w, o.h);
     }
+    capture_shell_backdrop_for_rect(transparent ? DirtyRect{x, y, w, h} : window_outer_bounds(win), gui_registry());
     invalidate_window_visibility_cache();
     return true;
 }

@@ -54,6 +54,9 @@ static inline bool gui_shm_id_is_valid(int shm_id)
 #define WALLPAPER_STATUS_CUSTOM 2u
 #define WALLPAPER_STATUS_SOLID 3u
 
+#define DOCK_BACKDROP_DOCK 0u
+#define DOCK_BACKDROP_COMPOSITOR 1u
+
 typedef enum
 {
     GUI_THEME_DARK = 0,
@@ -177,9 +180,12 @@ typedef struct Registry
 
     volatile int mb_shm_id;
     volatile int dk_shm_id;
-    volatile int dk_glass_shm_id;
     volatile uint32_t dk_width;
-    volatile uint32_t dk_glass_generation;
+    // Who paints the dock panel's backdrop (drop shadow, Glass, rim). The
+    // compositor paints it under the dock's canvas, in the frame it is
+    // refracted; the dock leaves its canvas empty there and only paints its
+    // own body when told otherwise.
+    volatile uint32_t dk_glass_backdrop;
 
     volatile bool mb_clicked;
     volatile uint32_t mb_click_x, mb_click_y;

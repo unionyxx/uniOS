@@ -35,8 +35,11 @@ void compose_rect_unclipped(const DirtyRect &r, int focused_index, int hover_fra
         Window &w = g_windows[i];
         if (!g_window_visible_cache[i] || !w.buffer || !w.transparent)
             continue;
-        if (dirty_rects_intersect(g_window_outer_cache[i], r))
+        if (dirty_rects_intersect(g_window_outer_cache[i], r)) {
+            if (i == WM_DOCK_WINDOW)
+                draw_dock_glass_under(&g_backbuffer, r);
             draw_window_client_clipped(&g_backbuffer, w, r);
+        }
     }
 
     if (g_context_menu.open && rect_intersection(r, context_menu_bounds(), nullptr))
@@ -181,6 +184,8 @@ bool compose_rect_clipped(const DirtyRect &r, int focused_index, int hover_frame
         if (!rect_intersection(r, g_window_outer_cache[i], &visible))
             continue;
 
+        if (i == WM_DOCK_WINDOW)
+            draw_dock_glass_under(&g_backbuffer, visible);
         draw_window_client_clipped(&g_backbuffer, w, visible);
     }
 

@@ -47,7 +47,7 @@ Registry *wm_bootstrap()
     memset(registry, 0, (sizeof(Registry) + 0xFFFu) & ~0xFFFu);
     registry->mb_shm_id = WIN_SHM_INVALID;
     registry->dk_shm_id = WIN_SHM_INVALID;
-    registry->dk_glass_shm_id = WIN_SHM_INVALID;
+    registry->dk_glass_backdrop = DOCK_BACKDROP_DOCK;
     registry->focused_window = -1;
 
     for (int i = 0; i < MAX_WINDOWS; i++) {
@@ -187,17 +187,14 @@ Registry *wm_bootstrap()
 
     uint64_t mb_size = (uint64_t)g_screen.width * gui_system_menubar_canvas_h() * 4;
     uint64_t dk_size = (uint64_t)dock_w * dock_h * 4;
-    uint64_t dk_glass_size = (uint64_t)shell_dock_panel_w(dock_w) * (uint64_t)shell_dock_panel_h(dock_h) * 4;
-    if (mb_size > UINT32_MAX || dk_size > UINT32_MAX || dk_glass_size > UINT32_MAX)
+    if (mb_size > UINT32_MAX || dk_size > UINT32_MAX)
         return nullptr;
 
     int mb_shm = syscall1(SYS_SHM_GET, mb_size);
     int dk_shm = syscall1(SYS_SHM_GET, dk_size);
-    int dk_glass_shm = syscall1(SYS_SHM_GET, dk_glass_size);
 
     registry->mb_shm_id = mb_shm;
     registry->dk_shm_id = dk_shm;
-    registry->dk_glass_shm_id = dk_glass_shm;
     registry->theme_mode = runtime_settings.theme_mode;
     registry->system_flags = runtime_settings.system_flags;
     registry->ethernet_enabled = runtime_settings.ethernet_enabled;
@@ -275,9 +272,10 @@ Registry *wm_bootstrap()
     // Glass is suppressed only on a truly compositor-less copy path (no page
     // flip and no compositor to amortize the refractive dock surface).
     // Backends with a compositor or page flip, including the UEFI GOP
-    // framebuffer used on real hardware, run the normal lazy Glass path.
-    if (!g_shell_glass_available || !init_shell_glass_buffers(registry, dock_w, dock_h))
-        registry->dk_glass_generation = 0;
+    // framebuffer used on real hardware, run the normal Glass path. Without
+    // it the dock paints its own body.
+    if (g_shell_glass_available)
+        init_shell_glass_buffers(registry, dock_w, dock_h);
 
     g_input.mouse_x = g_screen.width / 2;
     g_input.mouse_y = g_screen.height / 2;

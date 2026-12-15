@@ -23,6 +23,7 @@
 #include "../shell_layout.h"
 
 #define MAX_WINDOWS 32
+static constexpr int WM_DOCK_WINDOW = 1;
 static constexpr int WM_FIRST_USER_WINDOW = 2; // Indices 0=menubar, 1=dock are system windows
 #define MAX_DIRTY_RECTS 128
 #define MAX_VISIBLE_REGIONS 512

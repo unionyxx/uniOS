@@ -49,7 +49,7 @@ static void prepend_damage_rect(const DirtyRect &rect)
 
 bool wm_build_frame(Registry *registry, bool manip, bool inter, bool resizing, uint32_t limit)
 {
-    if (g_dirty_frame_ready || g_dirty_count <= 0)
+    if (g_dirty_frame_ready || (g_dirty_count <= 0 && !shell_glass_pending()))
         return true;
 
     if (g_window_visibility_cache_dirty) {
@@ -80,6 +80,19 @@ bool wm_build_frame(Registry *registry, bool manip, bool inter, bool resizing, u
         yield();
         return false;
     }
+
+    // The dock's backdrop is composed and refracted here, before the compose
+    // pass, and the panel joins this frame's damage: a window change and the
+    // glass that refracts it land in one frame. Backdrop capture is NOT
+    // driven by the compose union: the dock's own redraw damage lands in that
+    // union, and feeding it back here would re-render Glass every frame. It
+    // is attributed where the change originates: user-window content
+    // (wm_commit_windows) and geometry and stacking transitions, which
+    // capture their own old and new bounds.
+    if (g_shell_glass_available)
+        flush_shell_glass_updates(registry);
+    if (g_dirty_count <= 0)
+        return true;
 
     wm_cursor_begin_frame();
 
@@ -180,16 +193,6 @@ bool wm_build_frame(Registry *registry, bool manip, bool inter, bool resizing, u
         }
         g_frame_stats.last_compose_ticks = wm_tsc_now() - compose_tsc_start;
         g_frame_stats.total_compose_ticks += g_frame_stats.last_compose_ticks;
-
-        // Backdrop capture is NOT driven by the compose union: the dock's own
-        // redraw damage lands in that union, and feeding it back here would
-        // re-render Glass every frame (generation bump -> shell redraw ->
-        // damage -> re-render, 60 fps forever on an idle desktop). Glass
-        // re-capture is attributed where the damage originates: user-window
-        // content changes (wm_commit_windows) and geometry transitions
-        // (moves/closes/adds capture their own old+new bounds).
-        if (g_shell_glass_available)
-            flush_shell_glass_updates(registry);
 
         if (draw_cursor && draw_software_cursor) {
             // Clear any stale pixels then bake the software cursor; the
