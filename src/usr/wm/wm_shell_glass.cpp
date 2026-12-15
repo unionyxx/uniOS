@@ -218,13 +218,14 @@ static void dock_glass_style(Registry *registry, GlassStyle &style)
     style.dispersion = 0.06f;
     style.blur = 1.5f * scale;
     style.preblur = 2.0f * scale;
-    style.tint_mix = 0.42f * 0.55f;
+    const bool is_light = registry->theme_mode == GUI_THEME_LIGHT;
+    style.tint_mix = is_light ? 0.0f : 0.42f * 0.55f;
     style.saturation = 1.25f;
     style.rim = 0.45f * 0.20f;
     style.grain = 0.03f * 0.3f;
     style.magnify = 0.08f;
     style.shadow_amount = 0.60f;
-    style.dark = registry->theme_mode == GUI_THEME_LIGHT ? 0 : 1;
+    style.dark = is_light ? 0 : 1;
 }
 
 bool init_shell_glass_buffers(Registry *registry, uint32_t dock_w, uint32_t dock_h)
