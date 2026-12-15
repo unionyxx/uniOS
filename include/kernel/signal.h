@@ -13,6 +13,11 @@ struct SyscallFrame;
 // when generated. `locked` variants run under the scheduler lock, which the
 // caller holds across a find-and-act.
 
+// Record a synchronous CPU fault on the current thread. Fault delivery goes
+// before ordinary pending signals and cannot be blocked, because the faulting
+// instruction cannot make forward progress until it is resolved.
+void signal_raise_fault(Process *p, int sig, uint32_t code, uint64_t addr);
+
 // Queue `sig` for thread `p`, waking it if it is blocked.
 void signal_send(Process *p, int sig);
 void signal_send_locked(Process *p, int sig);

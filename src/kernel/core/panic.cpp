@@ -5,6 +5,7 @@
 #include <kernel/panic.h>
 #include <kernel/process.h>
 #include <kernel/scheduler.h>
+#include <kernel/signal.h>
 #include <kernel/theme.h>
 #include <uapi/signal.h>
 
@@ -79,82 +80,69 @@ static bool exception_from_user_mode(const InterruptFrame *frame)
     return frame && ((frame->cs & 0x3) == 0x3);
 }
 
-static const char *exception_name(uint64_t int_no)
+static bool queue_user_exception(InterruptFrame *frame, uint64_t cr2, bool has_cr2)
 {
-    switch (int_no) {
-        case 0:
-            return "Divide Error";
-        case 3:
-            return "Breakpoint";
-        case 4:
-            return "Overflow";
-        case 5:
-            return "Bound Range Exceeded";
-        case 6:
-            return "Invalid Opcode";
-        case 7:
-            return "Device Not Available";
-        case 8:
-            return "Double Fault";
-        case 10:
-            return "Invalid TSS";
-        case 11:
-            return "Segment Not Present";
-        case 12:
-            return "Stack Segment Fault";
-        case 13:
-            return "General Protection Fault";
-        case 14:
-            return "Page Fault";
-        case 16:
-            return "x87 Floating-Point Exception";
-        case 17:
-            return "Alignment Check";
-        case 18:
-            return "Machine Check";
-        case 19:
-            return "SIMD Floating-Point Exception";
-        default:
-            return "CPU Exception";
-    }
-}
-
-static int signal_for_exception(uint64_t int_no)
-{
-    switch (int_no) {
-        case 0:
-        case 16:
-        case 19:
-            return SIGFPE;
-        case 3:
-            return SIGTRAP;
-        case 6:
-            return SIGILL;
-        case 14:
-            return SIGSEGV;
-        default:
-            return SIGSEGV;
-    }
-}
-
-static void terminate_user_exception(InterruptFrame *frame, uint64_t cr2, bool has_cr2)
-{
+    if (!exception_from_user_mode(frame))
+        return false;
     Process *proc = process_get_current();
-    const int sig = signal_for_exception(frame ? frame->int_no : 0);
-    if (proc) {
-        if (has_cr2) {
-            KLOG(LogModule::Kernel, LogLevel::Error,
-                 "Terminating user process pid=%lu name=%s after %s: rip=0x%lx cr2=0x%lx err=0x%lx",
-                 proc->pid, proc->name, exception_name(frame->int_no), frame->rip, cr2, frame->err_code);
-        } else {
-            KLOG(LogModule::Kernel, LogLevel::Error,
-                 "Terminating user process pid=%lu name=%s after %s: rip=0x%lx err=0x%lx", proc->pid,
-                 proc->name, exception_name(frame->int_no), frame->rip, frame->err_code);
-        }
+    if (!proc)
+        return false;
+
+    int sig = SIGSEGV;
+    int code = SI_KERNEL;
+    uint64_t addr = frame->rip;
+    switch (frame->int_no) {
+        case 0:
+            sig = SIGFPE;
+            code = FPE_INTDIV;
+            break;
+        case 1:
+            sig = SIGTRAP;
+            code = TRAP_TRACE;
+            break;
+        case 3:
+            sig = SIGTRAP;
+            code = TRAP_BRKPT;
+            break;
+        case 4:
+            sig = SIGFPE;
+            code = FPE_INTOVF;
+            break;
+        case 5:
+            sig = SIGFPE;
+            code = FPE_FLTSUB;
+            break;
+        case 6:
+            sig = SIGILL;
+            code = ILL_ILLOPC;
+            break;
+        case 8:
+        case 18:
+            return false; // double fault and machine check are not recoverable
+        case 14:
+            if (!has_cr2)
+                return false;
+            sig = SIGSEGV;
+            code = (frame->err_code & 1) ? SEGV_ACCERR : SEGV_MAPERR;
+            addr = cr2;
+            break;
+        case 16:
+        case 19:
+            sig = SIGFPE;
+            code = FPE_FLTINV;
+            break;
+        case 17:
+            sig = SIGBUS;
+            code = BUS_ADRALN;
+            break;
+        default:
+            break; // the other synchronous faults map to SIGSEGV/SI_KERNEL
     }
 
-    process_exit_from_signal(sig);
-    hcf();
+    // The ISR's normal return-to-user path takes it from here. With no
+    // handler, the default action still terminates the process there.
+    signal_raise_fault(proc, sig, code, addr);
+    return true;
 }
 
 extern "C" {
@@ -190,8 +178,8 @@ extern "C" void exception_handler(InterruptFrame *frame)
             return;
         }
 
-        if (exception_from_user_mode(frame))
-            terminate_user_exception(frame, cr2, true);
+        if (queue_user_exception(frame, cr2, true))
+            return;
 
         kprintf_color(colors.alert, "\nEXCEPTION CAUGHT! (Page Fault)\n");
         kprintf_color(colors.dim, "--------------------------------------------------\n");
@@ -202,8 +190,8 @@ extern "C" void exception_handler(InterruptFrame *frame)
         kprintf_color(colors.text, "RIP: ");
         kprintf_color(colors.accent, "0x%016lx\n", rip);
     } else {
-        if (exception_from_user_mode(frame))
-            terminate_user_exception(frame, 0, false);
+        if (queue_user_exception(frame, 0, false))
+            return;
 
         kprintf_color(colors.alert, "\nEXCEPTION CAUGHT!\n");
         kprintf_color(colors.dim, "--------------------------------------------------\n");

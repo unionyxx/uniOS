@@ -87,6 +87,8 @@ Delivery:
 - A blocking call interrupted by a signal returns `-EINTR`. With `SA_RESTART`, or when no handler ran, a restartable call is rewound to its `syscall` instruction and runs again after the handler. `poll`, `epoll_wait` and `sigreturn` always report `EINTR`.
 - A signal with a default action of terminate or core dump ends the whole thread group; the wait status is the signal number. Stop signals (`SIGSTOP`, `SIGTSTP`, `SIGTTIN`, `SIGTTOU`) have no effect yet.
 
+Synchronous CPU exceptions use the same return-to-user path instead of terminating unconditionally in the exception handler. A page fault records `SIGSEGV` with `SEGV_MAPERR` or `SEGV_ACCERR` and CR2, invalid opcode records `SIGILL`/`ILL_ILLOPC`, divide error records `SIGFPE`/`FPE_INTDIV`, alignment check records `SIGBUS`/`BUS_ADRALN`, and breakpoint/debug traps record `SIGTRAP`. The saved context identifies the faulting instruction; a handler may repair the mapping or change that context and return through `sigreturn`. Faults go before ordinary pending signals and cannot be masked. Double fault and machine check remain unrecoverable. The handler's FPU copy uses the thread's own aligned `fpu_state` slot, not a 4 KiB temporary on the page-fault IST stack.
+
 Blocking kernel paths (stdin, pipes, sockets, `waitpid`, event waits) return `-EINTR` when a signal the thread can take is pending. Futex waits do so when a default-fatal one is.
 
 ## UID Model

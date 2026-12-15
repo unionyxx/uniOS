@@ -277,12 +277,14 @@ bool setup_handler(Process *p, InterruptFrame *regs, const SignalTaken &taken, c
     if (taken.addr)
         info.si_addr = reinterpret_cast<void *>(taken.addr);
 
-    alignas(64) uint8_t fp[FPU_STATE_SIZE];
-    save_fpu_state(fp);
+    // Use the thread's aligned FPU slot as the bounce instead of putting a
+    // 4 KiB array on the page-fault IST stack. Saving the live state here is
+    // also exactly what the next context switch would record in this slot.
+    save_fpu_state(p->fpu_state);
 
     KSTAC();
     const bool copied = safe_copy_to_user(reinterpret_cast<void *>(sp), &frame, sizeof(frame)) &&
-                        safe_copy_to_user(reinterpret_cast<void *>(fpstate), fp, fp_size);
+                        safe_copy_to_user(reinterpret_cast<void *>(fpstate), p->fpu_state, fp_size);
     KCLAC();
     if (!copied)
         return false;
@@ -409,6 +411,15 @@ bool work_pending(const Process *p)
 } // namespace
 
 // ---- generation --------------------------------------------------------------
+
+void signal_raise_fault(Process *p, int sig, uint32_t code, uint64_t addr)
+{
+    if (!p || sig <= 0 || sig >= NSIG)
+        return;
+    p->signals.fault_addr = addr;
+    p->signals.fault_code = code;
+    p->signals.fault_sig = static_cast<uint8_t>(sig);
+}
 
 static void signal_send_with_code_locked(Process *p, int sig, const Process *sender, int32_t status, int32_t code)
 {

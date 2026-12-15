@@ -20,6 +20,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/auxv.h>
+#include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
@@ -1622,6 +1623,108 @@ static bool scenario_signal(void)
     return true;
 }
 
+/* ---- fault: synchronous CPU exceptions reach SA_SIGINFO handlers. ------- */
+
+static volatile int g_fault_count;
+static volatile int g_fault_codes[3];
+static volatile uint64_t g_fault_addresses[3];
+static volatile uint64_t g_fault_rips[3];
+static volatile uint64_t g_fault_cr2[3];
+static void *g_fault_page;
+
+static int record_fault(siginfo_t *info, ucontext_t *context)
+{
+    const int index = g_fault_count;
+    if (index >= 3)
+        _exit(90);
+    g_fault_codes[index] = info->si_code;
+    g_fault_addresses[index] = (uint64_t)(uintptr_t)info->si_addr;
+    g_fault_rips[index] = (uint64_t)context->uc_mcontext.gregs[REG_RIP];
+    g_fault_cr2[index] = (uint64_t)context->uc_mcontext.gregs[REG_CR2];
+    g_fault_count = index + 1;
+    return index;
+}
+
+static void fault_page_handler(int sig, siginfo_t *info, void *context)
+{
+    (void)sig;
+    (void)record_fault(info, (ucontext_t *)context);
+    if (info->si_addr != g_fault_page)
+        _exit(91);
+    // The faulting store runs again after sigreturn, now over a RW page.
+    if (mprotect(g_fault_page, 4096, PROT_READ | PROT_WRITE) != 0)
+        _exit(92);
+}
+
+static void fault_skip2_handler(int sig, siginfo_t *info, void *context)
+{
+    (void)sig;
+    (void)record_fault(info, (ucontext_t *)context);
+    // ud2 and div ecx are both two bytes. Resume at the next instruction.
+    ((ucontext_t *)context)->uc_mcontext.gregs[REG_RIP] += 2;
+}
+
+static bool scenario_fault(void)
+{
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_flags = SA_SIGINFO;
+    sa.sa_sigaction = fault_page_handler;
+    if (sigaction(SIGSEGV, &sa, NULL) != 0)
+        return false;
+    sa.sa_sigaction = fault_skip2_handler;
+    if (sigaction(SIGILL, &sa, NULL) != 0 || sigaction(SIGFPE, &sa, NULL) != 0)
+        return false;
+
+    g_fault_count = 0;
+    g_fault_page = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (g_fault_page == MAP_FAILED)
+        return false;
+    if (mprotect(g_fault_page, 4096, PROT_NONE) != 0) {
+        (void)munmap(g_fault_page, 4096);
+        return false;
+    }
+
+    *(volatile uint64_t *)g_fault_page = 0x2a;
+    const uint64_t stored = *(volatile uint64_t *)g_fault_page;
+    (void)munmap(g_fault_page, 4096);
+
+    __asm__ volatile("ud2");
+    __asm__ volatile("movl $1, %%eax\n\t"
+                     "movl $0, %%ecx\n\t"
+                     "divl %%ecx"
+                     :
+                     :
+                     : "eax", "ecx", "edx");
+
+    if (g_fault_count != 3 || g_fault_codes[0] != SEGV_ACCERR || g_fault_codes[1] != ILL_ILLOPC ||
+        g_fault_codes[2] != FPE_INTDIV || g_fault_addresses[0] != (uint64_t)(uintptr_t)g_fault_page ||
+        g_fault_cr2[0] != g_fault_addresses[0] || g_fault_addresses[1] != g_fault_rips[1] ||
+        g_fault_addresses[2] != g_fault_rips[2] || stored != 0x2a) {
+        LOG_ERROR(LOG_SCOPE, "scenario fault: count %d codes %d/%d/%d addresses %llx/%llx/%llx stored %llu",
+                  g_fault_count, g_fault_codes[0], g_fault_codes[1], g_fault_codes[2],
+                  (unsigned long long)g_fault_addresses[0], (unsigned long long)g_fault_addresses[1],
+                  (unsigned long long)g_fault_addresses[2], (unsigned long long)stored);
+        return false;
+    }
+
+    // fork drops caught dispositions. An unhandled fault still terminates
+    // with its signal, now through the same return-to-user delivery path.
+    const pid_t child = fork();
+    if (child == 0) {
+        *(volatile uint64_t *)0 = 1;
+        _exit(93);
+    }
+    if (child < 0)
+        return false;
+    int status = 0;
+    if (waitpid(child, &status, 0) != child || !WIFSIGNALED(status) || WTERMSIG(status) != SIGSEGV) {
+        LOG_ERROR(LOG_SCOPE, "scenario fault: unhandled child status is %d", status);
+        return false;
+    }
+    return true;
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 6 && strcmp(argv[5], EXEC_MARKER) == 0)
@@ -1637,17 +1740,18 @@ int main(int argc, char **argv)
     const bool exec_ok = scenario_exec();
     const bool net_ok = scenario_net();
     const bool sig_ok = scenario_signal();
+    const bool fault_ok = scenario_fault();
 
     LOG_INFO(LOG_SCOPE,
              "thread self-test summary: create=%s mutex=%s cond=%s join=%s detach=%s tls=%s wavprobe=%s exec=%s "
-             "net=%s sig=%s",
+             "net=%s sig=%s fault=%s",
              create_ok ? "PASS" : "FAIL", mutex_ok ? "PASS" : "FAIL", cond_ok ? "PASS" : "FAIL",
              join_ok ? "PASS" : "FAIL", detach_ok ? "PASS" : "FAIL", tls_ok ? "PASS" : "FAIL",
              wavprobe_ok ? "PASS" : "FAIL", exec_ok ? "PASS" : "FAIL",
-             net_ok ? (g_net_skipped ? "SKIP" : "PASS") : "FAIL", sig_ok ? "PASS" : "FAIL");
+             net_ok ? (g_net_skipped ? "SKIP" : "PASS") : "FAIL", sig_ok ? "PASS" : "FAIL", fault_ok ? "PASS" : "FAIL");
 
     return (create_ok && mutex_ok && cond_ok && join_ok && detach_ok && tls_ok && wavprobe_ok && exec_ok && net_ok &&
-            sig_ok)
+            sig_ok && fault_ok)
                ? 0
                : 1;
 }
