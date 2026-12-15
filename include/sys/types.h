@@ -22,6 +22,7 @@ typedef int64_t blksize_t;
 typedef int64_t time_t;
 typedef int64_t suseconds_t;
 typedef int64_t clock_t;
+typedef int clockid_t;
 typedef uint32_t socklen_t;
 typedef uint64_t nfds_t;
 typedef unsigned long sigset_t;

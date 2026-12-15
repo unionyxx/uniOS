@@ -9,6 +9,12 @@ local = UTC + tz_offset      (display zone, SYS_SET_TIMEZONE)
 
 `SYS_GETTIME` (201) returns **local** time, so every clock consumer — menubar, Clock, Calendar, the dock's calendar icon, Settings readouts, shell `date` — shows the configured zone without per-app changes. `SYS_GET_UTC_EPOCH` (301) returns UTC without the display zone. The RTC hardware is never written; a bogus or absent RTC is corrected by NTP instead. Offsets are atomics, safe to read from any core. Epoch math and DST rules are shared integer code in `include/uapi/timeutil.h` (Hinnant civil-date algorithms), ktest-covered in `src/kernel/time/wallclock_tests.cpp`.
 
+## POSIX clocks and sleeps
+
+`clock_gettime(CLOCK_REALTIME)` reads the same epoch-plus-monotonic wall clock in nanoseconds (`wallclock_utc_ns`), without the display zone. `CLOCK_MONOTONIC`, `CLOCK_MONOTONIC_RAW`, and `CLOCK_BOOTTIME` read `timekeeping_monotonic_ns`; the coarse ids currently return the same precision. `gettimeofday` returns UTC seconds and microseconds, and zeroes the obsolete timezone output.
+
+`nanosleep` rounds each remaining interval up to the scheduler's millisecond sleep. A deliverable signal that arrives before the requested duration returns `EINTR` and fills `rem` from the monotonic clock; `nanosleep` and `pause` are never restarted by `SA_RESTART`. `pause` sleeps in bounded slices until a deliverable signal is pending and otherwise has no timeout.
+
 ## NTP sync
 
 The SNTP client lives in libc (`src/usr/libc/ntp.c`): resolve the server, send a 48-byte mode-3 request to UDP/123, validate the reply (server mode, stratum 1-15, originate timestamp echoes a per-attempt nonce so stale packets in the single-slot UDP receive buffer cannot pass), and take the server's transmit timestamp plus half the measured round-trip time. Three attempts, two seconds each. `ntp_sync` feeds the result to `SYS_SET_TIME`, which accepts epochs in 2000..2100 only.

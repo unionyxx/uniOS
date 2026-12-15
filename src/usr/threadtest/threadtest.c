@@ -23,7 +23,9 @@
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <uapi/fs.h>
 #include <uapi/tcb.h>
 
@@ -1822,6 +1824,89 @@ static bool scenario_sigchld(void)
     return true;
 }
 
+/* ---- time: clocks, timed sleep, and signal interruption. ---------------- */
+
+static volatile int g_time_signal_count;
+
+static void record_time_signal(int sig)
+{
+    (void)sig;
+    g_time_signal_count++;
+}
+
+static bool scenario_time(void)
+{
+    struct timespec mono_start = {0}, mono_end = {0}, realtime = {0};
+    struct timeval wall = {0};
+    struct timezone zone = {0};
+    if (clock_gettime(CLOCK_MONOTONIC, &mono_start) != 0 || clock_gettime(CLOCK_REALTIME, &realtime) != 0 ||
+        gettimeofday(&wall, &zone) != 0 || realtime.tv_sec < 946684800 || realtime.tv_nsec < 0 ||
+        realtime.tv_nsec >= 1000000000 || wall.tv_sec < 946684800 || wall.tv_usec < 0 || wall.tv_usec >= 1000000 ||
+        zone.tz_minuteswest != 0 || zone.tz_dsttime != 0) {
+        LOG_ERROR(LOG_SCOPE, "scenario time: clock readings or ranges are invalid, errno %d", errno);
+        return false;
+    }
+
+    const struct timespec short_sleep = {0, 20000000};
+    if (nanosleep(&short_sleep, NULL) != 0 || clock_gettime(CLOCK_MONOTONIC, &mono_end) != 0) {
+        LOG_ERROR(LOG_SCOPE, "scenario time: the short sleep failed, errno %d", errno);
+        return false;
+    }
+    const uint64_t start_ns = (uint64_t)mono_start.tv_sec * 1000000000ULL + (uint64_t)mono_start.tv_nsec;
+    const uint64_t end_ns = (uint64_t)mono_end.tv_sec * 1000000000ULL + (uint64_t)mono_end.tv_nsec;
+    if (end_ns < start_ns || end_ns - start_ns < 15000000ULL || end_ns - start_ns > 2000000000ULL) {
+        LOG_ERROR(LOG_SCOPE, "scenario time: a 20 ms sleep took %llu ns", (unsigned long long)(end_ns - start_ns));
+        return false;
+    }
+
+    const struct timespec zero_sleep = {0};
+    const struct timespec bad_sleep = {0, 1000000000};
+    errno = 0;
+    if (nanosleep(&zero_sleep, NULL) != 0 || nanosleep(&bad_sleep, NULL) != -1 || errno != EINVAL ||
+        clock_gettime(999, &mono_end) != -1 || errno != EINVAL || gettimeofday(NULL, NULL) != 0) {
+        LOG_ERROR(LOG_SCOPE, "scenario time: zero or invalid requests are inconsistent, errno %d", errno);
+        return false;
+    }
+
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = record_time_signal;
+    sa.sa_flags = SA_RESTART; // these two waits must still report EINTR
+    if (sigaction(SIGUSR1, &sa, NULL) != 0)
+        return false;
+    g_time_signal_count = 0;
+
+    pthread_t raiser;
+    if (!raise_in_a_thread(SIGUSR1, &raiser))
+        return false;
+    const struct timespec long_sleep = {1, 0};
+    struct timespec remaining = {-1, -1};
+    errno = 0;
+    const int slept = nanosleep(&long_sleep, &remaining);
+    const int sleep_errno = errno;
+    (void)pthread_join(raiser, NULL);
+    if (slept != -1 || sleep_errno != EINTR || remaining.tv_sec < 0 || remaining.tv_nsec < 0 ||
+        remaining.tv_nsec >= 1000000000 || (remaining.tv_sec == 0 && remaining.tv_nsec == 0) || remaining.tv_sec > 1 ||
+        g_time_signal_count != 1) {
+        LOG_ERROR(LOG_SCOPE, "scenario time: interrupted sleep returned %d/%d, remaining %lld.%09ld, signals %d", slept,
+                  sleep_errno, (long long)remaining.tv_sec, remaining.tv_nsec, g_time_signal_count);
+        return false;
+    }
+
+    if (!raise_in_a_thread(SIGUSR1, &raiser))
+        return false;
+    errno = 0;
+    const int paused = pause();
+    const int pause_errno = errno;
+    (void)pthread_join(raiser, NULL);
+    if (paused != -1 || pause_errno != EINTR || g_time_signal_count != 2) {
+        LOG_ERROR(LOG_SCOPE, "scenario time: pause returned %d/%d with %d signals", paused, pause_errno,
+                  g_time_signal_count);
+        return false;
+    }
+    return true;
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 6 && strcmp(argv[5], EXEC_MARKER) == 0)
@@ -1839,18 +1924,19 @@ int main(int argc, char **argv)
     const bool sig_ok = scenario_signal();
     const bool fault_ok = scenario_fault();
     const bool child_ok = scenario_sigchld();
+    const bool time_ok = scenario_time();
 
     LOG_INFO(LOG_SCOPE,
              "thread self-test summary: create=%s mutex=%s cond=%s join=%s detach=%s tls=%s wavprobe=%s exec=%s "
-             "net=%s sig=%s fault=%s child=%s",
+             "net=%s sig=%s fault=%s child=%s time=%s",
              create_ok ? "PASS" : "FAIL", mutex_ok ? "PASS" : "FAIL", cond_ok ? "PASS" : "FAIL",
              join_ok ? "PASS" : "FAIL", detach_ok ? "PASS" : "FAIL", tls_ok ? "PASS" : "FAIL",
              wavprobe_ok ? "PASS" : "FAIL", exec_ok ? "PASS" : "FAIL",
              net_ok ? (g_net_skipped ? "SKIP" : "PASS") : "FAIL", sig_ok ? "PASS" : "FAIL", fault_ok ? "PASS" : "FAIL",
-             child_ok ? "PASS" : "FAIL");
+             child_ok ? "PASS" : "FAIL", time_ok ? "PASS" : "FAIL");
 
     return (create_ok && mutex_ok && cond_ok && join_ok && detach_ok && tls_ok && wavprobe_ok && exec_ok && net_ok &&
-            sig_ok && fault_ok && child_ok)
+            sig_ok && fault_ok && child_ok && time_ok)
                ? 0
                : 1;
 }

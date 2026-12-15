@@ -296,6 +296,7 @@ libc = static_library(
     'src/usr/libc/math.c',
     'src/usr/libc/pthread.c',
     'src/usr/libc/time.c',
+    'src/usr/libc/time_posix.c',
     'src/usr/libc/ntp.c',
   ],
   include_directories : user_inc,
@@ -857,6 +858,7 @@ if qemu.found() and ovmf_code != '' and fs.exists(ovmf_code)
       '--success', 'sig=PASS',
       '--success', 'fault=PASS',
       '--success', 'child=PASS',
+      '--success', 'time=PASS',
       # net is PASS on a networked boot and SKIP otherwise; only its failure
       # is a failure everywhere.
       '--fail', 'net=FAIL',
@@ -913,6 +915,7 @@ if qemu.found() and ovmf_code != '' and fs.exists(ovmf_code)
       '--fail', 'sig=FAIL',
       '--fail', 'fault=FAIL',
       '--fail', 'child=FAIL',
+      '--fail', 'time=FAIL',
     ]
   endif
 

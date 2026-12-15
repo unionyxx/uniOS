@@ -97,7 +97,7 @@ int32_t wallclock_tz_offset_seconds()
     return __atomic_load_n(&g_tz_offset, __ATOMIC_ACQUIRE);
 }
 
-uint64_t wallclock_utc_epoch()
+uint64_t wallclock_utc_ns()
 {
     const uint64_t now = timekeeping_monotonic_ns();
 
@@ -108,12 +108,18 @@ uint64_t wallclock_utc_epoch()
     spinlock_release_irqrestore(&g_wallclock_lock, flags);
 
     if (!initialized)
-        return static_cast<uint64_t>(kEpochMin);
+        return static_cast<uint64_t>(kEpochMin) * 1000000000ULL;
     // The monotonic source can take a tiny backwards step on a CPU
     // migration; clamp instead of wrapping into the far future.
-    const int64_t elapsed = now > base ? static_cast<int64_t>((now - base) / 1000000000ULL) : 0;
-    const int64_t utc = epoch + elapsed;
-    return static_cast<uint64_t>(utc < kEpochMin ? kEpochMin : utc);
+    const uint64_t elapsed = now > base ? now - base : 0;
+    const uint64_t utc = static_cast<uint64_t>(epoch) * 1000000000ULL + elapsed;
+    return utc < static_cast<uint64_t>(kEpochMin) * 1000000000ULL ? static_cast<uint64_t>(kEpochMin) * 1000000000ULL
+                                                                  : utc;
+}
+
+uint64_t wallclock_utc_epoch()
+{
+    return wallclock_utc_ns() / 1000000000ULL;
 }
 
 bool wallclock_is_synced()

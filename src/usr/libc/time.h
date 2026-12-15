@@ -2,11 +2,15 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <uapi/sysinfo.h>
+#include <uapi/time.h>
 #include <uapi/timeutil.h>
 
 #ifdef __cplusplus
 extern "C" {
 #endif
+
+int clock_gettime(clockid_t clockid, struct timespec *tp);
+int nanosleep(const struct timespec *req, struct timespec *rem);
 
 int64_t time_epoch_from_sys(const struct SysTime *t);
 void time_sys_from_epoch(int64_t epoch, struct SysTime *out);

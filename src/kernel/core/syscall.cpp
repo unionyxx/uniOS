@@ -34,6 +34,7 @@
 #include <kernel/sync/futex.h>
 #include <kernel/sync/spinlock.h>
 #include <kernel/syscall.h>
+#include <kernel/time/posix_time.h>
 #include <kernel/time/timer.h>
 #include <kernel/time/wallclock.h>
 #include <kernel/user_ptr.h>
@@ -2290,6 +2291,17 @@ extern "C" uint64_t syscall_handler(uint64_t syscall_num, uint64_t arg1, uint64_
             // delivered on the return-to-user path.
             scheduler_sleep_ms(arg1);
             return 0;
+        case SYS_NANOSLEEP:
+            return static_cast<uint64_t>(sys_nanosleep(reinterpret_cast<const struct timespec *>(arg1),
+                                                       reinterpret_cast<struct timespec *>(arg2)));
+        case SYS_PAUSE:
+            return static_cast<uint64_t>(sys_pause());
+        case SYS_GETTIMEOFDAY:
+            return static_cast<uint64_t>(
+                sys_gettimeofday(reinterpret_cast<struct timeval *>(arg1), reinterpret_cast<struct timezone *>(arg2)));
+        case SYS_CLOCK_GETTIME:
+            return static_cast<uint64_t>(
+                sys_clock_gettime(static_cast<int>(arg1), reinterpret_cast<struct timespec *>(arg2)));
         case SYS_SETUID: {
             Process *p = process_get_current();
             if (!p || p->uid != 0)

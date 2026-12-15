@@ -22,6 +22,7 @@ void wallclock_set_tz_offset(int32_t offset_seconds);
 int32_t wallclock_tz_offset_seconds();
 // Current UTC epoch (software clock, no display zone).
 uint64_t wallclock_utc_epoch();
+uint64_t wallclock_utc_ns();
 bool wallclock_is_synced();
 // UTC epoch + display zone as civil time, weekday recomputed.
 void wallclock_get_local(RTCTime *out);

@@ -51,6 +51,7 @@ pid_t getsid(pid_t pid);
 pid_t waitpid(pid_t pid, int *status, int options);
 pid_t wait(int *status);
 int kill(pid_t pid, int sig);
+int pause(void);
 int sched_yield(void);
 void yield(void); // older name of sched_yield
 

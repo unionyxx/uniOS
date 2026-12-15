@@ -17,7 +17,11 @@
 #define SYS_PIPE 22
 #define SYS_DUP 32
 #define SYS_YIELD 24
+#define SYS_PAUSE 34
+#define SYS_NANOSLEEP 35
 #define SYS_GETPID 39
+#define SYS_GETTIMEOFDAY 96
+#define SYS_CLOCK_GETTIME 304
 
 /* Sockets: Linux x86-64 numbers. A socket is a file descriptor. */
 #define SYS_SOCKET 41

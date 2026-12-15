@@ -138,6 +138,8 @@ void restore_fpu_state(const uint8_t *fpu_buffer)
         case SYS_SIGRETURN:
         case SYS_POLL:
         case SYS_EPOLL_WAIT:
+        case SYS_NANOSLEEP:
+        case SYS_PAUSE:
             return false;
         default:
             return true;
