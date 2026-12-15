@@ -1,4 +1,5 @@
 #pragma once
+#include <signal.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <sys/epoll.h>
@@ -74,9 +75,6 @@ int mkdir(const char *pathname, mode_t mode);
 int unlink(const char *pathname);
 int rmdir(const char *pathname);
 int rename(const char *oldpath, const char *newpath);
-#include <uapi/signal.h>
-int sigaction(int signum, const struct sigaction *act, struct sigaction *oldact);
-
 #include <uapi/display.h>
 #include <uapi/fs.h>
 #include <uapi/input.h>

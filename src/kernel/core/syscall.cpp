@@ -2122,6 +2122,16 @@ extern "C" uint64_t syscall_handler(uint64_t syscall_num, uint64_t arg1, uint64_
             return static_cast<uint64_t>(
                 sys_rt_sigaction(static_cast<int>(arg1), reinterpret_cast<const struct sigaction *>(arg2),
                                  reinterpret_cast<struct sigaction *>(arg3), static_cast<size_t>(frame->arg4)));
+        case SYS_SIGPROCMASK:
+            return static_cast<uint64_t>(
+                sys_rt_sigprocmask(static_cast<int>(arg1), reinterpret_cast<const sigset_t *>(arg2),
+                                   reinterpret_cast<sigset_t *>(arg3), static_cast<size_t>(frame->arg4)));
+        case SYS_SIGPENDING:
+            return static_cast<uint64_t>(
+                sys_rt_sigpending(reinterpret_cast<sigset_t *>(arg1), static_cast<size_t>(arg2)));
+        case SYS_TGKILL:
+            return static_cast<uint64_t>(
+                sys_tgkill(static_cast<int64_t>(arg1), static_cast<int64_t>(arg2), static_cast<int>(arg3)));
         case SYS_SIGRETURN:
             return static_cast<uint64_t>(sys_rt_sigreturn(frame));
 

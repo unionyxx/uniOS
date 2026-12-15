@@ -12,6 +12,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <signal.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -23,7 +24,6 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <uapi/fs.h>
-#include <uapi/signal.h>
 #include <uapi/tcb.h>
 
 #include "../libmedia/media_audio.h"
@@ -1218,6 +1218,8 @@ void signal_raise_preserving(int pid, int sig);
 
 /* SA_SIGINFO arguments of the last handler run. */
 static volatile int g_signal_info_signo;
+static volatile int g_signal_info_code;
+static volatile int g_signal_info_pid;
 static volatile siginfo_t *g_signal_info;
 static volatile ucontext_t *g_signal_ucontext;
 
@@ -1231,6 +1233,8 @@ static void record_signal_info(int sig, siginfo_t *info, void *ucontext)
 {
     record_signal(sig);
     g_signal_info_signo = info->si_signo;
+    g_signal_info_code = info->si_code;
+    g_signal_info_pid = info->si_pid;
     g_signal_info = info;
     g_signal_ucontext = ucontext;
 }
@@ -1260,6 +1264,113 @@ static bool raise_in_a_thread(int sig, pthread_t *thread)
     const int rc = pthread_create(thread, NULL, raise_later, (void *)(intptr_t)sig);
     if (rc != 0) {
         LOG_ERROR(LOG_SCOPE, "scenario sig: pthread_create of the raiser failed: %d", rc);
+        return false;
+    }
+    return true;
+}
+
+static volatile int g_signal_worker_ready;
+static volatile int g_signal_worker_release;
+static volatile int g_signal_worker_setup;
+static volatile int g_signal_thread_code;
+static volatile int g_signal_thread_pid;
+static volatile pthread_t g_signal_handler_tid;
+
+static void record_thread_signal(int sig, siginfo_t *info, void *context)
+{
+    (void)context;
+    g_signal_thread_code = info->si_code;
+    g_signal_thread_pid = info->si_pid;
+    g_signal_handler_tid = pthread_self();
+    record_signal(sig);
+}
+
+static void *masked_signal_worker(void *arg)
+{
+    (void)arg;
+    sigset_t set;
+    sigemptyset(&set);
+    sigaddset(&set, SIGUSR2);
+    g_signal_worker_setup = pthread_sigmask(SIG_BLOCK, &set, NULL);
+    __atomic_store_n(&g_signal_worker_ready, 1, __ATOMIC_RELEASE);
+    while (__atomic_load_n(&g_signal_worker_release, __ATOMIC_ACQUIRE) == 0)
+        sched_yield();
+    if (g_signal_worker_setup != 0)
+        return NULL;
+
+    sigset_t pending;
+    const bool saw_pending = sigpending(&pending) == 0 && sigismember(&pending, SIGUSR2) == 1;
+    const int rc = pthread_sigmask(SIG_UNBLOCK, &set, NULL);
+    return (void *)(uintptr_t)(saw_pending && rc == 0 ? 1 : 0);
+}
+
+static bool join_masked_signal_worker(pthread_t worker, void **result)
+{
+    __atomic_store_n(&g_signal_worker_release, 1, __ATOMIC_RELEASE);
+    return pthread_join(worker, result) == 0;
+}
+
+static bool scenario_signal_thread(void)
+{
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_sigaction = record_thread_signal;
+    sa.sa_flags = SA_SIGINFO;
+    if (sigaction(SIGUSR2, &sa, NULL) != 0) {
+        LOG_ERROR(LOG_SCOPE, "scenario sig: SIGUSR2 sigaction failed, errno %d", errno);
+        return false;
+    }
+
+    sigset_t clear;
+    sigemptyset(&clear);
+    if (sigprocmask(SIG_SETMASK, &clear, NULL) != 0)
+        return false;
+    g_signal_worker_ready = 0;
+    g_signal_worker_release = 0;
+    g_signal_worker_setup = 0;
+    g_signal_thread_code = 0;
+    g_signal_thread_pid = 0;
+    g_signal_handler_tid = 0;
+
+    pthread_t worker;
+    const int create_rc = pthread_create(&worker, NULL, masked_signal_worker, NULL);
+    if (create_rc != 0) {
+        LOG_ERROR(LOG_SCOPE, "scenario sig: masked worker creation failed: %d", create_rc);
+        return false;
+    }
+    for (int i = 0; i < 200 && __atomic_load_n(&g_signal_worker_ready, __ATOMIC_ACQUIRE) == 0; i++)
+        sleep_ms(1);
+    if (!g_signal_worker_ready || g_signal_worker_setup != 0) {
+        LOG_ERROR(LOG_SCOPE, "scenario sig: masked worker setup failed: %d", g_signal_worker_setup);
+        (void)join_masked_signal_worker(worker, NULL);
+        return false;
+    }
+
+    const int before = g_signal_count;
+    const int raise_rc = pthread_kill(worker, SIGUSR2);
+    sleep_ms(20);
+    sigset_t pending;
+    const bool main_pending = sigpending(&pending) == 0 && sigismember(&pending, SIGUSR2) == 1;
+    if (raise_rc != 0 || g_signal_count != before || main_pending) {
+        LOG_ERROR(LOG_SCOPE,
+                  "scenario sig: targeted blocked raise ran early: rc %d, handlers %d -> %d, main pending %d", raise_rc,
+                  before, g_signal_count, main_pending);
+        (void)join_masked_signal_worker(worker, NULL);
+        return false;
+    }
+
+    void *result = NULL;
+    if (!join_masked_signal_worker(worker, &result) || result != (void *)1 || g_signal_count != before + 1 ||
+        g_signal_handler_tid != worker || g_signal_thread_code != SI_TKILL || g_signal_thread_pid != getpid()) {
+        LOG_ERROR(LOG_SCOPE, "scenario sig: targeted delivery result %p, tid %llu/%llu, code %d, pid %d, handlers %d",
+                  result, (unsigned long long)g_signal_handler_tid, (unsigned long long)worker, g_signal_thread_code,
+                  g_signal_thread_pid, g_signal_count);
+        return false;
+    }
+    const int mask_error = pthread_sigmask(99, &clear, NULL);
+    const int kill_error = pthread_kill(1000000, SIGUSR2);
+    if (mask_error != EINVAL || kill_error != ESRCH) {
+        LOG_ERROR(LOG_SCOPE, "scenario sig: pthread signal errors are mask %d, kill %d", mask_error, kill_error);
         return false;
     }
     return true;
@@ -1327,10 +1438,47 @@ static bool scenario_signal(void)
         LOG_ERROR(LOG_SCOPE, "scenario sig: %d handlers ran after the SA_SIGINFO raise, expected 3", g_signal_count);
         return false;
     }
-    if (g_signal_info_signo != SIGUSR1 || g_signal_info == NULL || g_signal_ucontext == NULL ||
-        g_signal_ucontext->uc_mcontext.gregs[REG_RIP] == 0) {
-        LOG_ERROR(LOG_SCOPE, "scenario sig: SA_SIGINFO arguments are signo %d, info %p, ucontext %p",
-                  g_signal_info_signo, (const void *)g_signal_info, (const void *)g_signal_ucontext);
+    if (g_signal_info_signo != SIGUSR1 || g_signal_info_code != SI_USER || g_signal_info_pid != self ||
+        g_signal_info == NULL || g_signal_ucontext == NULL || g_signal_ucontext->uc_mcontext.gregs[REG_RIP] == 0) {
+        LOG_ERROR(LOG_SCOPE, "scenario sig: SA_SIGINFO arguments are signo %d, code %d, pid %d, info %p, ucontext %p",
+                  g_signal_info_signo, g_signal_info_code, g_signal_info_pid, (const void *)g_signal_info,
+                  (const void *)g_signal_ucontext);
+        return false;
+    }
+
+    /* A blocked signal stays pending until its mask is removed. The
+     * unmaskable signals and bits outside NSIG silently leave the mask. */
+    sigset_t set, old, pending;
+    sigemptyset(&set);
+    sigaddset(&set, SIGUSR1);
+    sigaddset(&set, SIGKILL);
+    sigaddset(&set, SIGSTOP);
+    if (sigprocmask(SIG_SETMASK, &set, &old) != 0 || sigismember(&old, SIGUSR1) != 0 ||
+        sigprocmask(SIG_SETMASK, NULL, &old) != 0 || sigismember(&old, SIGUSR1) != 1 ||
+        sigismember(&old, SIGKILL) != 0 || sigismember(&old, SIGSTOP) != 0) {
+        LOG_ERROR(LOG_SCOPE, "scenario sig: sigprocmask did not install exactly SIGUSR1, errno %d", errno);
+        return false;
+    }
+    if (kill(self, SIGUSR1) != 0 || g_signal_count != 3 || sigpending(&pending) != 0 ||
+        sigismember(&pending, SIGUSR1) != 1) {
+        LOG_ERROR(LOG_SCOPE, "scenario sig: the blocked signal is not pending, handlers %d, errno %d", g_signal_count,
+                  errno);
+        return false;
+    }
+    sigemptyset(&set);
+    sigaddset(&set, SIGUSR1);
+    if (sigprocmask(SIG_UNBLOCK, &set, &old) != 0 || g_signal_count != 4 || sigpending(&pending) != 0 ||
+        sigismember(&pending, SIGUSR1) != 0) {
+        LOG_ERROR(LOG_SCOPE, "scenario sig: unblock did not deliver exactly once, handlers %d, errno %d",
+                  g_signal_count, errno);
+        return false;
+    }
+    sigfillset(&pending);
+    sigdelset(&pending, SIGUSR2);
+    errno = 0;
+    if (sigismember(&pending, SIGUSR1) != 1 || sigismember(&pending, SIGUSR2) != 0 || sigaddset(&set, NSIG) != -1 ||
+        errno != EINVAL) {
+        LOG_ERROR(LOG_SCOPE, "scenario sig: sigset operations are inconsistent, errno %d", errno);
         return false;
     }
 
@@ -1386,6 +1534,9 @@ static bool scenario_signal(void)
     (void)pthread_join(raiser, NULL);
     close(fds[0]);
     close(fds[1]);
+
+    if (!scenario_signal_thread())
+        return false;
 
     /* The default disposition: a child killed by a signal reports that
      * signal through wait, not an exit code. */

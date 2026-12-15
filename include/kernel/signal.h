@@ -2,6 +2,7 @@
 #include <kernel/panic.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <uapi/signal.h>
 
 struct Process;
 struct SyscallFrame;
@@ -20,9 +21,11 @@ void signal_send_from_locked(Process *p, int sig, const Process *sender, int32_t
 extern "C" void signal_send_current(int sig);
 
 // The thread that takes a signal sent to the thread group `leader_pid`: the
-// leader, or any live member once the leader has exited. Caller holds the
-// scheduler lock. Null when the group has no live member.
-Process *signal_group_target_locked(uint64_t leader_pid);
+// leader when it can take it, otherwise a live member that does not block it.
+// If every member blocks it, it stays queued on the leader (or the first live
+// member after the leader's exit). Caller holds the scheduler lock. Null when
+// the group has no live member.
+Process *signal_group_target_locked(uint64_t leader_pid, int sig);
 
 // A new thread starts with its creator's dispositions and mask. A forked
 // child keeps ignored dispositions; caught ones return to the default.
@@ -34,6 +37,11 @@ void signal_reset_for_exec(Process *p);
 // kill(2): a positive pid names a process, 0 the caller's process group, -1
 // every process the caller may signal, a negative pid the group -pid.
 [[nodiscard]] int64_t sys_kill(int64_t pid, int sig);
+// tgkill(2): signal one thread in the named thread group, with SI_TKILL.
+[[nodiscard]] int64_t sys_tgkill(int64_t tgid, int64_t tid, int sig);
+// rt_sigprocmask(2) and rt_sigpending(2). `sigsetsize` must be sizeof(sigset_t).
+[[nodiscard]] int64_t sys_rt_sigprocmask(int how, const sigset_t *set, sigset_t *oldset, size_t sigsetsize);
+[[nodiscard]] int64_t sys_rt_sigpending(sigset_t *set, size_t sigsetsize);
 // rt_sigaction(2). `sigsetsize` must be sizeof(sigset_t).
 [[nodiscard]] int64_t sys_rt_sigaction(int sig, const struct sigaction *act, struct sigaction *oldact,
                                        size_t sigsetsize);

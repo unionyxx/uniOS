@@ -111,8 +111,11 @@
 #define SYS_SHM_GET_OWNER 263
 
 #define SYS_SIGACTION 13
+#define SYS_SIGPROCMASK 14
 #define SYS_SIGRETURN 15
 #define SYS_KILL 37
+#define SYS_SIGPENDING 127
+#define SYS_TGKILL 234
 
 /* Extended System Calls */
 /* WAIT args: uaddr, expected val, timeout_ms (arg4) — 0 waits until a

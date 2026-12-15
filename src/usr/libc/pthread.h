@@ -1,5 +1,6 @@
 #pragma once
 
+#include <signal.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -9,8 +10,7 @@ extern "C" {
 /* pthread_t is the kernel pid of the thread. */
 typedef uint64_t pthread_t;
 
-/* Error convention: 0 on success, raw negative errno on failure (the
- * extended-syscall convention - userspace has no errno). */
+/* Error convention: 0 on success, a positive errno value on failure. */
 
 /* Create a thread running fn(arg) on a library-owned stack: 128 KiB usable
  * plus a PROT_NONE guard page, unmapped by the kernel when the thread exits.
@@ -32,6 +32,10 @@ int pthread_detach(pthread_t thread);
  * keeps at the fs base (uapi/tcb.h). Every user thread has one (the
  * always-TCB invariant), so this never fails and needs no syscall. */
 pthread_t pthread_self(void);
+
+/* Signal masks are per-thread; pthread_kill queues on exactly `thread`. */
+int pthread_sigmask(int how, const sigset_t *set, sigset_t *oldset);
+int pthread_kill(pthread_t thread, int sig);
 
 /* ---- Mutex: one word. 0 = unlocked, 1 = locked, 2 = locked with waiters.
  * The all-zero encoding makes a zero-initialized object a valid unlocked

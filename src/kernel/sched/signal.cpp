@@ -271,7 +271,11 @@ bool setup_handler(Process *p, InterruptFrame *regs, const SignalTaken &taken, c
     info.si_pid = taken.pid;
     info.si_uid = taken.uid;
     info.si_status = taken.status;
-    info.si_addr = reinterpret_cast<void *>(taken.addr);
+    // The payload is a union: clearing si_addr here would also erase the
+    // sender's pid and uid for kill/tgkill. A zero fault address is already
+    // covered by the zero-initialized frame.
+    if (taken.addr)
+        info.si_addr = reinterpret_cast<void *>(taken.addr);
 
     alignas(64) uint8_t fp[FPU_STATE_SIZE];
     save_fpu_state(fp);
@@ -406,7 +410,7 @@ bool work_pending(const Process *p)
 
 // ---- generation --------------------------------------------------------------
 
-void signal_send_from_locked(Process *p, int sig, const Process *sender, int32_t status)
+static void signal_send_with_code_locked(Process *p, int sig, const Process *sender, int32_t status, int32_t code)
 {
     if (!p || sig <= 0 || sig >= NSIG)
         return;
@@ -414,12 +418,17 @@ void signal_send_from_locked(Process *p, int sig, const Process *sender, int32_t
         return;
 
     SignalOrigin &origin = p->signals.origin[sig];
-    origin.code = sender ? SI_USER : SI_KERNEL;
+    origin.code = code;
     origin.pid = sender ? static_cast<int32_t>(sender->pid) : 0;
     origin.uid = sender ? sender->uid : 0;
     origin.status = status;
     __sync_or_and_fetch(&p->signals.pending, 1ULL << sig);
     scheduler_wake_for_signal_locked(p);
+}
+
+void signal_send_from_locked(Process *p, int sig, const Process *sender, int32_t status)
+{
+    signal_send_with_code_locked(p, sig, sender, status, sender ? SI_USER : SI_KERNEL);
 }
 
 void signal_send_locked(Process *p, int sig)
@@ -444,22 +453,32 @@ extern "C" void signal_send_current(int sig)
     signal_send(process_get_current(), sig);
 }
 
-Process *signal_group_target_locked(uint64_t leader_pid)
+Process *signal_group_target_locked(uint64_t leader_pid, int sig)
 {
+    Process *leader = nullptr;
+    Process *eligible = nullptr;
     Process *fallback = nullptr;
     Process *scan = scheduler_get_process_list();
     if (!scan)
         return nullptr;
+    const uint64_t bit = 1ULL << sig;
     do {
         if (scan->leader_pid == leader_pid && scan->state != ProcessState_Zombie) {
             if (scan->pid == leader_pid)
-                return scan;
-            if (!fallback)
+                leader = scan;
+            else if (!fallback)
                 fallback = scan;
+            if (!eligible && (__atomic_load_n(&scan->signals.blocked, __ATOMIC_ACQUIRE) & bit) == 0)
+                eligible = scan;
         }
         scan = scan->next;
     } while (scan != scheduler_get_process_list());
-    return fallback;
+
+    if (leader && (__atomic_load_n(&leader->signals.blocked, __ATOMIC_ACQUIRE) & bit) == 0)
+        return leader;
+    if (eligible)
+        return eligible;
+    return leader ? leader : fallback;
 }
 
 void signal_inherit(Process *child, const Process *parent, bool forked)
@@ -537,7 +556,7 @@ void signal_reset_for_exec(Process *p)
             // however many members the selector also matched: the group
             // takes it from one queue, and sending twice is sending once.
             if (sig != 0)
-                signal_send_from_locked(signal_group_target_locked(target->leader_pid), sig, current, 0);
+                signal_send_from_locked(signal_group_target_locked(target->leader_pid, sig), sig, current, 0);
         } while (scan != scheduler_get_process_list());
     }
     scheduler_big_unlock_irqrestore(sched_flags);
@@ -547,6 +566,106 @@ void signal_reset_for_exec(Process *p)
     if (!found)
         return -ESRCH;
     return allowed ? 0 : -EPERM;
+}
+
+[[nodiscard]] int64_t sys_tgkill(int64_t tgid, int64_t tid, int sig)
+{
+    if (tgid <= 0 || tid <= 0 || sig < 0 || sig >= NSIG)
+        return -EINVAL;
+
+    Process *current = process_get_current();
+    if (!current)
+        return -EPERM;
+
+    const uint64_t sched_flags = scheduler_big_lock_irqsave();
+    Process *target = nullptr;
+    Process *scan = scheduler_get_process_list();
+    if (scan) {
+        do {
+            if (scan->pid == static_cast<uint64_t>(tid) && scan->leader_pid == static_cast<uint64_t>(tgid)) {
+                target = scan;
+                break;
+            }
+            scan = scan->next;
+        } while (scan != scheduler_get_process_list());
+    }
+    if (!target) {
+        scheduler_big_unlock_irqrestore(sched_flags);
+        return -ESRCH;
+    }
+    if (current->uid != 0 && current->uid != target->uid) {
+        scheduler_big_unlock_irqrestore(sched_flags);
+        return -EPERM;
+    }
+    if (sig != 0)
+        signal_send_with_code_locked(target, sig, current, 0, SI_TKILL);
+    scheduler_big_unlock_irqrestore(sched_flags);
+    if (sig != 0)
+        scheduler_notify_idle_cpus();
+    return 0;
+}
+
+[[nodiscard]] int64_t sys_rt_sigprocmask(int how, const sigset_t *set, sigset_t *oldset, size_t sigsetsize)
+{
+    if (sigsetsize != sizeof(sigset_t))
+        return -EINVAL;
+    Process *p = process_get_current();
+    if (!p)
+        return -EPERM;
+
+    uint64_t next = __atomic_load_n(&p->signals.blocked, __ATOMIC_ACQUIRE);
+    if (set) {
+        if (how != SIG_BLOCK && how != SIG_UNBLOCK && how != SIG_SETMASK)
+            return -EINVAL;
+        if (!validate_user_ptr(set, sizeof(*set), false))
+            return -EFAULT;
+        sigset_t in = 0;
+        KSTAC();
+        const bool copied = safe_copy_from_user(&in, set, sizeof(in));
+        KCLAC();
+        if (!copied)
+            return -EFAULT;
+
+        const uint64_t bits = (static_cast<uint64_t>(in) << 1) & kAllSignals;
+        if (how == SIG_BLOCK)
+            next |= bits;
+        else if (how == SIG_UNBLOCK)
+            next &= ~bits;
+        else
+            next = bits;
+        next &= ~kUnmaskable;
+    }
+
+    if (oldset) {
+        if (!validate_user_ptr(oldset, sizeof(*oldset), true))
+            return -EFAULT;
+        const sigset_t old = static_cast<sigset_t>(__atomic_load_n(&p->signals.blocked, __ATOMIC_ACQUIRE) >> 1);
+        KSTAC();
+        const bool copied = safe_copy_to_user(oldset, &old, sizeof(old));
+        KCLAC();
+        if (!copied)
+            return -EFAULT;
+    }
+    if (set)
+        __atomic_store_n(&p->signals.blocked, next, __ATOMIC_RELEASE);
+    return 0;
+}
+
+[[nodiscard]] int64_t sys_rt_sigpending(sigset_t *set, size_t sigsetsize)
+{
+    if (sigsetsize != sizeof(sigset_t))
+        return -EINVAL;
+    Process *p = process_get_current();
+    if (!p)
+        return -EPERM;
+    if (!validate_user_ptr(set, sizeof(*set), true))
+        return -EFAULT;
+
+    const sigset_t pending = static_cast<sigset_t>(__atomic_load_n(&p->signals.pending, __ATOMIC_ACQUIRE) >> 1);
+    KSTAC();
+    const bool copied = safe_copy_to_user(set, &pending, sizeof(pending));
+    KCLAC();
+    return copied ? 0 : -EFAULT;
 }
 
 // ---- dispositions ------------------------------------------------------------

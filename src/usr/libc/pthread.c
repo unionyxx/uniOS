@@ -103,6 +103,19 @@ pthread_t pthread_self(void)
     return (pthread_t)((UniTcb *)tcb)->tid;
 }
 
+int pthread_sigmask(int how, const sigset_t *set, sigset_t *oldset)
+{
+    const int64_t r =
+        (int64_t)syscall4(SYS_SIGPROCMASK, (uint64_t)how, (uint64_t)set, (uint64_t)oldset, sizeof(sigset_t));
+    return r < 0 ? (int)-r : 0;
+}
+
+int pthread_kill(pthread_t thread, int sig)
+{
+    const int64_t r = (int64_t)syscall3(SYS_TGKILL, (uint64_t)getpid(), thread, (uint64_t)sig);
+    return r < 0 ? (int)-r : 0;
+}
+
 /* ---- Synchronization primitives --------------------------------------- */
 
 /* Kernel futex contract (src/kernel/sync/futex.cpp), which these algorithms

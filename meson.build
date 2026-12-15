@@ -281,6 +281,7 @@ libc = static_library(
     'src/usr/libc/cxx.cpp',
     'src/usr/libc/errno.c',
     'src/usr/libc/unistd.c',
+    'src/usr/libc/signal.c',
     'src/usr/libc/dirent.c',
     'src/usr/libc/netdb.c',
     'src/usr/libc/start.c',
