@@ -65,6 +65,7 @@ NAV = [
     ]),
     ("Userspace", [
         ("Userspace Runtime", "userspace.md", False),
+        ("Porting Static C", "ports.md", False),
         ("Window Manager", "wm.md", False),
         ("Shell", "shell.md", False),
         ("Shell Scripting", "scripting.md", False),

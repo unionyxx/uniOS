@@ -47,6 +47,7 @@ Its process, file, signal, socket, and virtual-memory interfaces run through nat
 **Userspace**
 
 - [Userspace runtime](userspace.md) — crt0, libc, libgui, how apps are built.
+- [Porting static C software](ports.md) — the static C11 sysroot, compiler wrapper, and cross-build integrations.
 - [Window manager](wm.md) — the shared-memory registry and window protocol.
 - [Shell](shell.md) — builtins, pipelines, line editing.
 - [Shell scripting](scripting.md) — variables, conditionals, loops, limits.

@@ -29,6 +29,7 @@ The same markdown files are generated into a styled site by `tools/docs_site.py`
 - [Networking](networking.md)
 - [TCP](tcp.md)
 - [Userspace runtime](userspace.md)
+- [Porting static C software](ports.md)
 - [Window manager](wm.md)
 - [Shell](shell.md)
 - [Shell scripting](scripting.md)

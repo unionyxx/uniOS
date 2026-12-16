@@ -40,7 +40,7 @@ uniOS is a Unix-like, freestanding x86-64 operating system written in C++20. It 
 | `appicons/`, `glyphs/`, `assets/`, `cursors/` | Source assets consumed by the asset tools |
 | `docs/reference/` | Documentation source (rendered to the wiki) |
 | `tools/` | Image, filesystem, rootfs staging, asset, and QEMU helper scripts |
-| `toolchains/` | Meson cross-file configuration |
+| `toolchains/` | Meson cross files and static C cross-build integration templates |
 
 ## Building
 
@@ -120,6 +120,7 @@ Full documentation lives at [unionyxx.github.io/uniOS/wiki](https://unionyxx.git
 
 - [Architecture](docs/reference/architecture.md)
 - [SMP](docs/reference/smp.md)
+- [Porting static C software](docs/reference/ports.md)
 - [Shell scripting](docs/reference/scripting.md)
 - [POSIX compatibility baseline](docs/reference/compatibility.md)
 - [Asset formats](docs/reference/formats/)

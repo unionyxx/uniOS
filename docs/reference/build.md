@@ -40,11 +40,25 @@ Generated artifacts live in the build directory. Never hand-edit them; they are 
 | `efi.img` | `tools/build_efi_image.py --mode fat` | FAT32 EFI system partition image |
 | `boot.img` | `tools/build_efi_image.py --mode disk` | Raw disk: ESP + writable `UNI_DATA` FAT32 partition |
 | `uniOS.iso` | `tools/create_iso.py` | UEFI-bootable ISO9660 image |
+| `sysroot/` | `tools/stage_sysroot.py` (target `sysroot`) | Static C11 headers, startup object, libc, compiler tools, and cross-build files |
 | `rootfs/usr/share/music/demo.wav` | `tools/gen_demo_track.py` (target `demo-track`) | Deterministic 10 s 44.1 kHz stereo 16-bit PCM demo chime |
 
 The demo track is synthesized from a fixed note schedule with no RNG, so the WAV is byte-identical on every rebuild; it is staged into the read-only image (never committed) and regenerable on the host with `python3 tools/gen_demo_track.py --output <file>`.
 
 See [Boot images](images.md) for the on-disk layouts.
+
+## Static C Sysroot
+
+Build the ports toolchain independently of the boot image:
+
+```sh
+meson compile -C build/debug sysroot
+python3 tools/check_cross.py --sysroot build/debug/sysroot
+# Or stage and check with one target:
+meson compile -C build/debug check-cross
+```
+
+The sysroot and its Clang/LLD wrapper support static x86-64 C11 `ET_EXEC` programs, with Meson, CMake, and Autoconf integration. It is not a complete ISO C or POSIX environment and has no shared-library or dynamic-loader support. See [Porting static C software](ports.md) for the exact scope and build-system commands.
 
 ## Run Targets
 
