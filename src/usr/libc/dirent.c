@@ -1,5 +1,6 @@
 #include <dirent.h>
 #include <errno.h>
+#include <stddef.h>
 #include <stdlib.h>
 #include <string.h>
 #include <uapi/fcntl.h>
@@ -54,7 +55,7 @@ struct dirent *readdir(DIR *dir)
     while (true) {
         if (dir->offset < dir->filled) {
             struct dirent *entry = (struct dirent *)(dir->buf + dir->offset);
-            if (entry->d_reclen < sizeof(struct dirent) || dir->offset + entry->d_reclen > dir->filled) {
+            if (entry->d_reclen < offsetof(struct dirent, d_name) + 1 || dir->offset + entry->d_reclen > dir->filled) {
                 errno = EIO; // malformed record
                 return NULL;
             }

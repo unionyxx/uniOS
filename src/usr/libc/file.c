@@ -42,7 +42,7 @@ static FILE g_stdout;
 static FILE g_stderr;
 static FILE g_stdin = {.fd = 0, .flags = FILE_READ | FILE_STATIC, .capacity = BUFSIZ, .next = &g_stdout};
 static FILE g_stdout = {
-    .fd = 1, .flags = FILE_WRITE | FILE_STATIC | FILE_LINE_BUFFERED, .capacity = BUFSIZ, .next = &g_stderr};
+    .fd = 1, .flags = FILE_WRITE | FILE_STATIC | FILE_UNBUFFERED, .capacity = BUFSIZ, .next = &g_stderr};
 static FILE g_stderr = {.fd = 2, .flags = FILE_WRITE | FILE_STATIC | FILE_UNBUFFERED, .capacity = BUFSIZ};
 FILE *stdin = &g_stdin;
 FILE *stdout = &g_stdout;

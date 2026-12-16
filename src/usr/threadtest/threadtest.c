@@ -2658,6 +2658,38 @@ static bool scenario_stdio(void)
     if (unlink(path) != 0)
         goto out;
 
+    // Directory streams must accept real variable-length records and expose
+    // newly created files/folders through both the root and canonical home.
+    static const char directory[] = "/Users/root/STDIO.DIR";
+    static const char created[] = "/Users/root/STDIO.DIR/FILE";
+    unlink(created);
+    rmdir(directory);
+    if (mkdir(directory, 0755) != 0)
+        goto out;
+    raw_fd = open(created, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (raw_fd < 0)
+        goto out;
+    close(raw_fd);
+    raw_fd = -1;
+    DIR *root = opendir("/");
+    if (!root || !readdir(root))
+        goto out;
+    closedir(root);
+    DIR *home = opendir("/Users/root");
+    bool found_directory = false;
+    if (home) {
+        struct dirent *entry;
+        while ((entry = readdir(home)) != NULL) {
+            if (strcmp(entry->d_name, "STDIO.DIR") == 0) {
+                found_directory = true;
+                break;
+            }
+        }
+        closedir(home);
+    }
+    if (!found_directory || unlink(created) != 0 || rmdir(directory) != 0)
+        goto out;
+
     raw_fd = open(path, O_RDWR | O_CREAT | O_TRUNC, 0644);
     if (raw_fd < 0)
         goto out;
@@ -2690,6 +2722,8 @@ out:
     if (raw_fd >= 0)
         close(raw_fd);
     unlink(path);
+    unlink("/Users/root/STDIO.DIR/FILE");
+    rmdir("/Users/root/STDIO.DIR");
     return ok;
 }
 
