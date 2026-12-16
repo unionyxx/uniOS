@@ -39,6 +39,7 @@ endif
 list_sources = files('tools/meson_list_sources.py')[0]
 stage_rootfs_script = files('tools/stage_rootfs.py')[0]
 stage_sysroot_script = files('tools/stage_sysroot.py')[0]
+check_cross_script = files('tools/check_cross.py')[0]
 unios_cc_script = files('tools/unios_cc.py')[0]
 mkunifs = files('tools/mkunifs.py')[0]
 create_iso = files('tools/create_iso.py')[0]
@@ -347,6 +348,12 @@ sysroot = custom_target(
     '--ar',
     llvm_ar,
   ],
+)
+
+run_target(
+  'check-cross',
+  command : [py, check_cross_script, '--sysroot', sysroot_dir],
+  depends : sysroot,
 )
 
 libgui = static_library(
