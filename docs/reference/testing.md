@@ -12,7 +12,7 @@ Kernel tests use the `KTEST()` macro (`include/kernel/ktest.h`); system-level va
 - Test files live next to the code they cover as `*_tests.cpp`: PMM/VMM/heap tests in `src/mm/tests/`, scheduler/SMP/syscall tests in `src/kernel/tests/`, congestion-control and DNS tests in `src/net/`.
 - Test-side raw accesses to user-mapped pages (fixtures reading/writing through user VAs) ride `KSTAC()`/`KCLAC()` from `include/kernel/user_ptr.h`, so the suite keeps passing the day CR4.SMAP is turned on.
 
-Notable coverage: zeroed-frame and double-free guards, HHDM round trips, heap realloc patterns and calloc overflow, ready-queue state guards, exactly-once enqueue across cores, per-CPU sanity, a threaded stress mix (heap churn, irqsave spinlocks, mutex handoff), fd-table fork-copy/thread-share/refcount, thread-group exit (including a sibling blocked in a futex wait), thread exit unmap + detach routing, timed futex waits (word-matched wakes, registry scaling past the old fixed-table capacity, tick round-up, arm-before-queue races), timed-wait clear semantics, aligned-alloc metadata round-trips and stale-header rejection, PMM zone/DMA32 bounds and exhaustion, mmap OOM rollback ordering with fault injection, timekeeping monotonicity/clamp/tier reporting, kernel-stack guard-page mapping and recycling, timekeeping tier reporting, static TLS (block/TCB install layout, per-thread template clone, exit unmap, fork carry-over, and PT_TLS parse including the kernel-half `p_vaddr` rejection), TCP congestion policy, and hostile DNS input.
+Notable coverage: zeroed-frame and double-free guards, HHDM round trips, non-owning external mappings through fork/mprotect/unmap/teardown, xHCI raw DMA ownership round trips, heap realloc patterns and calloc overflow, ready-queue state guards, exactly-once enqueue across cores, per-CPU sanity, a threaded stress mix (heap churn, irqsave spinlocks, mutex handoff), fd-table fork-copy/thread-share/refcount, thread-group exit (including a sibling blocked in a futex wait), thread exit unmap + detach routing, timed futex waits (word-matched wakes, registry scaling past the old fixed-table capacity, tick round-up, arm-before-queue races), timed-wait clear semantics, aligned-alloc metadata round-trips and stale-header rejection, PMM zone/DMA32 bounds and exhaustion, mmap OOM rollback ordering with fault injection, timekeeping monotonicity/clamp/tier reporting, kernel-stack guard-page mapping and recycling, timekeeping tier reporting, static TLS (block/TCB install layout, per-thread template clone, exit unmap, fork carry-over, and PT_TLS parse including the kernel-half `p_vaddr` rejection), TCP congestion policy, and hostile DNS input.
 
 ## Smoke Suites
 
@@ -20,12 +20,12 @@ Notable coverage: zeroed-frame and double-free guards, HHDM round trips, heap re
 meson test -C build/debug --suite smoke --print-errorlogs
 ```
 
-The harness (`tools/qemu_smoke.py`) boots `boot.img` headless with serial on stdio and enforces:
+The harness (`tools/qemu_smoke.py`) boots `boot.img` and the El Torito `uniOS.iso` headless with serial on stdio and enforces:
 
 - Success markers: `first desktop frame submitted` (always), `ktest suite passed` and `task teardown audit: PASS` (debug builds).
 - Failure markers: the first `ktest failure:`, `ktest suite failed`, `UNHANDLED EXCEPTION`, `KERNEL PANIC`, AP bring-up failures, and `task teardown audit: FAIL` (debug builds).
 
-The suite runs the boot at both 512 MiB and 8 GiB (`qemu-smoke-highmem`). The latter puts physical RAM above 4 GiB and uses two cores, covering the handoff identity-map cleanup, anonymous mappings, TLS installation, `mprotect`, and DMA32 allocation of the AP trampoline page tables in that layout. Debug builds also require the `smp: scheduler ready on 2 CPUs` marker; release suppresses that boot log and keeps the desktop and failure-marker checks.
+The suite runs four variants: disk and CD-ROM boots at 512 MiB (`qemu-smoke`, `qemu-smoke-iso`) and at 8 GiB with two cores (`qemu-smoke-highmem`, `qemu-smoke-iso-highmem`). The CD tests attach no hard disk, covering El Torito discovery and the session-only storage path. High memory puts physical RAM above 4 GiB and covers the handoff identity-map cleanup, anonymous mappings, TLS installation, `mprotect`, and DMA32 allocation of the AP trampoline page tables in that layout. Debug builds also require the `smp: scheduler ready on 2 CPUs` marker; release suppresses that boot log and keeps the desktop and failure-marker checks.
 
 Debug builds also run a userspace thread self-test: the deferred boot-services task `kernel_exec`s `/bin/threadtest.elf` (plain C, `crt0 + libc`, no GUI) after the net self-test spawn. It exercises create (with cross-thread fd visibility), mutex, condvar (timedwait timeout cycles), join, detach, tls, and wavprobe scenarios, exits nonzero when any scenario fails, and prints one serial summary line:
 
@@ -51,6 +51,12 @@ meson test -C build/debug --suite smoke-smp4    # 4 cores; also requires "smp: s
 meson compile -C build/debug smp-soak           # repeated 4-core boots, sessions held briefly
 ```
 
+The USB suite boots the ISO with an xHCI controller, USB keyboard, and USB mouse. In addition to real controller enumeration, the debug ktest suite reconstructs and frees a two-page raw DMA allocation, checking virtual/physical field order, byte units, unmapping, and PMM refcounts used by xHCI slot cleanup:
+
+```sh
+meson test -C build/debug --suite smoke-usb
+```
+
 The audio suite boots with the silent AC97 card attached so the ktest sound branch actually runs:
 
 ```sh
@@ -67,7 +73,7 @@ meson test -C build/debug --suite smoke-net
 
 `tools/smoke_net.py` starts a host-side `http.server` on `127.0.0.1:8931` and a small SNTP responder on `127.0.0.1:8123` (slirp maps the guest's `10.0.2.2` to host loopback; the NTP port is unprivileged so CI needs no root), boots the debug image with an e1000 NIC, and asserts the debug net self-test summary line printed after `net_init()`: `arp=PASS` (slirp answers ARP for the gateway), `ping=PASS` (slirp answers ICMP echo), `http=PASS` (the self-test downloads `/hello.txt` over TCP and checks the marker bytes), and `ntp=PASS` (the self-test sends a real SNTP request, validates the originate nonce, and disciplines the wall clock through `wallclock_set_utc_epoch`). The DNS leg is informational — host-resolver dependent — and never gates; the NTP leg SKIPs when no responder answers (plain interactive boots). Net markers exist only in debug builds, so in a release tree the suite reduces to the desktop-frame marker.
 
-Timeouts scale with the machine: Linux without KVM access runs under TCG with much larger budgets (CI grants the runner KVM access and falls back to TCG when `/dev/kvm` is unusable). Test boots pass QEMU `-snapshot`, so every suite's writes land in a throwaway overlay: suites can run concurrently in one `meson test` invocation without fighting over the boot image's write lock, and no test boot leaks state into `boot.img`.
+Timeouts scale with the machine: Linux without KVM access runs under TCG with much larger budgets (CI grants the runner KVM access and falls back to TCG when `/dev/kvm` is unusable). Test boots pass QEMU `-snapshot`, so every suite's writes land in a throwaway overlay and no test boot leaks state into `boot.img`. Disk variants can run concurrently without fighting over the image's write lock; CD/xHCI variants are serialized to avoid starving the guest's wall-clock-sensitive scenarios on small CI hosts.
 
 ## What to Run When
 
@@ -75,6 +81,7 @@ Timeouts scale with the machine: Linux without KVM access runs under TCG with mu
 - **Storage / `/data` changes**: exercise a path that mounts the FAT32 `UNI_DATA` volume (the default `boot.img` run does this).
 - **Network stack changes**: `--suite smoke-net` (DHCP, ARP, ICMP, TCP download E2E).
 - **Sound / streaming playback changes**: `--suite smoke-audio` (ktest stream lifecycle incl. the pause latch, on the AC97 card).
+- **ISO, xHCI, or USB lifetime changes**: the plain smoke suite plus `--suite smoke-usb`.
 - **Scheduler / SMP changes**: the SMP suites, plus `smp-soak` for scheduling work.
 - **Thread / pthread changes**: the plain smoke suite — the debug threadtest markers assert the pthread surface end-to-end.
 - **Anything touching docs build**: `meson compile -C build/debug wiki` (strict link checking fails on broken references).

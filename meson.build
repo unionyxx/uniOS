@@ -694,6 +694,12 @@ if qemu.found() and ovmf_code != '' and fs.exists(ovmf_code)
     '-drive',
     'file=@0@,format=raw,if=ide,index=0'.format(boot_disk.full_path()),
   ]
+  qemu_iso_boot_command = [
+    '-drive',
+    'file=@0@,format=raw,if=none,id=bootcd,readonly=on'.format(iso_image.full_path()),
+    '-device',
+    'ide-cd,drive=bootcd,bootindex=0',
+  ]
   qemu_usb_boot_command = [
     '-drive',
     'file=@0@,format=raw,if=none,id=usbstick'.format(boot_disk.full_path()),
@@ -960,6 +966,63 @@ if qemu.found() and ovmf_code != '' and fs.exists(ovmf_code)
     depends : [boot_disk],
     suite : 'smoke',
     timeout : smoke_qemu_test_timeout,
+  )
+
+  # Boot the actual El Torito image with no hard disk attached. The ISO uses
+  # the same efi.img as the disk tests, so these specifically cover firmware
+  # CD discovery and the no-persistent-volume boot path.
+  test(
+    'qemu-smoke-iso',
+    py,
+    args : [
+      qemu_smoke,
+      '--timeout',
+      smoke_qemu_timeout,
+    ] + qemu_smoke_success_args + qemu_smoke_fail_args + [
+      '--',
+    ] + qemu_base_command + qemu_iso_boot_command + qemu_headless + qemu_no_reboot + qemu_test_hermetic,
+    depends : [iso_image],
+    suite : 'smoke',
+    # Do not starve the guest's wall-clock-sensitive userspace scenarios by
+    # running four QEMU instances concurrently on a small CI host.
+    is_parallel : false,
+    timeout : smoke_qemu_test_timeout,
+  )
+
+  test(
+    'qemu-smoke-iso-highmem',
+    py,
+    args : [
+      qemu_smoke,
+      '--timeout',
+      smoke_qemu_timeout,
+    ] + qemu_highmem_success_args + qemu_smoke_fail_args + [
+      '--',
+    ] + qemu_base_command + ['-m', '8G'] + qemu_smp2 + qemu_iso_boot_command + qemu_headless + qemu_no_reboot + qemu_test_hermetic,
+    depends : [iso_image],
+    suite : 'smoke',
+    is_parallel : false,
+    timeout : smoke_qemu_test_timeout,
+  )
+
+  # Opt-in xHCI/ISO coverage. Besides real controller enumeration, the debug
+  # kernel suite reconstructs and frees raw DMA ownership records, covering
+  # the slot-cleanup path used by hardware retries and disconnects.
+  test(
+    'qemu-smoke-iso-xhci',
+    py,
+    args : [
+      qemu_smoke,
+      '--timeout',
+      smoke_smp_qemu_timeout,
+    ] + qemu_smoke_success_args + qemu_smoke_fail_args + [
+      '--fail', 'invalid free of frame 0xfffffe',
+      '--',
+    ] + qemu_base_command + qemu_usb_devices + qemu_iso_boot_command + qemu_headless + qemu_no_reboot + qemu_test_hermetic,
+    depends : [iso_image],
+    suite : 'smoke-usb',
+    is_parallel : false,
+    timeout : smoke_smp_test_timeout,
   )
 
   # Opt-in SMP smoke: meson test -C build/debug --suite smoke-smp
