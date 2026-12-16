@@ -309,12 +309,12 @@ KTEST(elf_load_user_zeroes_multipage_bss_in_bounds)
     }
     KTEST_EXPECT(bss_zero);
 
+    vmm_free_address_space(pml4);
     if (loader->vmalist) {
         if (loader->vmalist->head)
             vma_free_all(loader->vmalist->head);
         vma_list_free(loader->vmalist);
     }
-    vmm_free_address_space(pml4);
     aligned_free(loader);
 }
 

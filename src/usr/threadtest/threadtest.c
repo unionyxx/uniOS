@@ -1148,6 +1148,14 @@ static bool scenario_proc(void)
  * demand-paged main stack, and encodes the first failure in its exit
  * status (0 is success). */
 
+__attribute__((aligned(4096))) static volatile uint8_t exec_private_page[4096] = {0x5A};
+__attribute__((aligned(4096))) static volatile uint8_t exec_bss_pages[8192];
+
+__attribute__((noinline)) static uint8_t demand_exec_instruction_probe(uint8_t value)
+{
+    return value ^ 0xA5u;
+}
+
 /* Touches both ends of a 16 KiB frame at every level: 64 levels dig 1 MiB
  * into the main stack, far past what an eagerly mapped stack would hold.
  * The result is the sum of 2 * depth for depth 0..63 (modulo 256), so a
@@ -1267,6 +1275,23 @@ static int exec_image_check(int argc, char **argv)
         !proc_blob_contains(proc_environ, (size_t)proc_environ_size, marker_env, sizeof(marker_env)) ||
         proc_blob_contains(proc_environ, (size_t)proc_environ_size, removed_env, sizeof(removed_env) - 1))
         return 22;
+
+    // These objects are page aligned and untouched before re-exec. The probe
+    // forces instruction-fetch demand loading, the initialized page forces
+    // private COW, and the BSS range must arrive as demand-zero pages.
+    if (demand_exec_instruction_probe(0x3C) != 0x99)
+        return 23;
+    if (exec_private_page[0] != 0x5A || exec_private_page[4095] != 0)
+        return 24;
+    exec_private_page[0] = 0xA5;
+    if (exec_private_page[0] != 0xA5)
+        return 25;
+    if (exec_bss_pages[0] != 0 || exec_bss_pages[4096] != 0 || exec_bss_pages[8191] != 0)
+        return 26;
+    exec_bss_pages[0] = 0x7E;
+    exec_bss_pages[8191] = 0xE7;
+    if (exec_bss_pages[0] != 0x7E || exec_bss_pages[8191] != 0xE7)
+        return 27;
 
     return stack_probe(63) == 192 ? 0 : 15;
 }

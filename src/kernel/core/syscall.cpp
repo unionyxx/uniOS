@@ -683,7 +683,8 @@ bool munmap_process_range(Process *p, uint64_t addr, size_t length)
     // Check for overlap with protected Text or Stack VMAs
     for (VMA *curr = p->vmalist->head; curr; curr = curr->next) {
         if (curr->start < end_addr && curr->end > addr) {
-            if (curr->type == VMAType::Text || curr->type == VMAType::Stack) {
+            if (curr->type == VMAType::Text || curr->type == VMAType::Stack ||
+                (curr->type == VMAType::File && curr->backing_text)) {
                 spinlock_release_irqrestore(p->vma_lock_ptr, sl_flags);
                 return false;
             }
@@ -1083,39 +1084,86 @@ static void exec_free_loader(Process *loader_proc)
     aligned_free(loader_proc);
 }
 
-// Reads the executable at `resolved` into a kernel buffer. Returns 0 with
-// the image in *image and its size in *size, or -errno.
-[[nodiscard]] static int64_t exec_read_image(const char *resolved, kstd::unique_ptr<uint8_t[]> *image, uint64_t *size)
+struct ExecImage
+{
+    kstd::unique_ptr<uint8_t[]> headers;
+    kstd::unique_ptr<uint8_t[]> eager;
+    VNode *node = nullptr;
+    uint64_t file_size = 0;
+    bool registered = false;
+    bool demand = false;
+
+    ExecImage() = default;
+    ExecImage(const ExecImage &) = delete;
+    ExecImage &operator=(const ExecImage &) = delete;
+    ~ExecImage()
+    {
+        if (!node)
+            return;
+        if (registered)
+            vfs_mapping_close(node);
+        else
+            vfs_close_vnode(node);
+    }
+};
+
+// Open an executable and read its header prefix. Cache-backed, congruent
+// images need no whole-file buffer; every other image retains the eager path.
+[[nodiscard]] static int64_t exec_open_image(const char *resolved, ExecImage *image)
 {
     int lookup_err = 0;
     VNode *node = vfs_lookup_vnode_ex(resolved, &lookup_err);
     if (!node)
         return -lookup_err;
 
-    // Running a file needs execute permission on it.
-    const uint64_t image_size = node->size;
     const bool runnable = !node->is_dir && vfs_check_permission(node, 1) && node->ops && node->ops->read;
     if (!runnable) {
         vfs_close_vnode(node);
         return -EACCES;
     }
 
-    kstd::unique_ptr<uint8_t[]> buffer(static_cast<uint8_t *>(malloc(image_size ? image_size : 1)));
-    if (!buffer) {
+    image->node = node;
+    if (vfs_mmap_supported(node)) {
+        VNode *canonical = vfs_mapping_add(node);
+        if (!canonical)
+            return -ENOMEM;
+        image->registered = true;
+        image->node = canonical;
         vfs_close_vnode(node);
-        return -ENOMEM;
     }
-
-    const int64_t got = node->ops->read(node, buffer.get(), image_size, 0, nullptr);
-    vfs_close_vnode(node);
-    if (got != static_cast<int64_t>(image_size))
-        return -EIO;
-
-    if (!elf_validate(buffer.get(), image_size))
+    image->file_size = image->node->size;
+    if (image->file_size < sizeof(Elf64_Ehdr))
         return -ENOEXEC;
 
-    image->reset(buffer.release());
-    *size = image_size;
+    Elf64_Ehdr ehdr = {};
+    if (!elf_read_file(image->node, &ehdr, sizeof(ehdr), 0))
+        return -EIO;
+    uint64_t phdr_bytes = 0;
+    uint64_t phdr_end = 0;
+    if (__builtin_mul_overflow(ehdr.e_phnum, sizeof(Elf64_Phdr), &phdr_bytes) ||
+        __builtin_add_overflow(ehdr.e_phoff, phdr_bytes, &phdr_end) || phdr_end > image->file_size)
+        return -ENOEXEC;
+
+    kstd::unique_ptr<uint8_t[]> headers(static_cast<uint8_t *>(malloc(phdr_end ? phdr_end : 1)));
+    if (!headers)
+        return -ENOMEM;
+    if (!elf_read_file(image->node, headers.get(), phdr_end, 0))
+        return -EIO;
+    if (!elf_validate(headers.get(), image->file_size))
+        return -ENOEXEC;
+    image->headers.reset(headers.release());
+    image->demand = image->registered && elf_file_layout_supported(image->headers.get(), image->file_size);
+    if (image->demand)
+        return 0;
+
+    kstd::unique_ptr<uint8_t[]> eager(static_cast<uint8_t *>(malloc(image->file_size ? image->file_size : 1)));
+    if (!eager)
+        return -ENOMEM;
+    if (!elf_read_file(image->node, eager.get(), image->file_size, 0))
+        return -EIO;
+    if (!elf_validate(eager.get(), image->file_size))
+        return -ENOEXEC;
+    image->eager.reset(eager.release());
     return 0;
 }
 
@@ -1154,9 +1202,8 @@ static void exec_free_loader(Process *loader_proc)
     char resolved[512];
     vfs_resolve_relative_path(cwd, k_path, resolved);
 
-    kstd::unique_ptr<uint8_t[]> buffer;
-    uint64_t image_size = 0;
-    err = exec_read_image(resolved, &buffer, &image_size);
+    ExecImage image;
+    err = exec_open_image(resolved, &image);
     if (err < 0)
         return err;
 
@@ -1185,7 +1232,10 @@ static void exec_free_loader(Process *loader_proc)
 
     // The image validated, so a load failure is an allocation failure.
     ElfImageInfo info = {};
-    if (elf_load_user(buffer.get(), image_size, loader_proc, &info) == 0) {
+    const uint64_t entry =
+        image.demand ? elf_load_user_file(image.headers.get(), image.file_size, image.node, loader_proc, &info)
+                     : elf_load_user(image.eager.get(), image.file_size, loader_proc, &info);
+    if (entry == 0) {
         exec_free_loader(loader_proc);
         return -ENOMEM;
     }
@@ -1199,7 +1249,10 @@ static void exec_free_loader(Process *loader_proc)
     // deadlock — instead of the borrowed live one.
     spinlock_init(&loader_proc->vma_lock);
     loader_proc->vma_lock_ptr = &loader_proc->vma_lock;
-    if (!elf_install_tls(loader_proc, buffer.get(), image_size)) {
+    const bool tls_installed = image.demand
+                                   ? elf_install_tls_file(loader_proc, image.headers.get(), image.file_size, image.node)
+                                   : elf_install_tls(loader_proc, image.eager.get(), image.file_size);
+    if (!tls_installed) {
         exec_free_loader(loader_proc);
         KLOG(LogModule::Kernel, LogLevel::Warn, "exec: pid %lu tls install failed", p->pid);
         return -ENOMEM;
@@ -1219,8 +1272,6 @@ static void exec_free_loader(Process *loader_proc)
         exec_free_loader(loader_proc);
         return -ENOMEM;
     }
-    buffer.reset(); // the image bytes are in the new address space now
-
     // Point of no return for the thread group: POSIX exec terminates all
     // other threads. The members must die BEFORE the swap — a live
     // sibling would keep running on the freed old page tables (wild
@@ -1353,9 +1404,8 @@ static void exec_free_loader(Process *loader_proc)
     char resolved[512];
     vfs_resolve_relative_path(p->cwd, path, resolved);
 
-    kstd::unique_ptr<uint8_t[]> buffer;
-    uint64_t file_size = 0;
-    int64_t err = exec_read_image(resolved, &buffer, &file_size);
+    ExecImage image;
+    int64_t err = exec_open_image(resolved, &image);
     if (err < 0) {
         KLOG(LogModule::Kernel, LogLevel::Error, "kernel_exec: cannot load %s (%ld)", resolved,
              static_cast<long>(-err));
@@ -1382,7 +1432,10 @@ static void exec_free_loader(Process *loader_proc)
     loader_proc->vma_lock_ptr = &loader_proc->vma_lock;
 
     ElfImageInfo info = {};
-    if (elf_load_user(buffer.get(), file_size, loader_proc, &info) == 0) {
+    const uint64_t entry =
+        image.demand ? elf_load_user_file(image.headers.get(), image.file_size, image.node, loader_proc, &info)
+                     : elf_load_user(image.eager.get(), image.file_size, loader_proc, &info);
+    if (entry == 0) {
         exec_free_loader(loader_proc);
         KLOG(LogModule::Kernel, LogLevel::Error, "kernel_exec: elf_load_user failed for %s", resolved);
         return -ENOMEM;
@@ -1392,7 +1445,10 @@ static void exec_free_loader(Process *loader_proc)
     // unwinds exactly like a loader failure, with no half-built child to
     // tear down. The loader is a throwaway with pid 0, so the TCB's tid is
     // patched to the child's pid below, before the child can ever run.
-    if (!elf_install_tls(loader_proc, buffer.get(), file_size)) {
+    const bool tls_installed = image.demand
+                                   ? elf_install_tls_file(loader_proc, image.headers.get(), image.file_size, image.node)
+                                   : elf_install_tls(loader_proc, image.eager.get(), image.file_size);
+    if (!tls_installed) {
         exec_free_loader(loader_proc);
         KLOG(LogModule::Kernel, LogLevel::Error, "kernel_exec: tls install failed for %s", resolved);
         return -ENOMEM;
@@ -1599,7 +1655,7 @@ extern "C" int64_t sys_mprotect(void *addr, size_t len, int prot)
 
     if (prot & PROT_WRITE) {
         for (const VMA *curr = current->vmalist->head; curr; curr = curr->next) {
-            if (curr->start < end_addr && curr->end > start_addr && curr->backing_node && curr->type == VMAType::File &&
+            if (curr->start < end_addr && curr->end > start_addr && curr->type == VMAType::File && curr->backing_node &&
                 curr->backing_shared && !curr->backing_shared_write) {
                 spinlock_release_irqrestore(current->vma_lock_ptr, sl_flags);
                 return -EACCES;
@@ -1631,7 +1687,7 @@ extern "C" int64_t sys_mprotect(void *addr, size_t len, int prot)
             uint64_t old_flags = vmm_get_page_flags_in(current->page_table, page_vaddr);
             uint64_t new_flags = pte_flags | (old_flags & (PTE_SHARED | PTE_EXTERNAL));
             const VMA *vma = vma_find(current->vmalist->head, page_vaddr);
-            if (vma && vma->backing_node && vma->type == VMAType::File && vma->backing_shared)
+            if (vma && vma->type == VMAType::File && vma->backing_node && vma->backing_shared)
                 new_flags &= ~PTE_WRITABLE; // first write marks the cache dirty
             // COW pages (frame still shared with a fork child) must not
             // become writable in place: the parent would write the shared

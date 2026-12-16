@@ -1,6 +1,7 @@
 #include <kernel/cpu.h>
 #include <kernel/debug.h>
 #include <kernel/elf.h>
+#include <kernel/fs/vfs.h>
 #include <kernel/mm/heap.h>
 #include <kernel/mm/pmm.h>
 #include <kernel/mm/vma.h>
@@ -247,19 +248,55 @@ static constexpr uint64_t k_user_address_limit = 0x0000800000000000ULL;
     return start != 0;
 }
 
+[[nodiscard]] bool elf_install_tls_file(Process *proc, const uint8_t *headers, uint64_t file_size, VNode *node)
+{
+    uint64_t offset = 0, memsz = 0, align = 0, vaddr = 0, filesz = 0;
+    ElfTlsMalform malform = ElfTlsMalform::None;
+    if (!elf_tls_info(headers, file_size, &offset, &memsz, &align, &vaddr, &filesz, &malform)) {
+        if (malform != ElfTlsMalform::None) {
+            KLOG(LogModule::Kernel, LogLevel::Error, "exec: refusing image with malformed PT_TLS: %s",
+                 elf_tls_malform_field(malform));
+            return false;
+        }
+        memsz = 0;
+        align = 0;
+    }
+
+    uint8_t *template_src = nullptr;
+    if (memsz > 0) {
+        template_src = static_cast<uint8_t *>(malloc(memsz));
+        if (!template_src)
+            return false;
+        if (!elf_read_file(node, template_src, filesz, offset)) {
+            free(template_src);
+            return false;
+        }
+        kstring::zero_memory(template_src + filesz, memsz - filesz);
+    }
+
+    const uint64_t start = tls_install(proc, template_src, memsz, align);
+    free(template_src);
+    return start != 0;
+}
+
 [[nodiscard]] static bool ensure_segment_vma(Process *proc, uint64_t start, uint64_t end, uint64_t flags, VMAType type)
 {
     if (!proc)
         return true;
 
+    for (const VMA *existing = proc->vmalist->head; existing; existing = existing->next) {
+        if (existing->type == VMAType::File && start < existing->end && end > existing->start)
+            return false;
+    }
+
     VMA *prev = nullptr;
     VMA *curr = proc->vmalist->head;
-    while (curr && curr->end < start) {
+    while (curr && (curr->end < start || (curr->type == VMAType::File && curr->end <= start))) {
         prev = curr;
         curr = curr->next;
     }
 
-    if (!curr || end < curr->start)
+    if (!curr || end < curr->start || (curr->type == VMAType::File && end <= curr->start))
         return vma_add(&proc->vmalist->head, start, end, flags, type) != nullptr;
 
     curr->start = curr->start < start ? curr->start : start;
@@ -268,7 +305,7 @@ static constexpr uint64_t k_user_address_limit = 0x0000800000000000ULL;
     if (type == VMAType::Data)
         curr->type = VMAType::Data;
 
-    while (curr->next && curr->next->start <= curr->end) {
+    while (curr->next && curr->next->type != VMAType::File && curr->next->start <= curr->end) {
         VMA *next = curr->next;
         curr->end = curr->end > next->end ? curr->end : next->end;
         curr->flags |= next->flags;
@@ -278,7 +315,7 @@ static constexpr uint64_t k_user_address_limit = 0x0000800000000000ULL;
         vma_destroy(next);
     }
 
-    if (prev && prev->end >= curr->start) {
+    if (prev && prev->type != VMAType::File && prev->end >= curr->start) {
         prev->end = prev->end > curr->end ? prev->end : curr->end;
         prev->flags |= curr->flags;
         if (curr->type == VMAType::Data)
@@ -290,12 +327,99 @@ static constexpr uint64_t k_user_address_limit = 0x0000800000000000ULL;
     return true;
 }
 
-static void rollback_loaded_page(uint64_t *target_pml4, uint64_t vaddr, uint64_t phys)
+[[nodiscard]] bool elf_read_file(VNode *node, void *buffer, uint64_t size, uint64_t offset)
 {
-    if (target_pml4)
-        vmm_unmap_page_in(target_pml4, vaddr);
-    if (phys)
-        pmm_free_frame(reinterpret_cast<void *>(phys & ~0xFFFULL));
+    if (size == 0)
+        return true;
+    if (!node || !node->ops || !node->ops->read || !buffer)
+        return false;
+
+    File file = {};
+    file.vnode = node;
+    file.flags = O_RDONLY;
+    uint8_t *dest = static_cast<uint8_t *>(buffer);
+    uint64_t total = 0;
+    while (total < size) {
+        uint64_t positioned = 0;
+        if (add_overflow_u64(offset, total, &positioned) || positioned > static_cast<uint64_t>(INT64_MAX))
+            return false;
+        const int64_t got = vfs_file_pread(&file, dest + total, size - total, static_cast<int64_t>(positioned));
+        if (got <= 0 || static_cast<uint64_t>(got) > size - total)
+            return false;
+        total += static_cast<uint64_t>(got);
+    }
+    return true;
+}
+
+[[nodiscard]] static bool materialize_segment_page(const uint8_t *data, VNode *node, const Elf64_Phdr &phdr,
+                                                   uint64_t page_vaddr, uint64_t flags, uint64_t *target_pml4)
+{
+    const uint64_t vaddr = phdr.p_vaddr;
+    const uint64_t filesz = phdr.p_filesz;
+    const uint64_t memsz = phdr.p_memsz;
+    uint64_t phys = target_pml4 ? vmm_virt_to_phys_in(target_pml4, page_vaddr) : vmm_virt_to_phys(page_vaddr);
+    if (phys != 0 && !pmm_is_managed(reinterpret_cast<void *>(phys & ~(k_page_size - 1)))) {
+        KLOG(LogModule::Kernel, LogLevel::Error,
+             "load_segment: corrupt phys 0x%llx for vaddr 0x%llx (segment vaddr 0x%llx memsz 0x%llx)",
+             (unsigned long long)phys, (unsigned long long)page_vaddr, (unsigned long long)vaddr,
+             (unsigned long long)memsz);
+        panic("load_segment: corrupt physical address in page tables");
+    }
+    if (phys == 0) {
+        void *frame = pmm_alloc_frame();
+        if (!frame)
+            return false;
+        phys = reinterpret_cast<uint64_t>(frame);
+        const bool mapped = target_pml4 ? vmm_map_page_in(target_pml4, page_vaddr, phys, flags).ok()
+                                        : vmm_map_page(page_vaddr, phys, flags).ok();
+        if (!mapped) {
+            pmm_free_frame(frame);
+            return false;
+        }
+        kstring::zero_memory(reinterpret_cast<void *>(vmm_phys_to_virt(phys)), k_page_size);
+    } else if (target_pml4) {
+        // Boundary pages can be shared by adjacent PT_LOAD segments. Keep
+        // the frame and union permissions exactly as the eager loader did.
+        const uint64_t existing_flags = vmm_get_page_flags_in(target_pml4, page_vaddr);
+        uint64_t merged_flags = existing_flags | flags;
+        if (((existing_flags & PTE_NX) == 0) || ((flags & PTE_NX) == 0))
+            merged_flags &= ~PTE_NX;
+        if (!vmm_replace_page_in(target_pml4, page_vaddr, phys & ~0xFFFULL, merged_flags).ok())
+            return false;
+    } else {
+        uint64_t merged_flags = flags;
+        if (!(phdr.p_flags & PF_X))
+            merged_flags |= PTE_NX;
+        else
+            merged_flags &= ~PTE_NX;
+        if (!vmm_replace_page(page_vaddr, phys & ~0xFFFULL, merged_flags).ok())
+            return false;
+    }
+
+    uint8_t *dest = reinterpret_cast<uint8_t *>(vmm_phys_to_virt(phys & ~0xFFFULL));
+    const uint64_t page_end = page_vaddr + k_page_size;
+    const uint64_t copy_lo = page_vaddr > vaddr ? page_vaddr : vaddr;
+    const uint64_t file_end = vaddr + filesz;
+    const uint64_t copy_hi = page_end < file_end ? page_end : file_end;
+    if (copy_hi > copy_lo) {
+        const uint64_t source_offset = phdr.p_offset + (copy_lo - vaddr);
+        uint8_t *output = dest + (copy_lo - page_vaddr);
+        const uint64_t bytes = copy_hi - copy_lo;
+        if (data)
+            kstring::memcpy(output, data + source_offset, bytes);
+        else if (!elf_read_file(node, output, bytes, source_offset))
+            return false;
+    }
+
+    // Zero only this segment's BSS interval. A shared edge page can contain
+    // another segment's bytes outside that interval and must preserve them.
+    const uint64_t segment_end = vaddr + memsz;
+    const uint64_t seg_hi = page_end < segment_end ? page_end : segment_end;
+    const uint64_t file_hi = seg_hi < file_end ? seg_hi : file_end;
+    const uint64_t zero_start = file_hi > page_vaddr ? file_hi : page_vaddr;
+    if (seg_hi > zero_start)
+        kstring::zero_memory(dest + (zero_start - page_vaddr), seg_hi - zero_start);
+    return true;
 }
 
 [[nodiscard]] static bool load_segment(const uint8_t *data, uint64_t data_size, const Elf64_Phdr &phdr,
@@ -341,76 +465,10 @@ static void rollback_loaded_page(uint64_t *target_pml4, uint64_t vaddr, uint64_t
         }
     }
 
-    uint64_t bytes_copied = 0;
     for (uint64_t p = 0; p < num_pages; p++) {
         const uint64_t page_vaddr = page_base + (p * k_page_size);
-        uint64_t phys = target_pml4 ? vmm_virt_to_phys_in(target_pml4, page_vaddr) : vmm_virt_to_phys(page_vaddr);
-        if (phys != 0 && !pmm_is_managed(reinterpret_cast<void *>(phys & ~(k_page_size - 1)))) {
-            // A page-table entry yielded a physical address outside managed
-            // RAM: the tables were corrupted before we got here. Fail loudly
-            // instead of dereferencing a bogus HHDM address.
-            KLOG(LogModule::Kernel, LogLevel::Error,
-                 "load_segment: corrupt phys 0x%llx for vaddr 0x%llx (segment vaddr 0x%llx memsz 0x%llx)",
-                 (unsigned long long)phys, (unsigned long long)page_vaddr, (unsigned long long)vaddr,
-                 (unsigned long long)memsz);
-            panic("load_segment: corrupt physical address in page tables");
-        }
-        if (phys == 0) {
-            void *frame = pmm_alloc_frame();
-            if (!frame)
-                return false;
-            phys = reinterpret_cast<uint64_t>(frame);
-            const bool mapped = target_pml4 ? vmm_map_page_in(target_pml4, page_vaddr, phys, flags).ok()
-                                            : vmm_map_page(page_vaddr, phys, flags).ok();
-            if (!mapped) {
-                pmm_free_frame(frame);
-                return false;
-            }
-            kstring::zero_memory(reinterpret_cast<void *>(vmm_phys_to_virt(phys)), k_page_size);
-        } else if (target_pml4) {
-            // A page shared with an earlier mapping (cannot happen for
-            // validated non-overlapping segments; kept for robustness): keep
-            // the frame, refresh permissions in place.
-            uint64_t existing_flags = vmm_get_page_flags_in(target_pml4, page_vaddr);
-            uint64_t merged_flags = existing_flags | flags;
-            if (((existing_flags & PTE_NX) == 0) || ((flags & PTE_NX) == 0))
-                merged_flags &= ~PTE_NX;
-            if (!vmm_replace_page_in(target_pml4, page_vaddr, phys & ~0xFFFULL, merged_flags).ok())
-                return false;
-        } else {
-            uint64_t merged_flags = flags;
-            if (!(phdr.p_flags & PF_X))
-                merged_flags |= PTE_NX;
-            else
-                merged_flags &= ~PTE_NX;
-            if (!vmm_replace_page(page_vaddr, phys & ~0xFFFULL, merged_flags).ok())
-                return false;
-        }
-
-        uint8_t *dest = reinterpret_cast<uint8_t *>(vmm_phys_to_virt(phys & ~0xFFFULL));
-        if (bytes_copied < filesz) {
-            uint64_t copy_start = (p == 0) ? (vaddr & (k_page_size - 1)) : 0;
-            uint64_t copy_amount = k_page_size - copy_start;
-            if (bytes_copied + copy_amount > filesz)
-                copy_amount = filesz - bytes_copied;
-            if (copy_amount > 0) {
-                kstring::memcpy(dest + copy_start, data + offset + bytes_copied, copy_amount);
-                bytes_copied += copy_amount;
-            }
-        }
-
-        // Zero the BSS tail of this page ([filesz, memsz)) even when the page
-        // already existed, so no stale file/segment data leaks into BSS.
-        // zero_start must be clamped to the page: on pages deep in the BSS
-        // (vaddr + filesz below page_vaddr) the unclamped subtraction wraps
-        // dest backwards and the zero-fill lands in unrelated physical memory
-        // below the segment's frame — silently shredding whatever lives there.
-        const uint64_t seg_hi =
-            (page_vaddr + k_page_size) < (vaddr + memsz) ? (page_vaddr + k_page_size) : (vaddr + memsz);
-        const uint64_t file_hi = seg_hi < (vaddr + filesz) ? seg_hi : (vaddr + filesz);
-        const uint64_t zero_start = file_hi > page_vaddr ? file_hi : page_vaddr;
-        if (seg_hi > zero_start)
-            kstring::zero_memory(dest + (zero_start - page_vaddr), seg_hi - zero_start);
+        if (!materialize_segment_page(data, nullptr, phdr, page_vaddr, flags, target_pml4))
+            return false;
     }
     return true;
 }
@@ -429,25 +487,106 @@ static void rollback_loaded_page(uint64_t *target_pml4, uint64_t vaddr, uint64_t
     return ehdr->e_entry;
 }
 
-[[nodiscard]] uint64_t elf_load_user(const uint8_t *data, uint64_t size, Process *proc, ElfImageInfo *info)
+struct ElfFileSegmentLayout
 {
-    if (!elf_validate(data, size))
-        return 0;
+    uint64_t map_lo;
+    uint64_t map_hi;
+    uint64_t full_lo;
+    uint64_t full_hi;
+};
+
+[[nodiscard]] static bool file_segment_layout(const Elf64_Phdr &phdr, ElfFileSegmentLayout *layout)
+{
+    uint64_t mem_end = 0;
+    uint64_t rounded_mem_end = 0;
+    uint64_t rounded_start = 0;
+    uint64_t file_end = 0;
+    if (add_overflow_u64(phdr.p_vaddr, phdr.p_memsz, &mem_end) ||
+        add_overflow_u64(mem_end, k_page_size - 1, &rounded_mem_end) ||
+        add_overflow_u64(phdr.p_vaddr, k_page_size - 1, &rounded_start) ||
+        add_overflow_u64(phdr.p_vaddr, phdr.p_filesz, &file_end)) {
+        return false;
+    }
+    layout->map_lo = phdr.p_vaddr & ~(k_page_size - 1);
+    layout->map_hi = rounded_mem_end & ~(k_page_size - 1);
+    layout->full_lo = rounded_start & ~(k_page_size - 1);
+    layout->full_hi = file_end & ~(k_page_size - 1);
+    return layout->map_hi >= layout->map_lo;
+}
+
+[[nodiscard]] bool elf_file_layout_supported(const uint8_t *headers, uint64_t file_size)
+{
+    if (!elf_validate(headers, file_size))
+        return false;
+    const auto *ehdr = reinterpret_cast<const Elf64_Ehdr *>(headers);
+    const auto *phdr = reinterpret_cast<const Elf64_Phdr *>(headers + ehdr->e_phoff);
+    for (uint16_t i = 0; i < ehdr->e_phnum; i++) {
+        if (phdr[i].p_type != PT_LOAD || phdr[i].p_memsz == 0)
+            continue;
+        ElfFileSegmentLayout layout = {};
+        if (!file_segment_layout(phdr[i], &layout))
+            return false;
+        if (layout.full_lo < layout.full_hi && ((phdr[i].p_vaddr ^ phdr[i].p_offset) & (k_page_size - 1)) != 0)
+            return false;
+    }
+    return true;
+}
+
+[[nodiscard]] static bool load_file_edges(VNode *node, const Elf64_Phdr &phdr, uint64_t start, uint64_t end,
+                                          uint64_t flags, VMAType type, uint64_t *target_pml4, Process *proc)
+{
+    if (start >= end)
+        return true;
+    if (!ensure_segment_vma(proc, start, end, flags, type))
+        return false;
+
+    // Fresh BSS pages stay nonpresent. Only pages carrying file bytes need
+    // eager handling because they cannot be mapped without copying a prefix.
+    if (phdr.p_filesz == 0)
+        return true;
+    const uint64_t file_end = phdr.p_vaddr + phdr.p_filesz;
+    for (uint64_t page = start; page < end; page += k_page_size) {
+        if (page < file_end && page + k_page_size > phdr.p_vaddr &&
+            !materialize_segment_page(nullptr, node, phdr, page, flags, target_pml4))
+            return false;
+    }
+    return true;
+}
+
+[[nodiscard]] static bool load_file_segment(VNode *node, const Elf64_Phdr &phdr, uint64_t *target_pml4, Process *proc)
+{
+    if (phdr.p_memsz == 0)
+        return true;
+    ElfFileSegmentLayout layout = {};
+    if (!file_segment_layout(phdr, &layout))
+        return false;
+
+    uint64_t flags = PTE_PRESENT | PTE_USER;
+    if (phdr.p_flags & PF_W)
+        flags |= PTE_WRITABLE;
+    if (!(phdr.p_flags & PF_X))
+        flags |= PTE_NX;
+    const VMAType type = (phdr.p_flags & PF_X) ? VMAType::Text : VMAType::Data;
+
+    if (layout.full_lo >= layout.full_hi)
+        return load_file_edges(node, phdr, layout.map_lo, layout.map_hi, flags, type, target_pml4, proc);
+
+    if (!load_file_edges(node, phdr, layout.map_lo, layout.full_lo, flags, type, target_pml4, proc) ||
+        !load_file_edges(node, phdr, layout.full_hi, layout.map_hi, flags, type, target_pml4, proc))
+        return false;
+
+    const uint64_t backing_offset = phdr.p_offset + (layout.full_lo - phdr.p_vaddr);
+    return vma_add_file(&proc->vmalist->head, layout.full_lo, layout.full_hi, flags, type, node, backing_offset) !=
+           nullptr;
+}
+
+[[nodiscard]] static uint64_t finish_user_load(const uint8_t *data, uint64_t size, Process *proc, ElfImageInfo *info)
+{
     const auto *ehdr = reinterpret_cast<const Elf64_Ehdr *>(data);
     const auto *phdr = reinterpret_cast<const Elf64_Phdr *>(data + ehdr->e_phoff);
-    uint64_t *target_pml4 = proc ? proc->page_table : nullptr;
-    for (uint16_t i = 0; i < ehdr->e_phnum; i++) {
-        if (phdr[i].p_type == PT_LOAD && !load_segment(data, size, phdr[i], target_pml4, proc, true))
-            return 0;
-    }
 
-    // Record the image's TLS facts for the exec / boot-launch install that
-    // follows. Only the file-backed prefix [p_vaddr, p_vaddr + p_filesz)
-    // is ever read back: the exec path copies from this image buffer, and
-    // thread creations walk the live user space. The .tbss tail VAs are
-    // never read - see the template clone in sys_thread_create. No PT_TLS
-    // -> all zero, matching an absent template. Set unconditionally: a
-    // loader copied from a live process carries the OLD image's values.
+    // Later thread creation reads only the live file-backed template prefix.
+    // The .tbss tail is supplied as zero by the thread-creation path.
     if (proc) {
         uint64_t t_offset = 0, t_memsz = 0, t_align = 0, t_vaddr = 0, t_filesz = 0;
         if (elf_tls_info(data, size, &t_offset, &t_memsz, &t_align, &t_vaddr, &t_filesz)) {
@@ -463,11 +602,6 @@ static void rollback_loaded_page(uint64_t *target_pml4, uint64_t vaddr, uint64_t
         }
     }
 
-    // The main stack is demand paged: the VMA reserves the whole range and
-    // the page fault handler supplies zeroed pages as the program grows
-    // into it. exec writes the initial argv/envp/auxv block into the top
-    // pages. Anything below the VMA is unmapped, so an overflow faults
-    // instead of running into a neighbouring mapping.
     const uint64_t stack_base = k_user_stack_top - USER_STACK_SIZE;
     if (proc) {
         if (!vma_add(&proc->vmalist->head, stack_base, k_user_stack_top, PTE_PRESENT | PTE_USER | PTE_WRITABLE | PTE_NX,
@@ -481,8 +615,6 @@ static void rollback_loaded_page(uint64_t *target_pml4, uint64_t vaddr, uint64_t
         info->entry = ehdr->e_entry;
         info->phentsize = ehdr->e_phentsize;
         info->phnum = ehdr->e_phnum;
-        // The headers are file bytes, so they sit inside whichever segment
-        // maps the file range they occupy, at the matching address.
         info->phdr_vaddr = 0;
         const uint64_t phdr_end = ehdr->e_phoff + static_cast<uint64_t>(ehdr->e_phnum) * sizeof(Elf64_Phdr);
         for (uint16_t i = 0; i < ehdr->e_phnum; i++) {
@@ -494,6 +626,34 @@ static void rollback_loaded_page(uint64_t *target_pml4, uint64_t vaddr, uint64_t
         }
     }
     return ehdr->e_entry;
+}
+
+[[nodiscard]] uint64_t elf_load_user(const uint8_t *data, uint64_t size, Process *proc, ElfImageInfo *info)
+{
+    if (!elf_validate(data, size))
+        return 0;
+    const auto *ehdr = reinterpret_cast<const Elf64_Ehdr *>(data);
+    const auto *phdr = reinterpret_cast<const Elf64_Phdr *>(data + ehdr->e_phoff);
+    uint64_t *target_pml4 = proc ? proc->page_table : nullptr;
+    for (uint16_t i = 0; i < ehdr->e_phnum; i++) {
+        if (phdr[i].p_type == PT_LOAD && !load_segment(data, size, phdr[i], target_pml4, proc, true))
+            return 0;
+    }
+    return finish_user_load(data, size, proc, info);
+}
+
+[[nodiscard]] uint64_t elf_load_user_file(const uint8_t *headers, uint64_t file_size, VNode *node, Process *proc,
+                                          ElfImageInfo *info)
+{
+    if (!proc || !elf_file_layout_supported(headers, file_size))
+        return 0;
+    const auto *ehdr = reinterpret_cast<const Elf64_Ehdr *>(headers);
+    const auto *phdr = reinterpret_cast<const Elf64_Phdr *>(headers + ehdr->e_phoff);
+    for (uint16_t i = 0; i < ehdr->e_phnum; i++) {
+        if (phdr[i].p_type == PT_LOAD && !load_file_segment(node, phdr[i], proc->page_table, proc))
+            return 0;
+    }
+    return finish_user_load(headers, file_size, proc, info);
 }
 
 [[nodiscard]] static size_t count_strings(const char *const *vec)

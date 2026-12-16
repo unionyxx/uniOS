@@ -24,12 +24,14 @@ struct VMA
     uint64_t flags;
     VMAType type;
     bool is_cow;
-    // Present only for file-backed mappings. The VMA owns one vnode reference;
-    // backing_offset is the file byte offset corresponding to start.
+    // Present only for file-backed mappings. The VMA owns one canonical
+    // mapped-file reference; backing_offset corresponds to start. Text keeps
+    // the exec image's unmap protection independently of mprotect NX changes.
     VNode *backing_node;
     uint64_t backing_offset;
     bool backing_shared;
     bool backing_shared_write;
+    bool backing_text;
     VMA *next;
 };
 

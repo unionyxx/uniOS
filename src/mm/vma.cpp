@@ -38,6 +38,7 @@ static bool vma_file_backed(const VMA *vma)
         sentinel->backing_offset = 0;
         sentinel->backing_shared = false;
         sentinel->backing_shared_write = false;
+        sentinel->backing_text = false;
         sentinel->next = nullptr;
         *list_ptr = sentinel;
     }
@@ -66,6 +67,7 @@ static bool vma_file_backed(const VMA *vma)
     new_vma->backing_offset = 0;
     new_vma->backing_shared = false;
     new_vma->backing_shared_write = false;
+    new_vma->backing_text = false;
     new_vma->next = *link;
 
     *link = new_vma;
@@ -88,6 +90,7 @@ static bool vma_file_backed(const VMA *vma)
     vma->backing_offset = file_offset;
     vma->backing_shared = type == VMAType::Shared;
     vma->backing_shared_write = shared_write;
+    vma->backing_text = type == VMAType::Text;
     return vma;
 }
 

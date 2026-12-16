@@ -175,12 +175,12 @@ void scratch_loader_free(Process *loader)
 {
     if (!loader)
         return;
+    vmm_free_address_space(loader->page_table);
     if (loader->vmalist) {
         if (loader->vmalist->head)
             vma_free_all(loader->vmalist->head);
         vma_list_free(loader->vmalist);
     }
-    vmm_free_address_space(loader->page_table);
     aligned_free(loader);
 }
 

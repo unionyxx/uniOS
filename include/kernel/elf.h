@@ -2,6 +2,7 @@
 #include <uapi/elf.h>
 
 struct Process;
+struct VNode;
 
 // What exec needs to know about a loaded image besides its entry point.
 struct ElfImageInfo
@@ -17,6 +18,14 @@ struct ElfImageInfo
 // Loads the segments and reserves the main stack. `info`, when given,
 // receives the image facts for the initial stack's auxiliary vector.
 [[nodiscard]] uint64_t elf_load_user(const uint8_t *data, uint64_t size, Process *proc, ElfImageInfo *info = nullptr);
+
+// A file-backed image uses only the ELF/program-header prefix while segment
+// bounds refer to file_size. Complete file-owned pages are demand mapped;
+// non-congruent layouts use the eager loader instead.
+[[nodiscard]] bool elf_read_file(VNode *node, void *buffer, uint64_t size, uint64_t offset);
+[[nodiscard]] bool elf_file_layout_supported(const uint8_t *headers, uint64_t file_size);
+[[nodiscard]] uint64_t elf_load_user_file(const uint8_t *headers, uint64_t file_size, VNode *node, Process *proc,
+                                          ElfImageInfo *info = nullptr);
 
 // Size of the main stack of every user process.
 constexpr uint64_t USER_STACK_SIZE = 8ULL * 1024 * 1024;
@@ -67,3 +76,4 @@ enum class ElfTlsMalform
  * false (nothing mapped, nothing to roll back beyond the caller's loader
  * teardown) when an allocation or the install fails. */
 [[nodiscard]] bool elf_install_tls(Process *proc, const uint8_t *image, uint64_t image_size);
+[[nodiscard]] bool elf_install_tls_file(Process *proc, const uint8_t *headers, uint64_t file_size, VNode *node);

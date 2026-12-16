@@ -1417,8 +1417,8 @@ cleanup:
         // go back to the PMM under a live CR3.
         vmm_switch_address_space(
             reinterpret_cast<uint64_t *>(reinterpret_cast<uint64_t>(vmm_get_kernel_pml4()) - vmm_get_hhdm_offset()));
-        vma_free_all(leader->vmalist->head);
         vmm_free_address_space(leader->page_table);
+        vma_free_all(leader->vmalist->head);
     } else {
         // Failure path: the exec never swapped anything — the members are
         // still alive on the surgical address space. Kill and drain them
@@ -1665,8 +1665,8 @@ cleanup:
     if (exec_ok) {
         vmm_switch_address_space(
             reinterpret_cast<uint64_t *>(reinterpret_cast<uint64_t>(vmm_get_kernel_pml4()) - vmm_get_hhdm_offset()));
-        vma_free_all(leader->vmalist->head);
         vmm_free_address_space(leader->page_table);
+        vma_free_all(leader->vmalist->head);
     } else if (old_pml4) {
         process_group_kill_siblings(leader);
         for (int i = 0; i < 500; i++)
