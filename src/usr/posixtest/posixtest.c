@@ -448,15 +448,13 @@ struct TestCase
 static const struct TestCase g_cases[] = {
     {"abi.errno", case_abi_errno, NULL},
     {"abi.native_sysinfo", case_abi_native_sysinfo, NULL},
-    {"abi.unknown_syscall_enosys", case_abi_unknown_syscall,
-     "unknown syscall dispatch returns raw -1 instead of -ENOSYS"},
+    {"abi.unknown_syscall_enosys", case_abi_unknown_syscall, NULL},
     {"process.ids", case_process_ids, NULL},
     {"process.fork_exec_wait", case_process_fork_exec_wait, NULL},
     {"process.signal_wait", case_process_signal_wait, NULL},
     {"process.groups_sessions", case_process_groups_sessions, NULL},
     {"signal.mask_pending_action", case_signal_mask_pending_action, NULL},
-    {"signal.fork_caught_disposition", case_signal_fork_disposition,
-     "fork resets caught dispositions instead of inheriting them"},
+    {"signal.fork_caught_disposition", case_signal_fork_disposition, NULL},
 };
 
 #define CASE_COUNT (sizeof(g_cases) / sizeof(g_cases[0]))

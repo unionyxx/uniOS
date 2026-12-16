@@ -927,13 +927,7 @@ if qemu.found() and ovmf_code != '' and fs.exists(ovmf_code)
   if build_is_debug
     qemu_smoke_fail_args += [
       '--fail', 'posixtest baseline=FAIL',
-      '--fail', 'posixtest case=abi.errno result=FAIL',
-      '--fail', 'posixtest case=abi.native_sysinfo result=FAIL',
-      '--fail', 'posixtest case=process.ids result=FAIL',
-      '--fail', 'posixtest case=process.fork_exec_wait result=FAIL',
-      '--fail', 'posixtest case=process.signal_wait result=FAIL',
-      '--fail', 'posixtest case=process.groups_sessions result=FAIL',
-      '--fail', 'posixtest case=signal.mask_pending_action result=FAIL',
+      '--fail', 'result=FAIL',
       '--fail', 'result=XPASS',
       '--fail', 'create=FAIL',
       '--fail', 'mutex=FAIL',

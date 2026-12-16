@@ -46,21 +46,18 @@ These are the current verified outcomes for this baseline.
 | --- | --- | --- |
 | `abi.errno` | PASS | Failed `read` and `close` calls return `-1` with `EBADF`; opening a missing path reports `ENOENT`. |
 | `abi.native_sysinfo` | PASS | `get_sysinfo` returns terminated strings, the build commit and Meridian identity, nonzero timer and CPU counts, the correct debug flag, and zeroed reserved bytes. |
-| `abi.unknown_syscall_enosys` | XFAIL | An unknown raw syscall number must return `-ENOSYS`. The dispatcher currently returns raw `-1`, which libc would interpret as `EPERM`. |
+| `abi.unknown_syscall_enosys` | PASS | An unknown raw syscall number returns `-ENOSYS`, allowing accurate feature probing instead of misreporting `EPERM`. |
 | `process.ids` | PASS | The leader has a positive PID with matching PID/TID, a nonnegative distinct parent ID, working signal-0 self lookup, and `ESRCH` for a missing PID. |
 | `process.fork_exec_wait` | PASS | Fork plus exec preserves the parent relationship and supplied argv, and `waitpid` reports the exec'd child's exit status 42. |
 | `process.signal_wait` | PASS | A child killed by `SIGKILL` reports `WIFSIGNALED` and `WTERMSIG == SIGKILL`; a second wait reports `ECHILD`. |
 | `process.groups_sessions` | PASS | Process-group and session IDs survive fork; a non-leader child can create its own session and group, a second `setsid` reports `EPERM`, and missing IDs report `ESRCH`. |
 | `signal.mask_pending_action` | PASS | A blocked `SIGUSR1` stays pending without running its handler, unblocking delivers it once, public `sigaction` queries preserve caught and ignored dispositions, and an ignored `SIGUSR2` is discarded. |
-| `signal.fork_caught_disposition` | XFAIL | Fork must preserve both caught and ignored dispositions. The child currently inherits `SIG_IGN` but sees a caught `SIGUSR1` reset to `SIG_DFL`. |
+| `signal.fork_caught_disposition` | PASS | Fork preserves both caught and ignored dispositions; exec remains the operation that resets caught handlers. |
 
-The normal debug result is therefore 7 PASS, 0 FAIL, 2 XFAIL, and 0 XPASS.
+The normal debug result is therefore 9 PASS, 0 FAIL, 0 XFAIL, and 0 XPASS.
 
-## Confirmed Deviations
+## Scope and Deviations
 
-The XFAIL entries correspond to observed behavior, not placeholders for unimplemented tests:
-
-1. `src/kernel/core/syscall.cpp` logs an unknown syscall and returns `-1` rather than `-ENOSYS` (`-38`). The assertion continues to require `-ENOSYS`.
-2. `signal_inherit(..., true)` in `src/kernel/sched/signal.cpp` clears caught dispositions during fork. POSIX fork preserves them; only exec resets caught handlers while preserving ignored ones. The assertion checks both sides of that distinction.
+There are currently no XFAIL entries in this initial baseline. Unknown syscalls report `ENOSYS`, and fork preserves caught handlers while exec resets them. These are required regression assertions, not claims of broader conformance.
 
 No compatibility status should be inferred beyond this table. In particular, passing process-group, session, or signal cases does not imply coverage of every terminal, job-control, threading, realtime-signal, or wait-option rule. Broader userspace stress coverage remains in [Testing](testing.md); the underlying interfaces are described in [Processes](processes.md), [System Calls](syscalls.md), and [Userspace Runtime](userspace.md).
