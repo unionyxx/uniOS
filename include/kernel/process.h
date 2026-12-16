@@ -47,6 +47,10 @@ struct SignalControl
     uint64_t fault_addr;
     uint32_t fault_code;
     uint8_t fault_sig; // 0 = none
+    // Per-thread alternate handler stack. on_alt_stack is set only for the
+    // outermost SA_ONSTACK frame and restored by its sigreturn.
+    stack_t alt_stack;
+    bool on_alt_stack;
 };
 
 struct Context

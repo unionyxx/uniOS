@@ -43,6 +43,7 @@ Error conventions: a failing call returns a negative errno value (`-4` EINTR, `-
 | 15 | `SYS_SIGRETURN` | Return from a signal handler |
 | 16 | `SYS_IOCTL` | Device-specific control; `ENOTTY` when unsupported |
 | 127 | `SYS_SIGPENDING` | Read the calling thread's pending set (arg2 is `sizeof(sigset_t)`) |
+| 131 | `SYS_SIGALTSTACK` | Configure/query the calling thread's alternate handler stack |
 | 234 | `SYS_TGKILL` | Send a signal to one TID in a thread group, with `SI_TKILL` |
 | 24 | `SYS_YIELD` | Voluntary reschedule |
 | 37 | `SYS_KILL` | Send a signal to a pid |

@@ -1448,6 +1448,122 @@ static bool scenario_process_signal_fallback(void)
     return true;
 }
 
+static volatile uint64_t g_alt_outer_rsp;
+static volatile uint64_t g_alt_nested_rsp;
+static volatile int g_alt_count;
+static volatile int g_alt_errors;
+
+static void alternate_stack_handler(int sig)
+{
+    uint64_t rsp = 0;
+    __asm__ __volatile__("movq %%rsp, %0" : "=r"(rsp));
+    if (sig == SIGUSR1)
+        g_alt_outer_rsp = rsp;
+    else
+        g_alt_nested_rsp = rsp;
+    g_alt_count++;
+
+    stack_t current;
+    if (sigaltstack(NULL, &current) != 0 || (current.ss_flags & SS_ONSTACK) == 0)
+        g_alt_errors++;
+    if (sig == SIGUSR1) {
+        stack_t disabled = {.ss_sp = NULL, .ss_flags = SS_DISABLE, .ss_size = 0};
+        errno = 0;
+        if (sigaltstack(&disabled, NULL) != -1 || errno != EPERM)
+            g_alt_errors++;
+        if (kill(getpid(), SIGUSR2) != 0)
+            g_alt_errors++;
+        if (sigaltstack(NULL, &current) != 0 || (current.ss_flags & SS_ONSTACK) == 0)
+            g_alt_errors++;
+    }
+}
+
+static void *alternate_stack_worker(void *arg)
+{
+    (void)arg;
+    stack_t current;
+    if (sigaltstack(NULL, &current) != 0 || (current.ss_flags & SS_DISABLE) == 0)
+        return (void *)1;
+    return NULL;
+}
+
+static bool scenario_sigaltstack(void)
+{
+    const size_t stack_size = 16384;
+    void *memory = mmap(NULL, stack_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (memory == MAP_FAILED)
+        return false;
+    bool ok = false;
+    stack_t current;
+    if (sigaltstack(NULL, &current) != 0 || (current.ss_flags & SS_DISABLE) == 0)
+        goto out;
+
+    stack_t next = {.ss_sp = memory, .ss_flags = 0, .ss_size = MINSIGSTKSZ - 1};
+    errno = 0;
+    if (sigaltstack(&next, NULL) != -1 || errno != EINVAL)
+        goto out;
+    next.ss_size = stack_size;
+    if (sigaltstack(&next, NULL) != 0)
+        goto out;
+
+    pthread_t worker;
+    if (pthread_create(&worker, NULL, alternate_stack_worker, NULL) != 0)
+        goto out;
+    void *worker_result = NULL;
+    if (pthread_join(worker, &worker_result) != 0 || worker_result != NULL)
+        goto out;
+
+    const pid_t child = fork();
+    if (child < 0)
+        goto out;
+    if (child == 0) {
+        stack_t inherited;
+        _exit(sigaltstack(NULL, &inherited) == 0 && inherited.ss_sp == memory && inherited.ss_size == stack_size &&
+                      (inherited.ss_flags & SS_ONSTACK) == 0
+                  ? 0
+                  : 1);
+    }
+    int status = 0;
+    if (waitpid(child, &status, 0) != child || !WIFEXITED(status) || WEXITSTATUS(status) != 0)
+        goto out;
+
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = alternate_stack_handler;
+    sa.sa_flags = SA_ONSTACK;
+    if (sigaction(SIGUSR1, &sa, NULL) != 0 || sigaction(SIGUSR2, &sa, NULL) != 0)
+        goto out;
+    g_alt_outer_rsp = 0;
+    g_alt_nested_rsp = 0;
+    g_alt_count = 0;
+    g_alt_errors = 0;
+    if (kill(getpid(), SIGUSR1) != 0 || g_alt_count != 2 || g_alt_errors != 0)
+        goto out;
+    const uint64_t base = (uint64_t)(uintptr_t)memory;
+    if (g_alt_outer_rsp < base || g_alt_outer_rsp >= base + stack_size || g_alt_nested_rsp < base ||
+        g_alt_nested_rsp >= base + stack_size || g_alt_nested_rsp == g_alt_outer_rsp)
+        goto out;
+    if (sigaltstack(NULL, &current) != 0 || (current.ss_flags & SS_ONSTACK) != 0 || current.ss_sp != memory ||
+        current.ss_size != stack_size)
+        goto out;
+    next.ss_flags = SS_DISABLE;
+    if (sigaltstack(&next, NULL) != 0 || sigaltstack(NULL, &current) != 0 || (current.ss_flags & SS_DISABLE) == 0)
+        goto out;
+    ok = true;
+
+out:
+    next.ss_sp = memory;
+    next.ss_flags = SS_DISABLE;
+    next.ss_size = 0;
+    (void)sigaltstack(&next, NULL);
+    struct sigaction reset;
+    memset(&reset, 0, sizeof(reset));
+    (void)sigaction(SIGUSR1, &reset, NULL);
+    (void)sigaction(SIGUSR2, &reset, NULL);
+    (void)munmap(memory, stack_size);
+    return ok;
+}
+
 static bool scenario_signal(void)
 {
     struct sigaction sa;
@@ -1607,7 +1723,7 @@ static bool scenario_signal(void)
     close(fds[0]);
     close(fds[1]);
 
-    if (!scenario_signal_thread() || !scenario_process_signal_fallback())
+    if (!scenario_signal_thread() || !scenario_process_signal_fallback() || !scenario_sigaltstack())
         return false;
 
     /* The default disposition: a child killed by a signal reports that

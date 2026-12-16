@@ -248,14 +248,25 @@ bool setup_handler(Process *p, InterruptFrame *regs, const SignalTaken &taken, c
     mask &= ~kUnmaskable;
 
     // Below the red zone, with the return address at 8 mod 16 as after a
-    // call, so the ucontext is 16-byte aligned.
+    // call, so the ucontext is 16-byte aligned. An SA_ONSTACK disposition
+    // switches only the outermost handler; nested handlers keep the live rsp.
+    const stack_t &alt = p->signals.alt_stack;
+    const bool use_alt = (act.flags & SA_ONSTACK) != 0 && !p->signals.on_alt_stack && alt.ss_sp != nullptr &&
+                         alt.ss_size >= MINSIGSTKSZ && (alt.ss_flags & SS_DISABLE) == 0;
+    const uint64_t stack_low = use_alt ? reinterpret_cast<uint64_t>(alt.ss_sp) : 0;
+    const uint64_t stack_top = use_alt ? stack_low + alt.ss_size : regs->rsp;
+    const uint64_t red_zone = use_alt ? 0 : 128;
+    if (stack_top < red_zone)
+        return false;
     const size_t fp_size = fpu_state_size();
     const uint64_t needed = sizeof(RtSigFrame) + 63 + fp_size;
-    const uint64_t limit = regs->rsp - 128;
+    const uint64_t limit = stack_top - red_zone;
     if (limit < needed + 16)
         return false;
     const uint64_t sp = ((limit - needed - 16) & ~15ULL) + 8;
     const uint64_t fpstate = (sp + sizeof(RtSigFrame) + 63) & ~63ULL;
+    if (sp < stack_low || fpstate < stack_low || fpstate + fp_size > stack_top)
+        return false;
     if (!validate_user_ptr(reinterpret_cast<void *>(sp), fpstate + fp_size - sp, true))
         return false;
 
@@ -263,7 +274,10 @@ bool setup_handler(Process *p, InterruptFrame *regs, const SignalTaken &taken, c
     // were, and the mask from before the handler.
     RtSigFrame frame{};
     frame.pretcode = act.restorer;
-    frame.uc.uc_flags = g_use_xsave ? UC_FP_XSTATE : 0;
+    frame.uc.uc_flags = (g_use_xsave ? UC_FP_XSTATE : 0) | (use_alt ? UC_ALT_ENTER : 0);
+    frame.uc.uc_stack = alt;
+    frame.uc.uc_stack.ss_flags =
+        static_cast<int>((alt.ss_flags & SS_DISABLE) | (p->signals.on_alt_stack ? SS_ONSTACK : 0));
     frame.uc.uc_sigmask = static_cast<sigset_t>(blocked >> 1);
     save_mcontext(&saved, blocked, taken.addr, fpstate, &frame.uc.uc_mcontext);
 
@@ -290,6 +304,8 @@ bool setup_handler(Process *p, InterruptFrame *regs, const SignalTaken &taken, c
     KCLAC();
     if (!copied)
         return false;
+    if (use_alt)
+        p->signals.on_alt_stack = true;
 
     regs->rip = act.handler;
     regs->rsp = sp;
@@ -547,6 +563,12 @@ void signal_inherit(Process *child, const Process *parent, bool forked)
             if (has_handler(signals.actions[sig]))
                 signals.actions[sig] = SignalAction{};
         }
+    } else {
+        // Alternate stacks are per-thread. A new thread never starts on its
+        // creator's stack and must opt in with its own sigaltstack call.
+        signals.alt_stack = {};
+        signals.alt_stack.ss_flags = SS_DISABLE;
+        signals.on_alt_stack = false;
     }
 }
 
@@ -722,6 +744,55 @@ void signal_reset_for_exec(Process *p)
 
 // ---- dispositions ------------------------------------------------------------
 
+[[nodiscard]] int64_t sys_sigaltstack(const stack_t *ss, stack_t *old_ss)
+{
+    Process *p = process_get_current();
+    if (!p)
+        return -EPERM;
+
+    if (old_ss) {
+        stack_t out = p->signals.alt_stack;
+        const bool disabled = (out.ss_flags & SS_DISABLE) != 0 || out.ss_sp == nullptr || out.ss_size == 0;
+        out.ss_flags = static_cast<int>((disabled ? SS_DISABLE : 0) | (p->signals.on_alt_stack ? SS_ONSTACK : 0));
+        if (!validate_user_ptr(old_ss, sizeof(*old_ss), true))
+            return -EFAULT;
+        KSTAC();
+        const bool copied = safe_copy_to_user(old_ss, &out, sizeof(out));
+        KCLAC();
+        if (!copied)
+            return -EFAULT;
+    }
+    if (!ss)
+        return 0;
+    if (p->signals.on_alt_stack)
+        return -EPERM;
+    if (!validate_user_ptr(ss, sizeof(*ss), false))
+        return -EFAULT;
+    stack_t next{};
+    KSTAC();
+    const bool copied = safe_copy_from_user(&next, ss, sizeof(next));
+    KCLAC();
+    if (!copied)
+        return -EFAULT;
+    if (next.ss_flags != 0 && next.ss_flags != SS_DISABLE)
+        return -EINVAL;
+    if (next.ss_flags == SS_DISABLE) {
+        p->signals.alt_stack = {};
+        p->signals.alt_stack.ss_flags = SS_DISABLE;
+        return 0;
+    }
+    if (next.ss_size < MINSIGSTKSZ)
+        return -EINVAL;
+    const uint64_t base = reinterpret_cast<uint64_t>(next.ss_sp);
+    if (base == 0 || base > USER_SPACE_MAX || next.ss_size > USER_SPACE_MAX - base)
+        return -EFAULT;
+    if (!validate_user_ptr(next.ss_sp, next.ss_size, true))
+        return -EFAULT;
+    next.ss_flags = 0;
+    p->signals.alt_stack = next;
+    return 0;
+}
+
 [[nodiscard]] int64_t sys_rt_sigaction(int sig, const struct sigaction *act, struct sigaction *oldact,
                                        size_t sigsetsize)
 {
@@ -876,6 +947,8 @@ extern "C" void signal_check_interrupt(InterruptFrame *frame)
     frame->ss = kUserSS;
 
     p->signals.blocked = ((static_cast<uint64_t>(uc.uc_sigmask) << 1) & kAllSignals) & ~kUnmaskable;
+    if ((uc.uc_flags & UC_ALT_ENTER) != 0)
+        p->signals.on_alt_stack = false;
     // The entry path stores a call's result in the frame's rax: for this one
     // call the result is the restored rax.
     return g[REG_RAX];

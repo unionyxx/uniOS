@@ -190,6 +190,11 @@ typedef struct siginfo
 
 /* ---- the saved context a handler returns to ---------------------------- */
 
+#define SS_ONSTACK 0x00000001
+#define SS_DISABLE 0x00000002
+#define MINSIGSTKSZ 2048UL
+#define SIGSTKSZ 8192UL
+
 /* The alternate stack, empty until sigaltstack is called. */
 typedef struct
 {
@@ -261,6 +266,7 @@ typedef struct
 
 /* uc_flags */
 #define UC_FP_XSTATE 0x00000001u /* fpstate is in the extended xsave format */
+#define UC_ALT_ENTER 0x00000002u /* sigreturn leaves the outermost alt-stack frame */
 
 typedef struct ucontext_t
 {

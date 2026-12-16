@@ -44,6 +44,7 @@
 #define SYS_SETSID 112
 #define SYS_GETPGID 121
 #define SYS_GETSID 124
+#define SYS_SIGALTSTACK 131
 #define SYS_GETPGRP 132
 #define SYS_FORK 57
 #define SYS_EXEC 59

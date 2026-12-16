@@ -39,6 +39,11 @@ int sigpending(sigset_t *set)
     return ret_int((int64_t)syscall2(SYS_SIGPENDING, (uint64_t)set, sizeof(sigset_t)));
 }
 
+int sigaltstack(const stack_t *ss, stack_t *old_ss)
+{
+    return ret_int((int64_t)syscall2(SYS_SIGALTSTACK, (uint64_t)ss, (uint64_t)old_ss));
+}
+
 int sigemptyset(sigset_t *set)
 {
     *set = 0;
