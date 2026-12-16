@@ -14,8 +14,6 @@
 #include <uapi/syscalls.h>
 #include <uapi/syscalls_ext.h>
 
-extern "C" int64_t sys_fd_transfer(uint64_t target_pid, int fd);
-
 namespace {
 
 constexpr uint64_t TEST_VADDR = 0x10000000ULL;
@@ -1149,79 +1147,6 @@ KTEST(thread_detach_rejects_forked_children)
         c = c->sibling_next;
     }
     aligned_free(forked);
-}
-
-static void zombie_surgery_thread_entry()
-{
-    while (true)
-        scheduler_yield();
-}
-
-KTEST(fd_transfer_rejects_zombie_without_fd_table)
-{
-    Process *leader = process_get_current();
-    KTEST_EXPECT(leader != nullptr);
-
-    uint64_t *orig_page_table = leader->page_table;
-    if (!leader->page_table)
-        leader->page_table = vmm_get_kernel_pml4();
-
-    SyscallFrame mock_frame = {};
-    mock_frame.cs = 0x08;
-    mock_frame.ss = 0x10;
-    mock_frame.rflags = 0x202;
-
-    void *stack = malloc(4096);
-    KTEST_EXPECT(stack != nullptr);
-    void *top = reinterpret_cast<void *>(reinterpret_cast<uintptr_t>(stack) + 4096);
-
-    // A thread that never runs, zombified by hand with its fd-table
-    // reference already dropped — exactly the state of an
-    // exited-but-unreaped joinable zombie (process_release_private_fds
-    // nulls fdtab at exit).
-    const int64_t tid = sys_thread_create(zombie_surgery_thread_entry, nullptr, top, &mock_frame);
-    KTEST_EXPECT(tid > 0);
-    Process *thread = process_find_by_pid(static_cast<uint64_t>(tid));
-    KTEST_EXPECT(thread != nullptr);
-    if (!thread) {
-        free(stack);
-        leader->page_table = orig_page_table;
-        return;
-    }
-
-    scheduler_remove_from_ready_queue(thread);
-    fd_table_release(thread->fdtab);
-    thread->fdtab = nullptr;
-    // IRQs off across the zombify, the transfer probe and the reap: the
-    // tick-driven kernel-zombie reaper must not steal (and free) this pid-0
-    // child mid-span, or the sever writes land in freed memory and waitpid
-    // loses the race. ktests run UP, so this is a complete guard.
-    const uint64_t reap_flags = interrupts_save_disable();
-    thread->state = ProcessState_Zombie;
-    // The thread never exits through SYS_THREAD_EXIT: drain its TLS
-    // mapping before severing, or the node-PTE pair outlives the test.
-    if (thread->tls_lo != 0) {
-        (void)munmap_process_range(thread, thread->tls_lo, thread->tls_len);
-        thread->tls_lo = 0;
-        thread->tls_len = 0;
-    }
-    // Sever the shared objects so the reaper fully frees this thread
-    // instead of deferring while the leader lives.
-    thread->vmalist = nullptr;
-    thread->page_table = nullptr;
-
-    // Transferring into a zombie with no fd table must fail cleanly
-    // (-ESRCH), not dereference the null table.
-    const int64_t transfer_rc = sys_fd_transfer(static_cast<uint64_t>(tid), 0);
-
-    int32_t status = 0;
-    const int64_t reaped = process_waitpid(tid, &status, 0);
-    interrupts_restore(reap_flags);
-    KTEST_EXPECT_EQ(transfer_rc, -3);
-    KTEST_EXPECT_EQ(reaped, tid);
-
-    free(stack);
-    leader->page_table = orig_page_table;
 }
 
 KTEST(futex_timed_wait_registry_scales_past_fixed_table)

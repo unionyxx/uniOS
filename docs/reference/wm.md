@@ -27,7 +27,7 @@ Headers are layered: `wm_types.h` (POD structs/constants) -> `wm_rect.h` (rect m
 
 ## Shared Registry
 
-The protocol is a shared-memory `Registry` (`include/uapi/gui.h`) — no sockets or message passing:
+Window metadata and desktop state use a shared-memory `Registry` (`include/uapi/gui.h`). Client memfds are transferred separately over an abstract AF_UNIX datagram service:
 
 1. The WM allocates the first shared-memory block at boot (id 0), maps it, and calls `SYS_GUI_REGISTER_WM` (which records the WM pid and boosts its priority).
 2. Clients map block 0 and spin until `magic == REGISTRY_MAGIC` (`0x52454749`).
@@ -42,7 +42,7 @@ Slots 0 and 1 are reserved for the menubar and dock; user windows take slots 2-3
 
 1. Claims a slot with an atomic CAS on `shm_id`.
 2. Creates backing: `memfd_create` + `ftruncate(w*h*4)` + `mmap(MAP_SHARED)`.
-3. Transfers the memfd to the WM with `SYS_FD_TRANSFER` (pid 0 resolves to the WM pid).
+3. Sends a versioned request with the memfd in `SCM_RIGHTS` to the WM's abstract Unix datagram endpoint. The WM receives a reference to the same open file description and replies with its local fd number. The client auto-binds a unique reply address and uses a bounded receive timeout.
 4. Publishes `shm_id = wm_fd | 0x40000000` (memfd tag), owner pid, geometry, generation counters, then sets `ready` behind store fences.
 
 **Adoption (WM side).** Each frame the WM scans ready entries and adopts valid ones: it validates the buffer size against `SYS_FSIZE` (a memfd mapped past EOF would fault the compositor), clamps dimensions, and maps. Adoption failures leave tombstones (keyed by `shm_id + owner_pid`, 5000-tick expiry) to stop retry storms. An unadopted entry whose owner is already dead (crash, kill) is reset in place — `ready` cleared, slot returned to `WIN_SHM_INVALID`, damage zeroed, tombstone dropped — so it stops burning syscalls and cannot poison the adoption key of a relaunched app that reuses the same fd and pid.

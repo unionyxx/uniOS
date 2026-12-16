@@ -694,11 +694,6 @@ int thread_create(void (*fn)(void), void *arg, void *stack_addr)
     return (int)syscall6(SYS_THREAD_CREATE, (uint64_t)fn, (uint64_t)arg, (uint64_t)stack_addr, 0, 0, 0);
 }
 
-int fd_transfer(pid_t target_pid, int fd)
-{
-    return ret_int((int64_t)syscall2(SYS_FD_TRANSFER, (uint64_t)(int64_t)target_pid, (uint64_t)fd));
-}
-
 void sync(void)
 {
     syscall0(SYS_SYNC);

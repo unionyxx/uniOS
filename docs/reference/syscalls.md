@@ -130,20 +130,16 @@ Input syscalls: `ENUM_DEVICES` 289 fills an array of `InputDeviceInfo` (PS/2 mou
 | 243 | `SYS_SHM_INFO` | Block size |
 | 251 | `SYS_SHM_UNMAP` | Unmap only |
 | 263 | `SYS_SHM_GET_OWNER` | Owner pid |
-| 278 | `SYS_FD_TRANSFER` | Copy an fd's vnode into another process (pid 0 = the WM) |
 
-## Network
+Syscall 278 is reserved. The former WM-only `SYS_FD_TRANSFER` was removed after window-buffer transfer moved to AF_UNIX `SCM_RIGHTS`.
+
+## Name Resolution
 
 | # | Name | Purpose |
 | --- | --- | --- |
-| 220 | `SYS_SOCKET` | AF_INET; SOCK_STREAM = TCP, SOCK_DGRAM = UDP |
-| 221 | `SYS_BIND` | Bind a port |
-| 222/223 | `SYS_SENDTO/RECVFROM` | UDP datagrams |
-| 229/230/233 | `SYS_CONNECT/SEND/RECV` | TCP stream |
-| 234 | `SYS_CLOSESOCKET` | Close a socket |
 | 235 | `SYS_RESOLVE` | DNS hostname to IPv4 |
 
-Socket handles are not file descriptors: handle = `kind << 12 | index`. See [Networking](networking.md).
+Sockets use the descriptor-based calls 41-55 listed above. See [Networking](networking.md).
 
 ## System
 

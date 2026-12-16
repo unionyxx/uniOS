@@ -1974,52 +1974,6 @@ extern "C" int64_t sys_lseek(int fd, int64_t offset, int whence)
     return vfs_seek(fd, offset, whence);
 }
 
-extern "C" int64_t sys_fd_transfer(uint64_t target_pid, int fd)
-{
-    if (fd < 0 || fd >= MAX_OPEN_FILES)
-        return -EBADF;
-
-    File *file = fd_get(fd);
-    if (!file)
-        return -EBADF;
-
-    if (!process_get_current()) {
-        file_release(file);
-        return -EBADF;
-    }
-
-    if (target_pid == 0) {
-        target_pid = gui_get_wm_pid();
-    }
-
-    // Hold the scheduler lock across lookup AND transfer: the target can be
-    // reaped on another core between the two, and installing an fd into a
-    // dying/freed process corrupts whatever gets its memory next. The fd
-    // locks nest inside (the reverse order never occurs).
-    const uint64_t sched_flags = scheduler_big_lock_irqsave();
-    Process *target = process_find_by_pid_locked(target_pid);
-    if (!target) {
-        scheduler_big_unlock_irqrestore(sched_flags);
-        file_release(file);
-        return -ESRCH;
-    }
-
-    // An exited-but-unreaped zombie holds no fd table (its descriptors
-    // were released at exit): transferring into it must fail cleanly, not
-    // dereference the null table.
-    if (!target->fdtab) {
-        scheduler_big_unlock_irqrestore(sched_flags);
-        file_release(file);
-        return -ESRCH;
-    }
-
-    // fd_install_in takes its own reference on the file.
-    const int target_fd = fd_install_in(target, file, 3, false);
-    scheduler_big_unlock_irqrestore(sched_flags);
-    file_release(file);
-    return target_fd;
-}
-
 // ---- Descriptor operations --------------------------------------------------
 
 [[nodiscard]] static int64_t sys_fcntl(int fd, int cmd, uint64_t arg)
@@ -3629,8 +3583,6 @@ extern "C" uint64_t syscall_handler(uint64_t syscall_num, uint64_t arg1, uint64_
                 sys_memfd_create(reinterpret_cast<const char *>(arg1), static_cast<unsigned int>(arg2)));
         case SYS_FTRUNCATE:
             return static_cast<uint64_t>(sys_ftruncate(static_cast<int>(arg1), arg2));
-        case SYS_FD_TRANSFER:
-            return static_cast<uint64_t>(sys_fd_transfer(arg1, static_cast<int>(arg2)));
         case SYS_SYNC:
             // Push every dirty cache page to disk; without this, dirty data
             // survives only until close/eviction and is lost on power cut.

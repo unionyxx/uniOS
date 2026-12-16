@@ -152,7 +152,7 @@
 #define SYS_MPROTECT 275
 #define SYS_MEMFD_CREATE 276
 #define SYS_FTRUNCATE 277
-#define SYS_FD_TRANSFER 278
+/* 278 is reserved: the WM-only SYS_FD_TRANSFER was replaced by SCM_RIGHTS. */
 #define SYS_SYNC 280
 #define SYS_LSEEK 281
 #define SYS_SOUND_STREAM_OPEN 282

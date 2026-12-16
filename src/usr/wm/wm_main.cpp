@@ -1,6 +1,7 @@
 #include "wm_main.h"
 
 #include "wm_damage.h"
+#include "wm_fd_server.h"
 #include "wm_input.h"
 #include "wm_metrics.h"
 #include "wm_overlays.h"
@@ -28,6 +29,7 @@ extern "C" int main(int argc, char **argv)
         smp_rmb();
 
         wm_sync_registry(registry);
+        wm_fd_server_poll();
 
         registry->mouse_x = g_input.mouse_x;
         registry->mouse_y = g_input.mouse_y;

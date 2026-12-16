@@ -14,6 +14,7 @@
 #include "../libc/syscall.h"
 #include "font_internal.h"
 #include "gui_canvas_utils.h"
+#include "gui_fd_transfer.h"
 #include "gui_pixops.h"
 
 static Registry *g_registry = NULL;
@@ -290,7 +291,7 @@ static bool gui_resize_window_backing(Surface *s, uint32_t target_w, uint32_t ta
         return false;
     }
 
-    int new_wm_fd = fd_transfer(0, new_memfd);
+    int new_wm_fd = gui_wm_transfer_fd(new_memfd);
     if (new_wm_fd < 0) {
         munmap(mapped, (size_t)shm_bytes);
         close(new_memfd);
@@ -1813,9 +1814,9 @@ Surface gui_register_window_ex(const char *title, uint32_t w, uint32_t h, uint32
         return {NULL, 0, 0, 0, false};
     }
 
-    int wm_fd = fd_transfer(0, memfd);
+    int wm_fd = gui_wm_transfer_fd(memfd);
     if (wm_fd < 0) {
-        LOG_ERROR("gui", "register_window fd_transfer failed: %s fd=%d", window_title, memfd);
+        LOG_ERROR("gui", "register_window WM fd transfer failed: %s fd=%d", window_title, memfd);
         munmap(mapped_ptr, buffer_bytes);
         close(memfd);
         g_registry->windows[win_idx].shm_id = WIN_SHM_INVALID;

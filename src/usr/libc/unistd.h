@@ -172,7 +172,6 @@ int futex(volatile uint32_t *uaddr, int op, uint32_t val);
 int futex_wait_timeout(volatile uint32_t *uaddr, uint32_t expected, uint64_t timeout_ms);
 /* Raw thread creation with a caller-managed stack; answers -errno. */
 int thread_create(void (*fn)(void), void *arg, void *stack_addr);
-int fd_transfer(pid_t target_pid, int fd);
 void sync(void);
 
 #ifdef __cplusplus

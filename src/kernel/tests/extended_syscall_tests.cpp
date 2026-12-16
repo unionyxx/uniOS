@@ -770,9 +770,8 @@ KTEST(extended_syscalls_memfd)
 }
 
 extern "C" int64_t sys_ftruncate(int fd, uint64_t size);
-extern "C" int64_t sys_fd_transfer(uint64_t target_pid, int fd);
 
-KTEST(extended_syscalls_fd_transfer)
+KTEST(extended_syscalls_ftruncate)
 {
     Process *p = process_get_current();
     KTEST_EXPECT(p != nullptr);
@@ -790,21 +789,7 @@ KTEST(extended_syscalls_fd_transfer)
     KTEST_EXPECT(node != nullptr);
     KTEST_EXPECT_EQ(node->size, 8192ULL);
 
-    // fd_transfer hands the same open file to the target: one object, one
-    // position, two descriptors.
-    const uint64_t refs_before = file ? static_cast<uint64_t>(file->refs) : 0;
-    int64_t transferred_fd = sys_fd_transfer(p->pid, static_cast<int>(fd));
-    KTEST_EXPECT(transferred_fd >= 3);
-    KTEST_EXPECT(transferred_fd != fd);
-    KTEST_EXPECT(p->fdtab->fds[transferred_fd].file == file);
-    KTEST_EXPECT_EQ(file->refs, refs_before + 1);
-
-    // Clean up both FDs
-    int close_res1 = vfs_close(static_cast<int>(fd));
-    KTEST_EXPECT_EQ(close_res1, 0);
-
-    int close_res2 = vfs_close(static_cast<int>(transferred_fd));
-    KTEST_EXPECT_EQ(close_res2, 0);
+    KTEST_EXPECT_EQ(vfs_close(static_cast<int>(fd)), 0);
 }
 
 KTEST(extended_syscalls_vma_split_unmap)

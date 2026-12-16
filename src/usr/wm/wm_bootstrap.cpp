@@ -1,7 +1,10 @@
+#include <errno.h>
+#include <string.h>
 #include <textedit.h>
 
 #include "../libgui/gui_pixops.h"
 #include "wm_damage.h"
+#include "wm_fd_server.h"
 #include "wm_input.h"
 #include "wm_main.h"
 #include "wm_metrics.h"
@@ -60,6 +63,10 @@ Registry *wm_bootstrap()
     }
 
     syscall1(SYS_GUI_REGISTER_WM, 0);
+    if (wm_fd_server_start() != 0) {
+        LOG_ERROR("wm", "bootstrap: fd service bind failed: %s", strerror(errno));
+        return nullptr;
+    }
     RuntimeGuiSettings runtime_settings = load_runtime_settings();
     wm_apply_input_settings(runtime_settings);
     g_system_flags = runtime_settings.system_flags;

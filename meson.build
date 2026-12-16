@@ -311,6 +311,7 @@ libgui = static_library(
   'uni_libgui',
   [
     'src/usr/libgui/gui.cpp',
+    'src/usr/libgui/gui_fd_transfer.cpp',
     'src/usr/libgui/gui_textedit.cpp',
     'src/usr/libgui/font.cpp',
     'src/usr/libgui/image.cpp',
