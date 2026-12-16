@@ -95,6 +95,12 @@ static void tlb_drain_queue(PerCpu *cpu)
     if (!cpu || cpu->cpu_id >= CONFIG_SMP_MAX_CPUS)
         return;
 
+    // A sender calls this with interrupts enabled while waiting for remote
+    // acks. Do not let a shootdown IPI nest another drain on this CPU: both
+    // walkers could process the same tail and temporarily move tail/ack
+    // backwards. The IPI handler already runs with IF clear, so this is a
+    // no-op there and a short non-reentrant section for senders.
+    const uint64_t irq_flags = interrupts_save_disable();
     TlbCpuQueue &q = g_tlb_queues[cpu->cpu_id];
     for (;;) {
         const uint64_t tail = q.tail;
@@ -108,6 +114,7 @@ static void tlb_drain_queue(PerCpu *cpu)
         q.tail = tail + 1;
         __atomic_store_n(&cpu->tlb_ack_sequence, req.seq, __ATOMIC_RELEASE);
     }
+    interrupts_restore(irq_flags);
 }
 
 static inline void tlb_drain_local_queue()
@@ -221,6 +228,20 @@ void vmm_invalidate_tlb_range(uint64_t virt_start, size_t pages)
     }
     if (tlb_shootdown_acked(sequence, sender_id))
         return;
+
+    for (uint32_t i = 0; i < CONFIG_SMP_MAX_CPUS; i++) {
+        if (!__atomic_load_n(&g_cpus[i].online, __ATOMIC_ACQUIRE) || g_cpus[i].apic_id == sender_id)
+            continue;
+        const uint64_t ack = __atomic_load_n(&g_cpus[i].tlb_ack_sequence, __ATOMIC_ACQUIRE);
+        if (ack >= sequence)
+            continue;
+        const TlbCpuQueue &q = g_tlb_queues[i];
+        KLOG(LogModule::Mem, LogLevel::Error,
+             "vmm: shootdown lag cpu=%u apic=%u ack=%llu required=%llu head=%llu tail=%llu", i, g_cpus[i].apic_id,
+             static_cast<unsigned long long>(ack), static_cast<unsigned long long>(sequence),
+             static_cast<unsigned long long>(__atomic_load_n(&q.head, __ATOMIC_ACQUIRE)),
+             static_cast<unsigned long long>(__atomic_load_n(&q.tail, __ATOMIC_ACQUIRE)));
+    }
 
     // Continuing now would free/reuse pages another core still has cached:
     // guaranteed silent cross-process memory corruption. Halt diagnosably.
