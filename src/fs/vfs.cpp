@@ -35,6 +35,7 @@ struct PageCacheEntry
     // file mappings take additional references through the page tables.
     uint8_t *data;
     bool dirty;
+    uint64_t write_generation;
     uint64_t last_access;
     bool valid;
     // In-flight users (read memcpy, write memcpy, writeback): a pinned entry
@@ -56,6 +57,17 @@ struct MappedFileEntry
 
 static MappedFileEntry *g_mapped_files = nullptr;
 static Spinlock g_mapping_lock = SPINLOCK_INIT;
+
+#ifdef DEBUG
+static uint64_t g_pc_test_writeback_phys = 0;
+static void (*g_pc_test_after_snapshot)() = nullptr;
+
+void vfs_debug_writeback_after_snapshot(uint64_t phys, void (*hook)())
+{
+    g_pc_test_writeback_phys = phys;
+    g_pc_test_after_snapshot = hook;
+}
+#endif
 
 static uint64_t pc_data_phys(const PageCacheEntry &entry)
 {
@@ -352,10 +364,21 @@ static bool pc_flush_entry_unlocked(PageCacheEntry *entry, uint64_t &flags)
     uint8_t *write_buf = static_cast<uint8_t *>(malloc(4096));
     if (!write_buf)
         return false;
+    const uint64_t snapshot_generation = entry->write_generation;
+    const bool mapped_at_snapshot = pc_entry_mapped(*entry);
     kstring::memcpy(write_buf, entry->data, 4096);
 
     entry->pin_count++;
     spinlock_release_irqrestore(&g_pc_lock, flags);
+
+#ifdef DEBUG
+    if (g_pc_test_after_snapshot && g_pc_test_writeback_phys == pc_data_phys(*entry)) {
+        void (*hook)() = g_pc_test_after_snapshot;
+        g_pc_test_after_snapshot = nullptr;
+        g_pc_test_writeback_phys = 0;
+        hook();
+    }
+#endif
 
     int64_t wres = node->ops->write(node, write_buf, to_write, offset, nullptr);
     free(write_buf);
@@ -365,10 +388,10 @@ static bool pc_flush_entry_unlocked(PageCacheEntry *entry, uint64_t &flags)
         entry->pin_count--;
     if (wres < 0 || static_cast<uint64_t>(wres) < to_write)
         return false;
-    // A writable user mapping can dirty the page again without taking the
-    // cache lock. Keep it dirty until the last mapping drops its frame
-    // reference; otherwise a successful sync would make later writes vanish.
-    if (!pc_entry_mapped(*entry))
+    // A mapped page can change without taking the cache lock. If it was
+    // mapped at the snapshot, or its generation changed during I/O, this
+    // snapshot is not proof that every later store reached the device.
+    if (!mapped_at_snapshot && !pc_entry_mapped(*entry) && entry->write_generation == snapshot_generation)
         entry->dirty = false;
     return true;
 }
@@ -437,6 +460,7 @@ static PageCacheEntry *pc_evict_and_allocate_locked(VNode *node, uint64_t page_i
         best_victim->page_index = page_index;
         best_victim->file_size = node->size;
         best_victim->dirty = false;
+        best_victim->write_generation = 0;
         best_victim->pin_count = 0;
         best_victim->last_access = ++g_page_cache_tick;
 
@@ -1088,6 +1112,7 @@ bool vfs_mmap_mark_dirty(uint64_t phys)
         if (!entry.valid || pc_data_phys(entry) != phys)
             continue;
         entry.dirty = true;
+        entry.write_generation++;
         entry.last_access = ++g_page_cache_tick;
         if (entry.vnode)
             entry.vnode->mtime = entry.vnode->ctime = vfs_now();
@@ -1497,6 +1522,7 @@ static void vfs_complete_truncate(VNode *node, uint64_t size)
             uint64_t pc_flags = spinlock_acquire_irqsave(&g_pc_lock);
             kstring::memcpy(entry->data + page_offset, src + total_written, static_cast<size_t>(page_bytes));
             entry->dirty = true;
+            entry->write_generation++;
             entry->last_access = ++g_page_cache_tick;
             spinlock_release_irqrestore(&g_pc_lock, pc_flags);
         }

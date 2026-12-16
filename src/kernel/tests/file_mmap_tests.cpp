@@ -14,6 +14,7 @@
 extern "C" uint64_t sys_mmap_impl(uint64_t length, uint64_t prot, uint64_t map_flags, int fd, uint64_t offset);
 extern "C" int64_t sys_mprotect(void *addr, size_t len, int prot);
 extern "C" int64_t sys_ftruncate(int fd, uint64_t size);
+void vfs_debug_writeback_after_snapshot(uint64_t phys, void (*hook)());
 
 namespace {
 
@@ -31,6 +32,28 @@ static int64_t pread_fd(int fd, void *buf, uint64_t size, uint64_t offset)
     return result;
 }
 
+static int64_t pwrite_fd(int fd, const void *buf, uint64_t size, uint64_t offset)
+{
+    File *file = fd_get(fd);
+    if (!file)
+        return -EBADF;
+    const int64_t result = vfs_file_pwrite(file, buf, size, static_cast<int64_t>(offset));
+    file_release(file);
+    return result;
+}
+
+static uint64_t cache_phys_fd(int fd)
+{
+    File *file = fd_get(fd);
+    if (!file)
+        return 0;
+    const uint64_t phys = vfs_mmap_page(file->vnode, 0);
+    file_release(file);
+    if (phys)
+        pmm_free_frame(reinterpret_cast<void *>(phys));
+    return phys;
+}
+
 #define FILE_VM_CHECK(cond)                                                                                            \
     do {                                                                                                               \
         if (!(cond)) {                                                                                                 \
@@ -38,6 +61,32 @@ static int64_t pread_fd(int fd, void *buf, uint64_t size, uint64_t offset)
             goto cleanup;                                                                                              \
         }                                                                                                              \
     } while (0)
+
+Process *g_writeback_process = nullptr;
+uint64_t g_writeback_mapping = 0;
+int g_writeback_fd = -1;
+bool g_writeback_hook_ran = false;
+
+void filevm_late_shared_store()
+{
+    g_writeback_hook_ran = true;
+    KSTAC();
+    *reinterpret_cast<volatile uint8_t *>(g_writeback_mapping) = 0x6C;
+    KCLAC();
+    if (!munmap_process_range(g_writeback_process, g_writeback_mapping, 4096)) {
+        ktest_record_failure("late-store mapping unmapped during writeback", __FILE__, __LINE__);
+        return;
+    }
+    g_writeback_mapping = 0;
+}
+
+void filevm_late_pwrite()
+{
+    g_writeback_hook_ran = true;
+    const uint8_t late = 0x7D;
+    if (pwrite_fd(g_writeback_fd, &late, 1, 0) != 1)
+        ktest_record_failure("late pwrite completed during writeback", __FILE__, __LINE__);
+}
 
 } // namespace
 
@@ -203,6 +252,107 @@ cleanup:
     (void)vfs_unlink(k_path);
     if (image)
         free(image);
+}
+
+KTEST(file_mmap_writeback_preserves_late_shared_stores)
+{
+    constexpr const char *path = "/file-mmap-writeback.bin";
+    Process *p = process_get_current();
+    if (!p) {
+        ktest_record_failure("p != nullptr", __FILE__, __LINE__);
+        return;
+    }
+    if (!p->page_table)
+        p->page_table = vmm_get_kernel_pml4();
+
+    int fd = -1;
+    int alias_fd = -1;
+    int verify_fd = -1;
+    bool hook_armed = false;
+    uint8_t initial[4096] = {};
+    uint8_t readback = 0;
+    uint64_t phys = 0;
+
+    (void)vfs_unlink(path);
+    fd = vfs_open(path, O_CREAT | O_RDWR);
+    FILE_VM_CHECK(fd >= 0);
+    FILE_VM_CHECK(vfs_write(fd, initial, sizeof(initial)) == static_cast<int64_t>(sizeof(initial)));
+    alias_fd = vfs_open(path, O_RDWR);
+    FILE_VM_CHECK(alias_fd >= 0);
+
+    g_writeback_process = p;
+    g_writeback_mapping = sys_mmap_impl(4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    FILE_VM_CHECK(static_cast<int64_t>(g_writeback_mapping) > 0);
+    g_writeback_hook_ran = false;
+
+    // Populate and grant the shared write permission before arming the hook.
+    KSTAC();
+    *reinterpret_cast<volatile uint8_t *>(g_writeback_mapping) = 0xA5;
+    KCLAC();
+    phys = vmm_virt_to_phys_in(p->page_table, g_writeback_mapping);
+    FILE_VM_CHECK(phys != 0);
+
+    // The snapshot contains A5. The hook changes the real page to 6C and drops
+    // its last mapping before the snapshot reaches storage. Closing the last
+    // descriptors then forces any still-dirty data through a second flush.
+    vfs_debug_writeback_after_snapshot(phys, filevm_late_shared_store);
+    hook_armed = true;
+    vfs_sync();
+    hook_armed = false;
+    FILE_VM_CHECK(g_writeback_hook_ran);
+    FILE_VM_CHECK(g_writeback_mapping == 0);
+    FILE_VM_CHECK(vfs_close(fd) == 0);
+    fd = -1;
+    FILE_VM_CHECK(vfs_close(alias_fd) == 0);
+    alias_fd = -1;
+
+    verify_fd = vfs_open(path, O_RDONLY);
+    FILE_VM_CHECK(verify_fd >= 0);
+    FILE_VM_CHECK(pread_fd(verify_fd, &readback, 1, 0) == 1);
+    FILE_VM_CHECK(readback == 0x6C);
+    FILE_VM_CHECK(vfs_close(verify_fd) == 0);
+    verify_fd = -1;
+
+    // Repeat the race with no mapping at either side of the snapshot. The
+    // positioned write's generation change must keep the snapshot from
+    // clearing dirty after the later 7D byte lands in the cache.
+    alias_fd = vfs_open(path, O_RDWR);
+    FILE_VM_CHECK(alias_fd >= 0);
+    phys = cache_phys_fd(alias_fd);
+    FILE_VM_CHECK(phys != 0);
+    g_writeback_fd = alias_fd;
+    g_writeback_hook_ran = false;
+    vfs_debug_writeback_after_snapshot(phys, filevm_late_pwrite);
+    hook_armed = true;
+    vfs_sync();
+    hook_armed = false;
+    FILE_VM_CHECK(g_writeback_hook_ran);
+    FILE_VM_CHECK(vfs_close(alias_fd) == 0);
+    alias_fd = -1;
+    g_writeback_fd = -1;
+
+    verify_fd = vfs_open(path, O_RDONLY);
+    FILE_VM_CHECK(verify_fd >= 0);
+    FILE_VM_CHECK(pread_fd(verify_fd, &readback, 1, 0) == 1);
+    FILE_VM_CHECK(readback == 0x7D);
+
+cleanup:
+    if (hook_armed)
+        vfs_debug_writeback_after_snapshot(0, nullptr);
+    if (g_writeback_mapping)
+        (void)munmap_process_range(p, g_writeback_mapping, 4096);
+    if (verify_fd >= 0)
+        (void)vfs_close(verify_fd);
+    if (alias_fd >= 0)
+        (void)vfs_close(alias_fd);
+    if (fd >= 0)
+        (void)vfs_close(fd);
+    g_writeback_mapping = 0;
+    g_writeback_process = nullptr;
+    g_writeback_fd = -1;
+    g_writeback_hook_ran = false;
+    vfs_sync();
+    (void)vfs_unlink(path);
 }
 
 #undef FILE_VM_CHECK
