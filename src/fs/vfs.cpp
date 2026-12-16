@@ -23,11 +23,9 @@ constexpr size_t MAX_CACHE_PAGES = 512;
 
 struct PageCacheEntry
 {
-    VNode *vnode;      // Associated VNode (keeps it pinned if dirty/valid, unless closed)
-    VNodeOps *ops;     // Checked against fat32_file_ops/unifs_file_ops
-    uint64_t inode_id; // Starting cluster for FAT32, 0 for UniFS
-    void *fs;          // FAT32 filesystem pointer
-    char path[256];    // UniFS path
+    VNode *vnode;   // Associated VNode (keeps it pinned if dirty/valid, unless closed)
+    VNodeOps *ops;  // Checked against fat32_file_ops/unifs_file_ops
+    char path[256]; // UniFS path; FAT32 identity comes from the vnode's stable directory location
 
     uint64_t page_index; // Offset / 4096
     uint8_t data[4096];
@@ -52,15 +50,8 @@ static bool vfs_is_same_file(const VNode *a, const VNode *b)
         return false;
     if (a->ops != b->ops)
         return false;
-    if (a->ops == &fat32_file_ops) {
-        if (a->inode_id != b->inode_id)
-            return false;
-        if (!a->fs_data || !b->fs_data)
-            return false;
-        void *fs_a = *static_cast<void **>(a->fs_data);
-        void *fs_b = *static_cast<void **>(b->fs_data);
-        return fs_a == fs_b;
-    }
+    if (a->ops == &fat32_file_ops)
+        return fat32_vnodes_same_file(a, b);
     if (a->ops == &unifs_file_ops) {
         if (!a->fs_data || !b->fs_data)
             return false;
@@ -114,14 +105,8 @@ static bool pc_match(const PageCacheEntry &entry, const VNode *node)
         return false;
     if (entry.ops != node->ops)
         return false;
-    if (node->ops == &fat32_file_ops) {
-        if (entry.inode_id != node->inode_id)
-            return false;
-        if (!node->fs_data)
-            return false;
-        void *fs = *static_cast<void **>(node->fs_data);
-        return entry.fs == fs;
-    }
+    if (node->ops == &fat32_file_ops)
+        return entry.vnode && fat32_vnodes_same_file(entry.vnode, node);
     if (node->ops == &unifs_file_ops) {
         if (!node->fs_data)
             return false;
@@ -262,12 +247,9 @@ static PageCacheEntry *pc_evict_and_allocate_locked(VNode *node, uint64_t page_i
         best_victim->valid = false;
         best_victim->vnode = node;
         best_victim->ops = node->ops;
-        best_victim->inode_id = node->inode_id;
         if (node->ops == &fat32_file_ops) {
-            best_victim->fs = node->fs_data ? *static_cast<void **>(node->fs_data) : nullptr;
             best_victim->path[0] = '\0';
         } else if (node->ops == &unifs_file_ops) {
-            best_victim->fs = nullptr;
             if (node->fs_data) {
                 kstring::strncpy(best_victim->path, static_cast<const char *>(node->fs_data), 255);
                 best_victim->path[255] = '\0';
@@ -355,10 +337,10 @@ static PageCacheEntry *pc_get_page(VNode *node, uint64_t page_index)
     return entry;
 }
 
-void pc_purge_vnode(VNode *node)
+static int pc_purge_vnode(VNode *node)
 {
     if (!node || (node->ops != &fat32_file_ops && node->ops != &unifs_file_ops))
-        return;
+        return 0;
 
     VNode *alternate = vfs_find_open_vnode_for(node, true);
 
@@ -384,6 +366,7 @@ void pc_purge_vnode(VNode *node)
             }
         }
         if (g_page_cache[i].valid && pc_match(g_page_cache[i], node) && g_page_cache[i].pin_count == 0) {
+            VNode *cached_node = g_page_cache[i].vnode;
             if (alternate) {
                 // Repoint the cache at the still-open vnode for this file;
                 // the entry takes a reference on it and releases the one on
@@ -393,18 +376,33 @@ void pc_purge_vnode(VNode *node)
             } else {
                 g_page_cache[i].valid = false;
             }
-            if (dropped_count < MAX_CACHE_PAGES)
-                dropped[dropped_count++] = node;
+            if (cached_node && dropped_count < MAX_CACHE_PAGES)
+                dropped[dropped_count++] = cached_node;
         }
+    }
+
+    // Capture the purge result before dropping cache references. Releasing a
+    // vnode can recursively enter the close-side purge and retry a failed
+    // writeback; that later retry must not erase this operation's EIO/EBUSY.
+    int result = 0;
+    for (size_t i = 0; i < MAX_CACHE_PAGES; i++) {
+        if (!g_page_cache[i].valid || !pc_match(g_page_cache[i], node))
+            continue;
+        if (g_page_cache[i].dirty) {
+            result = -EIO;
+            break;
+        }
+        if (g_page_cache[i].pin_count != 0)
+            result = -EBUSY;
     }
     spinlock_release_irqrestore(&g_pc_lock, flags);
 
     for (size_t i = 0; i < dropped_count; i++)
         vfs_close_vnode(dropped[i]);
 
-    if (alternate) {
+    if (alternate)
         vfs_close_vnode(alternate);
-    }
+    return result;
 }
 
 static Mount *g_mount_list = nullptr;
@@ -1170,6 +1168,28 @@ static void vfs_sync_file_size_locked(VNode *like_node, uint64_t new_size)
     scheduler_big_unlock_irqrestore(sched_flags);
 }
 
+// All cached truncate entry points share the same barrier. Dirty pages are
+// written back before storage changes, but a pinned page or failed writeback
+// keeps the old cache identity intact and refuses the operation. Proceeding
+// after a partial purge would let stale pages write into reallocated clusters.
+static int vfs_prepare_truncate(VNode *node)
+{
+    if (!vfs_uses_page_cache(node))
+        return 0;
+    if (vfs_find_open_vnode_for(node))
+        return -EBUSY;
+
+    return pc_purge_vnode(node);
+}
+
+static void vfs_complete_truncate(VNode *node, uint64_t size)
+{
+    node->size = size;
+    node->mtime = node->ctime = vfs_now();
+    if (vfs_uses_page_cache(node))
+        vfs_sync_file_size_locked(node, size);
+}
+
 [[nodiscard]] static int64_t pc_write_file(VNode *vn, const uint8_t *src, uint64_t size, uint64_t offset)
 {
     if (size == 0)
@@ -1378,21 +1398,16 @@ int64_t vfs_file_truncate(File *file, uint64_t size)
     // the filesystem frees or extends the backing storage. Another open
     // descriptor would keep mapping that old layout, so refuse while one
     // exists (the caller's own descriptor is the only one allowed).
-    if (vfs_uses_page_cache(vn)) {
-        if (vfs_find_open_vnode_for(vn))
-            return -EBUSY;
-        pc_purge_vnode(vn);
-    }
+    const int prepare_res = vfs_prepare_truncate(vn);
+    if (prepare_res != 0)
+        return prepare_res;
 
     const int res = vn->ops->truncate(vn, size);
     if (res != 0)
         return res;
-    vn->size = size;
-    vn->mtime = vn->ctime = vfs_now();
+    vfs_complete_truncate(vn, size);
     if (file->offset > size)
         file->offset = size;
-    if (vfs_uses_page_cache(vn))
-        vfs_sync_file_size_locked(vn, size);
     return 0;
 }
 
@@ -1644,10 +1659,16 @@ int vfs_open(const char *path, int flags, mode_t mode)
         // Truncating a file another fd still reads/writes frees its storage
         // under that fd. This runs before the new fd is installed, so a file
         // only open by the caller's other fds is still caught.
-        if (vfs_find_open_vnode_for(node))
-            result = -EBUSY;
-        else if (node->ops->truncate && node->ops->truncate(node, 0) != 0)
-            result = -EIO;
+        if (!node->ops->truncate) {
+            result = -EPERM;
+        } else {
+            result = vfs_prepare_truncate(node);
+            if (result == 0) {
+                result = node->ops->truncate(node, 0);
+                if (result == 0)
+                    vfs_complete_truncate(node, 0);
+            }
+        }
     }
     if (result != 0) {
         vfs_close_vnode(node);
@@ -2023,9 +2044,16 @@ int vfs_truncate(const char *path, uint64_t length)
     if (!node->is_dir) {
         res = -EACCES;
         if (vfs_check_permission(node, 2)) {
-            res = node->ops->truncate ? node->ops->truncate(node, length) : -EPERM;
-            if (res == 0)
-                node->mtime = node->ctime = vfs_now();
+            if (!node->ops->truncate) {
+                res = -EPERM;
+            } else {
+                res = vfs_prepare_truncate(node);
+                if (res == 0) {
+                    res = node->ops->truncate(node, length);
+                    if (res == 0)
+                        vfs_complete_truncate(node, length);
+                }
+            }
         }
     }
     vfs_close_vnode(node);

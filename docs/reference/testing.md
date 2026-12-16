@@ -14,6 +14,8 @@ Kernel tests use the `KTEST()` macro (`include/kernel/ktest.h`); system-level va
 
 Notable coverage: zeroed-frame and double-free guards, HHDM round trips, non-owning external mappings through fork/mprotect/unmap/teardown, xHCI raw DMA ownership round trips, heap realloc patterns and calloc overflow, ready-queue state guards, exactly-once enqueue across cores, per-CPU sanity, a threaded stress mix (heap churn, irqsave spinlocks, mutex handoff), fd-table fork-copy/thread-share/refcount and concurrent close/scan stress, thread-group exit (including a sibling blocked in a futex wait), thread exit unmap + detach routing, timed futex waits (word-matched wakes, registry scaling past the old fixed-table capacity, tick round-up, arm-before-queue races), timed-wait clear semantics, aligned-alloc metadata round-trips and stale-header rejection, PMM zone/DMA32 bounds and exhaustion, mmap OOM rollback ordering with fault injection, timekeeping monotonicity/clamp/tier reporting, kernel-stack guard-page mapping and recycling, timekeeping tier reporting, static TLS (block/TCB install layout, per-thread template clone, exit unmap, fork carry-over, and PT_TLS parse including the kernel-half `p_vaddr` rejection), TCP congestion policy, and hostile DNS input.
 
+The FAT32 ramdisk tests exercise aligned and partial writes plus arbitrary-size truncation: zero-filled growth from unallocated and sparse files, partial-cluster shrink/regrowth, cluster-boundary and zero sizes, FAT and directory persistence, corrupt-chain rejection, space exhaustion, injected data/FAT/directory write failures with rollback, and dirty-page writeback before a cached `ftruncate`.
+
 ## Smoke Suites
 
 ```sh

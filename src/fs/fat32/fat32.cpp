@@ -158,23 +158,34 @@ static inline bool fat_cluster_valid(const FAT32Filesystem *fs, uint32_t cluster
     return cluster >= 2 && cluster < fs->cluster_count + 2;
 }
 
-static uint32_t fat_next_cluster(FAT32Filesystem *fs, uint32_t cluster)
+static int fat32_read_entry(FAT32Filesystem *fs, uint32_t cluster, uint32_t *value)
 {
-    if (!fat_cluster_valid(fs, cluster))
-        return 0x0FFFFFFF;
+    if (!fs || !fs->dev || !value || !fat_cluster_valid(fs, cluster))
+        return -EIO;
 
-    uint32_t fat_offset = cluster * 4;
-    uint64_t fat_sector = fs->reserved_sectors + (fat_offset / fs->bytes_per_sector);
-    uint32_t entry_offset = fat_offset % fs->bytes_per_sector;
+    const uint32_t fat_offset = cluster * 4;
+    const uint64_t fat_sector = fs->reserved_sectors + (fat_offset / fs->bytes_per_sector);
+    const uint32_t entry_offset = fat_offset % fs->bytes_per_sector;
 
     uint8_t *sector_buf = static_cast<uint8_t *>(malloc(fs->bytes_per_sector));
     if (!sector_buf)
-        return 0x0FFFFFFF;
+        return -ENOMEM;
 
-    uint32_t result = 0x0FFFFFFF;
-    if (fs->dev->read_blocks(fs->dev, fat_sector, 1, sector_buf) >= 0)
-        result = (*reinterpret_cast<uint32_t *>(sector_buf + entry_offset)) & 0x0FFFFFFF;
+    int result = 0;
+    if (fs->dev->read_blocks(fs->dev, fat_sector, 1, sector_buf) != 1) {
+        result = -EIO;
+    } else {
+        *value = (*reinterpret_cast<uint32_t *>(sector_buf + entry_offset)) & 0x0FFFFFFF;
+    }
     free(sector_buf);
+    return result;
+}
+
+static uint32_t fat_next_cluster(FAT32Filesystem *fs, uint32_t cluster)
+{
+    uint32_t result = 0x0FFFFFFF;
+    if (fat32_read_entry(fs, cluster, &result) != 0)
+        return 0x0FFFFFFF;
     return result;
 }
 
@@ -245,69 +256,130 @@ static void fat32_flush_fsinfo(FAT32Filesystem *fs)
     free(sector_buf);
 }
 
-static void fat32_write_entry(FAT32Filesystem *fs, uint32_t cluster, uint32_t value)
+static int fat32_write_entry_checked(FAT32Filesystem *fs, uint32_t cluster, uint32_t value)
 {
-    uint32_t fat_offset = cluster * 4;
-    uint32_t sector_offset = fat_offset % fs->bytes_per_sector;
+    if (!fs || !fs->dev || !fat_cluster_valid(fs, cluster))
+        return -EIO;
+
+    const uint32_t fat_offset = cluster * 4;
+    const uint32_t sector_offset = fat_offset % fs->bytes_per_sector;
     uint8_t *sector_buf = static_cast<uint8_t *>(malloc(fs->bytes_per_sector));
     if (!sector_buf)
-        return;
+        return -ENOMEM;
 
+    int result = 0;
     for (uint32_t fat_num = 0; fat_num < fs->fat_count; fat_num++) {
-        uint64_t sector = fs->reserved_sectors + (fat_num * fs->sectors_per_fat) + (fat_offset / fs->bytes_per_sector);
-        if (fs->dev->read_blocks(fs->dev, sector, 1, sector_buf) < 0)
-            continue;
-        uint32_t existing = *reinterpret_cast<uint32_t *>(sector_buf + sector_offset);
-        uint32_t new_val = (existing & 0xF0000000) | (value & 0x0FFFFFFF);
-        *reinterpret_cast<uint32_t *>(sector_buf + sector_offset) = new_val;
-        fs->dev->write_blocks(fs->dev, sector, 1, sector_buf);
+        const uint64_t sector =
+            fs->reserved_sectors + (fat_num * fs->sectors_per_fat) + (fat_offset / fs->bytes_per_sector);
+        if (fs->dev->read_blocks(fs->dev, sector, 1, sector_buf) != 1) {
+            result = -EIO;
+            break;
+        }
+        const uint32_t existing = *reinterpret_cast<uint32_t *>(sector_buf + sector_offset);
+        *reinterpret_cast<uint32_t *>(sector_buf + sector_offset) = (existing & 0xF0000000) | (value & 0x0FFFFFFF);
+        if (fs->dev->write_blocks(fs->dev, sector, 1, sector_buf) != 1) {
+            result = -EIO;
+            break;
+        }
     }
 
     free(sector_buf);
+    return result;
+}
+
+static void fat32_write_entry(FAT32Filesystem *fs, uint32_t cluster, uint32_t value)
+{
+    fat32_write_entry_checked(fs, cluster, value);
 }
 
 static void fat32_free_chain(FAT32Filesystem *fs, uint32_t cluster);
 
-static uint32_t fat32_allocate_cluster(FAT32Filesystem *fs, uint32_t last_cluster)
+// Allocates and zeroes one cluster. If last_cluster is nonzero, its old FAT
+// value is restored when linking fails; the new cluster itself is released on
+// every failure path. Callers building a temporary chain can therefore unwind
+// the rest without inheriting a half-linked candidate.
+static int fat32_allocate_cluster_checked(FAT32Filesystem *fs, uint32_t last_cluster, uint32_t *out_cluster)
 {
-    if (!fs || fs->cluster_count == 0)
-        return 0x0FFFFFFF;
+    if (!fs || !out_cluster || fs->cluster_count == 0)
+        return -ENOSPC;
 
     uint32_t start = fs->next_free_cluster;
     if (start < 2 || start >= fs->cluster_count + 2)
         start = 2;
 
+    const uint32_t cluster_size = fs->bytes_per_sector * fs->sectors_per_cluster;
+    uint8_t *zero = static_cast<uint8_t *>(malloc(cluster_size));
+    if (!zero)
+        return -ENOMEM;
+    kstring::zero_memory(zero, cluster_size);
+
+    int result = -ENOSPC;
     for (uint32_t attempt = 0; attempt < fs->cluster_count; attempt++) {
         uint32_t cluster = start + attempt;
         if (cluster >= fs->cluster_count + 2)
             cluster = 2 + (cluster - (fs->cluster_count + 2));
-        if (fat_next_cluster(fs, cluster) == 0) {
-            fat32_write_entry(fs, cluster, 0x0FFFFFFF);
-            if (last_cluster >= 2)
-                fat32_write_entry(fs, last_cluster, cluster);
 
-            uint32_t cluster_size = fs->bytes_per_sector * fs->sectors_per_cluster;
-            uint8_t *zero = static_cast<uint8_t *>(malloc(cluster_size));
-            if (!zero) {
-                // Handing out an unzeroed cluster would let a seek-past-EOF
-                // read disclose the previous owner's disk contents. Fail the
-                // allocation instead (the caller unwinds the chain).
-                fat32_free_chain(fs, cluster);
-                return 0x0FFFFFFF;
-            }
-            kstring::zero_memory(zero, cluster_size);
-            fs->dev->write_blocks(fs->dev, cluster_to_lba(fs, cluster), fs->sectors_per_cluster, zero);
-            free(zero);
-            fs->next_free_cluster = cluster + 1;
-            if (fs->next_free_cluster >= fs->cluster_count + 2)
-                fs->next_free_cluster = 2;
-            if (fs->free_cluster_count != FAT32_FSINFO_UNKNOWN && fs->free_cluster_count > 0)
-                fs->free_cluster_count--;
-            fs->fsinfo_dirty = true;
-            return cluster;
+        uint32_t entry = 0;
+        result = fat32_read_entry(fs, cluster, &entry);
+        if (result != 0)
+            break;
+        if (entry != 0)
+            continue;
+
+        // Zero the free cluster before making it reachable through the FAT.
+        // A failed data write therefore needs no allocation-state rollback.
+        if (fs->dev->write_blocks(fs->dev, cluster_to_lba(fs, cluster), fs->sectors_per_cluster, zero) !=
+            fs->sectors_per_cluster) {
+            result = -EIO;
+            break;
         }
+
+        uint32_t old_last = FAT_CLUSTER_EOF;
+        if (last_cluster != 0) {
+            result = fat32_read_entry(fs, last_cluster, &old_last);
+            if (result != 0)
+                break;
+        }
+
+        result = fat32_write_entry_checked(fs, cluster, 0x0FFFFFFF);
+        if (result != 0) {
+            fat32_write_entry_checked(fs, cluster, 0);
+            break;
+        }
+        if (last_cluster != 0) {
+            result = fat32_write_entry_checked(fs, last_cluster, cluster);
+            if (result != 0) {
+                fat32_write_entry_checked(fs, last_cluster, old_last);
+                fat32_write_entry_checked(fs, cluster, 0);
+                break;
+            }
+        }
+
+        fs->next_free_cluster = cluster + 1;
+        if (fs->next_free_cluster >= fs->cluster_count + 2)
+            fs->next_free_cluster = 2;
+        if (fs->free_cluster_count != FAT32_FSINFO_UNKNOWN && fs->free_cluster_count > 0)
+            fs->free_cluster_count--;
+        fs->fsinfo_dirty = true;
+        *out_cluster = cluster;
+        free(zero);
+        return 0;
     }
-    return 0x0FFFFFFF;
+
+    free(zero);
+    // A complete scan with no free entry leaves the last successful FAT read
+    // in result; that is exhaustion, not a successful allocation.
+    if (result == 0)
+        result = -ENOSPC;
+    return result;
+}
+
+static uint32_t fat32_allocate_cluster(FAT32Filesystem *fs, uint32_t last_cluster)
+{
+    uint32_t cluster = 0x0FFFFFFF;
+    if (fat32_allocate_cluster_checked(fs, last_cluster, &cluster) != 0)
+        return 0x0FFFFFFF;
+    return cluster;
 }
 
 static void fat32_free_chain(FAT32Filesystem *fs, uint32_t cluster)
@@ -375,7 +447,7 @@ static bool dir_chain_load(FAT32Filesystem *fs, uint32_t dir_cluster, DirChain *
             break;
         out->clusters[i] = cluster;
         if (fs->dev->read_blocks(fs->dev, cluster_to_lba(fs, cluster), fs->sectors_per_cluster,
-                                 out->data + i * out->cluster_size) < 0) {
+                                 out->data + i * out->cluster_size) != fs->sectors_per_cluster) {
             free(out->clusters);
             free(out->data);
             return false;
@@ -421,7 +493,8 @@ static bool dir_chain_save(DirChain *chain)
         return false;
     for (uint32_t i = 0; i < chain->cluster_count; i++) {
         if (chain->fs->dev->write_blocks(chain->fs->dev, cluster_to_lba(chain->fs, chain->clusters[i]),
-                                         chain->fs->sectors_per_cluster, chain->data + i * chain->cluster_size) < 0) {
+                                         chain->fs->sectors_per_cluster,
+                                         chain->data + i * chain->cluster_size) != chain->fs->sectors_per_cluster) {
             return false;
         }
     }
@@ -944,24 +1017,387 @@ static void set_entry_cluster(FAT32DirEntry *entry, void *ctx)
     entry->cluster_high = (uint16_t)((cluster >> 16) & 0xFFFF);
 }
 
+struct FAT32FileChain
+{
+    uint32_t *clusters;
+    uint32_t count;
+};
+
+struct FAT32FileState
+{
+    uint32_t cluster;
+    uint32_t size;
+};
+
+static void set_entry_file_state(FAT32DirEntry *entry, void *ctx)
+{
+    const auto *state = static_cast<const FAT32FileState *>(ctx);
+    entry->cluster_low = static_cast<uint16_t>(state->cluster & 0xFFFF);
+    entry->cluster_high = static_cast<uint16_t>((state->cluster >> 16) & 0xFFFF);
+    entry->size = state->size;
+}
+
+static int fat32_update_file_state(FAT32Filesystem *fs, FAT32Node *node_data, uint32_t cluster, uint32_t size)
+{
+    FAT32FileState state = {cluster, size};
+    return dir_update_short_entry(fs, node_data, set_entry_file_state, &state) ? 0 : -EIO;
+}
+
+// Loads and validates a complete file chain before truncate changes anything.
+// In particular, a free/reserved/out-of-range link is corruption, not EOF, and
+// a cycle is rejected after at most cluster_count unique hops.
+static int fat32_load_file_chain(FAT32Filesystem *fs, uint32_t first, FAT32FileChain *out)
+{
+    *out = {};
+    if (first == 0)
+        return 0;
+    if (!fat_cluster_valid(fs, first))
+        return -EIO;
+
+    uint32_t count = 0;
+    uint32_t cluster = first;
+    while (true) {
+        if (!fat_cluster_valid(fs, cluster) || count == fs->cluster_count)
+            return -EIO;
+        count++;
+        uint32_t next = 0;
+        const int result = fat32_read_entry(fs, cluster, &next);
+        if (result != 0)
+            return result;
+        if (next >= FAT_CLUSTER_EOF)
+            break;
+        if (!fat_cluster_valid(fs, next))
+            return -EIO;
+        cluster = next;
+    }
+
+    out->clusters = static_cast<uint32_t *>(malloc(sizeof(uint32_t) * count));
+    if (!out->clusters)
+        return -ENOMEM;
+
+    cluster = first;
+    for (uint32_t i = 0; i < count; i++) {
+        if (!fat_cluster_valid(fs, cluster)) {
+            free(out->clusters);
+            *out = {};
+            return -EIO;
+        }
+        out->clusters[i] = cluster;
+        uint32_t next = 0;
+        const int result = fat32_read_entry(fs, cluster, &next);
+        if (result != 0) {
+            free(out->clusters);
+            *out = {};
+            return result;
+        }
+        if ((i + 1 == count && next < FAT_CLUSTER_EOF) ||
+            (i + 1 < count && (next >= FAT_CLUSTER_EOF || !fat_cluster_valid(fs, next)))) {
+            free(out->clusters);
+            *out = {};
+            return -EIO;
+        }
+        cluster = next;
+    }
+    out->count = count;
+    return 0;
+}
+
+// Frees a temporary chain during an already-failing grow. The caller restores
+// the in-memory FSInfo snapshot afterwards; media errors during this cleanup
+// cannot replace the original error or make the half-grown file visible.
+static void fat32_release_temporary_chain(FAT32Filesystem *fs, uint32_t first)
+{
+    uint32_t cluster = first;
+    uint32_t hops = 0;
+    while (fat_cluster_valid(fs, cluster) && hops++ < fs->cluster_count) {
+        uint32_t next = 0;
+        if (fat32_read_entry(fs, cluster, &next) != 0)
+            return;
+        if (fat32_write_entry_checked(fs, cluster, 0) != 0)
+            return;
+        if (next < FAT_CLUSTER_EOF && !fat_cluster_valid(fs, next))
+            return;
+        cluster = next;
+    }
+}
+
+// Zero every part of the extension that lies in already allocated clusters.
+// Normally this is just the old partial last cluster, but doing the whole range
+// also handles allocated-empty and over-allocated files without exposing stale
+// slack bytes. New clusters are zeroed by the allocator before they are linked.
+static int fat32_zero_growth_in_chain(FAT32Filesystem *fs, const FAT32FileChain &chain, uint64_t old_size,
+                                      uint64_t new_size)
+{
+    const uint32_t cluster_size = fs->bytes_per_sector * fs->sectors_per_cluster;
+    const uint64_t new_count = new_size / cluster_size + (new_size % cluster_size != 0);
+    const uint64_t first = old_size / cluster_size;
+    const uint64_t end = new_count < chain.count ? new_count : chain.count;
+    if (first >= end)
+        return 0;
+
+    uint8_t *data = static_cast<uint8_t *>(malloc(cluster_size));
+    if (!data)
+        return -ENOMEM;
+
+    int result = 0;
+    for (uint64_t i = first; i < end; i++) {
+        const uint32_t offset = i == first ? static_cast<uint32_t>(old_size % cluster_size) : 0;
+        if (offset != 0 && fs->dev->read_blocks(fs->dev, cluster_to_lba(fs, chain.clusters[i]), fs->sectors_per_cluster,
+                                                data) != fs->sectors_per_cluster) {
+            result = -EIO;
+            break;
+        }
+        kstring::zero_memory(data + offset, cluster_size - offset);
+        if (fs->dev->write_blocks(fs->dev, cluster_to_lba(fs, chain.clusters[i]), fs->sectors_per_cluster, data) !=
+            fs->sectors_per_cluster) {
+            result = -EIO;
+            break;
+        }
+    }
+
+    free(data);
+    return result;
+}
+
+static int fat32_truncate_grow(VNode *node, FAT32Node *node_data, const FAT32FileChain &chain, uint64_t size)
+{
+    FAT32Filesystem *fs = node_data->fs;
+    const uint32_t cluster_size = fs->bytes_per_sector * fs->sectors_per_cluster;
+    const uint32_t new_count = static_cast<uint32_t>(size / cluster_size + (size % cluster_size != 0));
+    const uint32_t old_first = static_cast<uint32_t>(node->inode_id);
+    const uint32_t old_size = static_cast<uint32_t>(node->size);
+
+    int result = fat32_zero_growth_in_chain(fs, chain, node->size, size);
+    if (result != 0)
+        return result;
+
+    const uint32_t saved_next_free = fs->next_free_cluster;
+    const uint32_t saved_free_count = fs->free_cluster_count;
+    const bool saved_fsinfo_dirty = fs->fsinfo_dirty;
+
+    // Build new storage as a detached chain. Neither the file's directory
+    // entry nor its existing last FAT link points at it until every cluster
+    // has been allocated and zeroed successfully.
+    uint32_t new_first = 0;
+    uint32_t new_last = 0;
+    uint32_t allocated = 0;
+    while (chain.count + allocated < new_count) {
+        uint32_t cluster = 0;
+        result = fat32_allocate_cluster_checked(fs, new_last, &cluster);
+        if (result != 0)
+            break;
+        if (new_first == 0)
+            new_first = cluster;
+        new_last = cluster;
+        allocated++;
+    }
+
+    bool linked = false;
+    if (result == 0 && chain.count != 0 && new_first != 0) {
+        result = fat32_write_entry_checked(fs, chain.clusters[chain.count - 1], new_first);
+        if (result == 0) {
+            linked = true;
+        } else {
+            fat32_write_entry_checked(fs, chain.clusters[chain.count - 1], FAT_CLUSTER_EOF);
+        }
+    }
+
+    const uint32_t first = chain.count != 0 ? chain.clusters[0] : new_first;
+    if (result == 0) {
+        result = fat32_update_file_state(fs, node_data, first, static_cast<uint32_t>(size));
+        if (result != 0) {
+            // A device may report an error after accepting a write. Restore
+            // the old visible state as well as detaching the new clusters.
+            fat32_update_file_state(fs, node_data, old_first, old_size);
+            if (linked) {
+                fat32_write_entry_checked(fs, chain.clusters[chain.count - 1], FAT_CLUSTER_EOF);
+                linked = false;
+            }
+        }
+    }
+
+    if (result == 0) {
+        node->inode_id = first;
+        node->size = size;
+        return 0;
+    }
+
+    if (linked)
+        fat32_write_entry_checked(fs, chain.clusters[chain.count - 1], FAT_CLUSTER_EOF);
+    if (new_first != 0)
+        fat32_release_temporary_chain(fs, new_first);
+    fs->next_free_cluster = saved_next_free;
+    fs->free_cluster_count = saved_free_count;
+    fs->fsinfo_dirty = saved_fsinfo_dirty;
+    return result;
+}
+
+static int fat32_truncate_shrink(VNode *node, FAT32Node *node_data, const FAT32FileChain &chain, uint64_t size)
+{
+    FAT32Filesystem *fs = node_data->fs;
+    const uint32_t old_first = static_cast<uint32_t>(node->inode_id);
+    const uint32_t old_size = static_cast<uint32_t>(node->size);
+
+    // A zero-first-cluster file is the FAT32 representation of an unallocated
+    // file. Treat any nonzero logical size as an all-zero sparse prefix: a
+    // shrink changes only its directory size and cannot free storage.
+    if (chain.count == 0) {
+        const int result = fat32_update_file_state(fs, node_data, 0, static_cast<uint32_t>(size));
+        if (result == 0) {
+            node->size = size;
+        } else {
+            fat32_update_file_state(fs, node_data, old_first, old_size);
+        }
+        return result;
+    }
+
+    const uint32_t cluster_size = fs->bytes_per_sector * fs->sectors_per_cluster;
+    const uint32_t new_count = static_cast<uint32_t>(size / cluster_size + (size % cluster_size != 0));
+    const uint32_t tail_offset = static_cast<uint32_t>(size % cluster_size);
+    uint8_t *tail_original = nullptr;
+    uint8_t *tail_zeroed = nullptr;
+    uint32_t tail_cluster = 0;
+    int result = 0;
+
+    // Preserve the retained partial cluster both for correct failure rollback
+    // and so bytes before the new EOF survive the zeroing write.
+    if (tail_offset != 0) {
+        tail_cluster = chain.clusters[new_count - 1];
+        tail_original = static_cast<uint8_t *>(malloc(cluster_size));
+        tail_zeroed = static_cast<uint8_t *>(malloc(cluster_size));
+        if (!tail_original || !tail_zeroed) {
+            free(tail_original);
+            free(tail_zeroed);
+            return -ENOMEM;
+        }
+        if (fs->dev->read_blocks(fs->dev, cluster_to_lba(fs, tail_cluster), fs->sectors_per_cluster, tail_original) !=
+            fs->sectors_per_cluster) {
+            free(tail_original);
+            free(tail_zeroed);
+            return -EIO;
+        }
+        kstring::memcpy(tail_zeroed, tail_original, cluster_size);
+        kstring::zero_memory(tail_zeroed + tail_offset, cluster_size - tail_offset);
+        result = fs->dev->write_blocks(fs->dev, cluster_to_lba(fs, tail_cluster), fs->sectors_per_cluster,
+                                       tail_zeroed) == fs->sectors_per_cluster
+                     ? 0
+                     : -EIO;
+        if (result != 0) {
+            fs->dev->write_blocks(fs->dev, cluster_to_lba(fs, tail_cluster), fs->sectors_per_cluster, tail_original);
+            free(tail_original);
+            free(tail_zeroed);
+            return result;
+        }
+    }
+
+    // Detach whole trailing clusters before publishing the smaller directory
+    // size. With new_count == 0, clearing the directory first-cluster field is
+    // itself the detach operation.
+    const bool detached = new_count != 0 && new_count < chain.count;
+    if (detached) {
+        result = fat32_write_entry_checked(fs, chain.clusters[new_count - 1], FAT_CLUSTER_EOF);
+        if (result != 0) {
+            fat32_write_entry_checked(fs, chain.clusters[new_count - 1], chain.clusters[new_count]);
+            if (tail_original) {
+                fs->dev->write_blocks(fs->dev, cluster_to_lba(fs, tail_cluster), fs->sectors_per_cluster,
+                                      tail_original);
+            }
+            free(tail_original);
+            free(tail_zeroed);
+            return result;
+        }
+    }
+
+    const uint32_t new_first = new_count != 0 ? chain.clusters[0] : 0;
+    result = fat32_update_file_state(fs, node_data, new_first, static_cast<uint32_t>(size));
+    if (result != 0) {
+        fat32_update_file_state(fs, node_data, old_first, old_size);
+        if (detached)
+            fat32_write_entry_checked(fs, chain.clusters[new_count - 1], chain.clusters[new_count]);
+        if (tail_original) {
+            fs->dev->write_blocks(fs->dev, cluster_to_lba(fs, tail_cluster), fs->sectors_per_cluster, tail_original);
+        }
+        free(tail_original);
+        free(tail_zeroed);
+        return result;
+    }
+
+    // The chain array is also the rollback journal: if any free fails, every
+    // original link can be reconstructed before restoring the old file size.
+    for (uint32_t i = new_count; i < chain.count; i++) {
+        result = fat32_write_entry_checked(fs, chain.clusters[i], 0);
+        if (result == 0)
+            continue;
+
+        for (uint32_t j = new_count; j < chain.count; j++) {
+            const uint32_t next = j + 1 < chain.count ? chain.clusters[j + 1] : FAT_CLUSTER_EOF;
+            fat32_write_entry_checked(fs, chain.clusters[j], next);
+        }
+        if (detached)
+            fat32_write_entry_checked(fs, chain.clusters[new_count - 1], chain.clusters[new_count]);
+        fat32_update_file_state(fs, node_data, old_first, old_size);
+        if (tail_original) {
+            fs->dev->write_blocks(fs->dev, cluster_to_lba(fs, tail_cluster), fs->sectors_per_cluster, tail_original);
+        }
+        free(tail_original);
+        free(tail_zeroed);
+        return result;
+    }
+
+    const uint32_t freed = chain.count - new_count;
+    if (freed != 0) {
+        uint32_t first_freed = chain.clusters[new_count];
+        for (uint32_t i = new_count + 1; i < chain.count; i++) {
+            if (chain.clusters[i] < first_freed)
+                first_freed = chain.clusters[i];
+        }
+        fs->next_free_cluster = first_freed;
+        if (fs->free_cluster_count != FAT32_FSINFO_UNKNOWN)
+            fs->free_cluster_count += freed;
+        fs->fsinfo_dirty = true;
+    }
+
+    node->inode_id = new_first;
+    node->size = size;
+    free(tail_original);
+    free(tail_zeroed);
+    return 0;
+}
+
 static int fat32_vfs_truncate(VNode *node, uint64_t size)
 {
-    if (node->is_dir || size != 0)
-        return -1;
+    if (!node || node->is_dir)
+        return -EISDIR;
+    if (size > UINT32_MAX)
+        return -EFBIG;
     auto *node_data = static_cast<FAT32Node *>(node->fs_data);
-    if (!node_data)
-        return -1;
+    if (!node_data || !node_data->fs || node->size > UINT32_MAX)
+        return -EIO;
     FAT32Filesystem *fs = node_data->fs;
 
     spinlock_acquire(&fs->lock);
-    fat32_free_chain(fs, (uint32_t)node->inode_id);
-    node->inode_id = 0;
-    node->size = 0;
-    uint32_t zero = 0;
-    dir_update_short_entry(fs, node_data, set_entry_cluster, &zero);
-    dir_update_short_entry(fs, node_data, set_entry_size, &zero);
+    if (size == node->size) {
+        spinlock_release(&fs->lock);
+        return 0;
+    }
+
+    FAT32FileChain chain = {};
+    int result = fat32_load_file_chain(fs, static_cast<uint32_t>(node->inode_id), &chain);
+    if (result == 0 && node->inode_id != 0) {
+        const uint32_t cluster_size = fs->bytes_per_sector * fs->sectors_per_cluster;
+        const uint64_t old_count = node->size / cluster_size + (node->size % cluster_size != 0);
+        if (chain.count < old_count)
+            result = -EIO; // the chain ends before the old logical EOF
+    }
+
+    if (result == 0) {
+        result = size > node->size ? fat32_truncate_grow(node, node_data, chain, size)
+                                   : fat32_truncate_shrink(node, node_data, chain, size);
+    }
+
+    free(chain.clusters);
     spinlock_release(&fs->lock);
-    return 0;
+    return result;
 }
 
 static void fat32_vfs_close(VNode *node)
@@ -1773,6 +2209,27 @@ VNode *fat32_get_root(FAT32Filesystem *fs)
     node_data->entry_start_index = 0;
     node_data->entry_count = 0;
     return vfs_create_vnode(fs->root_dir_cluster, 0, true, &fat32_dir_ops, node_data);
+}
+
+bool fat32_vnodes_same_file(const VNode *a, const VNode *b)
+{
+    if (a == b)
+        return true;
+    if (!a || !b || a->ops != &fat32_file_ops || b->ops != &fat32_file_ops)
+        return false;
+    const auto *a_data = static_cast<const FAT32Node *>(a->fs_data);
+    const auto *b_data = static_cast<const FAT32Node *>(b->fs_data);
+    if (!a_data || !b_data || a_data->fs != b_data->fs)
+        return false;
+
+    if (a_data->dir_cluster == b_data->dir_cluster && a_data->entry_start_index == b_data->entry_start_index &&
+        a_data->entry_count == b_data->entry_count) {
+        return true;
+    }
+    // Rename can change the directory coordinates of a newer lookup. FAT has
+    // no hard links, so a shared nonzero first cluster still identifies the
+    // same underlying file across that change.
+    return a->inode_id != 0 && a->inode_id == b->inode_id;
 }
 
 BlockDevice *fat32_vnode_device(VNode *node)

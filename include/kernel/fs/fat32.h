@@ -37,5 +37,9 @@ bool fat32_init(BlockDevice *dev, FAT32Filesystem *fs_out);
 
 VNode *fat32_get_root(FAT32Filesystem *fs);
 
+// FAT directory coordinates keep file identity stable when a zero-length file
+// acquires its first cluster, and distinguish different zero-length files.
+bool fat32_vnodes_same_file(const VNode *a, const VNode *b);
+
 // Returns the block device backing a FAT32 file vnode, or nullptr.
 BlockDevice *fat32_vnode_device(VNode *node);
