@@ -179,6 +179,12 @@ struct Process
     bool thread_detached; // detached at exit: routes to the kernel-zombie auto-reap
     bool timed_wake;      // woken by the deadline walker (futex timeouts)
 
+    // ITIMER_REAL, shared by every member of the thread group. Deadlines use
+    // timekeeping_monotonic_ns(); zero disarms. Fork starts with no timer,
+    // thread creation copies the group's current state, and exec preserves it.
+    uint64_t real_timer_deadline_ns;
+    uint64_t real_timer_interval_ns;
+
     // Permanent kernel service (e.g. UsbService): runs for the lifetime of
     // the system and never exits. The debug teardown audit exempts it from
     // the "every boot-created kernel task must exit" leak check.

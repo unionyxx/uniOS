@@ -11,6 +11,8 @@ namespace {
 
 constexpr uint64_t kNsPerSecond = 1000000000ULL;
 constexpr uint64_t kNsPerMillisecond = 1000000ULL;
+constexpr uint64_t kNsPerMicrosecond = 1000ULL;
+uint64_t g_real_timer_next_ns = UINT64_MAX;
 
 template <typename T>
 [[nodiscard]] bool read_user(T *out, const T *ptr)
@@ -38,6 +40,66 @@ void split_ns(uint64_t ns, struct timespec *out)
 {
     out->tv_sec = static_cast<time_t>(ns / kNsPerSecond);
     out->tv_nsec = static_cast<long>(ns % kNsPerSecond);
+}
+
+[[nodiscard]] bool timeval_to_ns(const struct timeval &value, uint64_t *out)
+{
+    if (value.tv_sec < 0 || value.tv_usec < 0 || value.tv_usec >= 1000000)
+        return false;
+    const uint64_t sec = static_cast<uint64_t>(value.tv_sec);
+    const uint64_t usec = static_cast<uint64_t>(value.tv_usec);
+    if (sec > (UINT64_MAX - usec * kNsPerMicrosecond) / kNsPerSecond)
+        return false;
+    *out = sec * kNsPerSecond + usec * kNsPerMicrosecond;
+    return true;
+}
+
+void ns_to_timeval(uint64_t ns, struct timeval *out, bool round_up)
+{
+    out->tv_sec = static_cast<time_t>(ns / kNsPerSecond);
+    uint64_t remainder = ns % kNsPerSecond;
+    if (round_up && remainder % kNsPerMicrosecond != 0) {
+        remainder += kNsPerMicrosecond - remainder % kNsPerMicrosecond;
+        if (remainder == kNsPerSecond) {
+            out->tv_sec++;
+            remainder = 0;
+        }
+    }
+    out->tv_usec = static_cast<suseconds_t>(remainder / kNsPerMicrosecond);
+}
+
+void current_real_timer(const Process *p, uint64_t now_ns, struct itimerval *out)
+{
+    const uint64_t deadline = __atomic_load_n(&p->real_timer_deadline_ns, __ATOMIC_ACQUIRE);
+    const uint64_t interval = __atomic_load_n(&p->real_timer_interval_ns, __ATOMIC_ACQUIRE);
+    const uint64_t remaining = deadline > now_ns ? deadline - now_ns : 0;
+    ns_to_timeval(interval, &out->it_interval, false);
+    ns_to_timeval(remaining, &out->it_value, true);
+}
+
+void recompute_real_timer_next_locked()
+{
+    uint64_t next = UINT64_MAX;
+    Process *scan = scheduler_get_process_list();
+    if (scan) {
+        do {
+            const uint64_t deadline = scan->real_timer_deadline_ns;
+            if (scan->state != ProcessState_Zombie && deadline != 0 && deadline < next)
+                next = deadline;
+            scan = scan->next;
+        } while (scan != scheduler_get_process_list());
+    }
+    __atomic_store_n(&g_real_timer_next_ns, next, __ATOMIC_RELEASE);
+}
+
+[[nodiscard]] uint64_t following_period(uint64_t deadline, uint64_t interval, uint64_t now_ns)
+{
+    if (interval == 0)
+        return 0;
+    const uint64_t periods = (now_ns - deadline) / interval + 1;
+    if (periods > (UINT64_MAX - deadline) / interval)
+        return UINT64_MAX;
+    return deadline + periods * interval;
 }
 
 } // namespace
@@ -84,6 +146,111 @@ void split_ns(uint64_t ns, struct timespec *out)
             return -EFAULT;
     }
     return 0;
+}
+
+[[nodiscard]] int64_t sys_getitimer(int which, struct itimerval *value)
+{
+    if (which != ITIMER_REAL)
+        return (which == ITIMER_VIRTUAL || which == ITIMER_PROF) ? -ENOSYS : -EINVAL;
+    if (!value)
+        return -EFAULT;
+
+    Process *p = process_get_current();
+    if (!p)
+        return -EPERM;
+    struct itimerval out = {};
+    current_real_timer(p, timekeeping_monotonic_ns(), &out);
+    return write_user(value, out) ? 0 : -EFAULT;
+}
+
+[[nodiscard]] int64_t sys_setitimer(int which, const struct itimerval *value, struct itimerval *old_value)
+{
+    if (which != ITIMER_REAL)
+        return (which == ITIMER_VIRTUAL || which == ITIMER_PROF) ? -ENOSYS : -EINVAL;
+    if (!value)
+        return -EFAULT;
+
+    struct itimerval requested = {};
+    if (!read_user(&requested, value))
+        return -EFAULT;
+    uint64_t interval_ns = 0;
+    uint64_t value_ns = 0;
+    if (!timeval_to_ns(requested.it_interval, &interval_ns) || !timeval_to_ns(requested.it_value, &value_ns))
+        return -EINVAL;
+
+    Process *p = process_get_current();
+    if (!p)
+        return -EPERM;
+    const uint64_t now_ns = timekeeping_monotonic_ns();
+    struct itimerval previous = {};
+    current_real_timer(p, now_ns, &previous);
+    if (old_value && !write_user(old_value, previous))
+        return -EFAULT;
+
+    uint64_t deadline_ns = 0;
+    if (value_ns != 0)
+        deadline_ns = value_ns > UINT64_MAX - now_ns ? UINT64_MAX : now_ns + value_ns;
+
+    const uint64_t flags = scheduler_big_lock_irqsave();
+    Process *scan = scheduler_get_process_list();
+    if (scan) {
+        do {
+            if (scan->leader_pid == p->leader_pid) {
+                __atomic_store_n(&scan->real_timer_interval_ns, interval_ns, __ATOMIC_RELEASE);
+                __atomic_store_n(&scan->real_timer_deadline_ns, deadline_ns, __ATOMIC_RELEASE);
+            }
+            scan = scan->next;
+        } while (scan != scheduler_get_process_list());
+    }
+    recompute_real_timer_next_locked();
+    scheduler_big_unlock_irqrestore(flags);
+    if (deadline_ns != 0)
+        scheduler_notify_idle_cpus();
+    return 0;
+}
+
+void posix_time_expire_real_timers()
+{
+    if (__atomic_load_n(&g_real_timer_next_ns, __ATOMIC_ACQUIRE) == UINT64_MAX)
+        return;
+    const uint64_t now_ns = timekeeping_monotonic_ns();
+    if (now_ns < __atomic_load_n(&g_real_timer_next_ns, __ATOMIC_ACQUIRE))
+        return;
+
+    uint64_t next = UINT64_MAX;
+    Process *scan = scheduler_get_process_list();
+    if (scan) {
+        Process *const first = scan;
+        do {
+            Process *member = scan;
+            scan = scan->next;
+            const uint64_t deadline = member->real_timer_deadline_ns;
+            if (member->state == ProcessState_Zombie || deadline == 0)
+                continue;
+            if (deadline > now_ns) {
+                if (deadline < next)
+                    next = deadline;
+                continue;
+            }
+
+            const uint64_t group = member->leader_pid;
+            const uint64_t next_deadline = following_period(deadline, member->real_timer_interval_ns, now_ns);
+            Process *update = first;
+            do {
+                if (update->leader_pid == group) {
+                    update->real_timer_deadline_ns = next_deadline;
+                    if (next_deadline == 0)
+                        update->real_timer_interval_ns = 0;
+                }
+                update = update->next;
+            } while (update != first);
+            if (next_deadline != 0 && next_deadline < next)
+                next = next_deadline;
+
+            signal_send_locked(signal_group_target_locked(group, SIGALRM), SIGALRM);
+        } while (scan != first);
+    }
+    __atomic_store_n(&g_real_timer_next_ns, next, __ATOMIC_RELEASE);
 }
 
 [[nodiscard]] int64_t sys_nanosleep(const struct timespec *req, struct timespec *rem)

@@ -22,6 +22,8 @@
 #define SYS_GETPID 39
 #define SYS_GETTIMEOFDAY 96
 #define SYS_CLOCK_GETTIME 304
+#define SYS_GETITIMER 305
+#define SYS_SETITIMER 306
 
 /* Sockets: Linux x86-64 numbers. A socket is a file descriptor. */
 #define SYS_SOCKET 41

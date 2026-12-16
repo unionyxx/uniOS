@@ -15,6 +15,7 @@
 #include <kernel/scheduler.h>
 #include <kernel/signal.h>
 #include <kernel/sync/spinlock.h>
+#include <kernel/time/posix_time.h>
 #include <kernel/time/timer.h>
 #include <kernel/tls.h>
 #include <kernel/user_ptr.h>
@@ -944,6 +945,7 @@ static void scheduler_schedule_internal(uint32_t elapsed_jiffies = 0)
     // Futex and epoll timeouts: their wait queues have no native timeout,
     // so the tick path here enforces them through the timed-wait registry.
     wake_expired_timed_waits(now);
+    posix_time_expire_real_timers();
 
     if (cur->state == ProcessState_Running) {
         uint32_t max_slice = (cur->priority == 0) ? 5 : (cur->priority == 1) ? 20 : 50;
@@ -2780,6 +2782,8 @@ static void thread_create_unwind(Process *thread)
     thread->parent_pid = create_detached ? 0 : parent->pid;
     thread->execed = parent->execed;
     thread->thread_detached = create_detached;
+    thread->real_timer_deadline_ns = parent->real_timer_deadline_ns;
+    thread->real_timer_interval_ns = parent->real_timer_interval_ns;
     signal_inherit(thread, parent, false);
     thread->user_stack_lo = stack_lo;
     thread->user_stack_size = stack_size;

@@ -143,6 +143,8 @@ Socket handles are not file descriptors: handle = `kind << 12 | index`. See [Net
 | 35 | `SYS_NANOSLEEP` | Sleep for a timespec; `-EINTR` with the remaining time, never restarted by `SA_RESTART` |
 | 96 | `SYS_GETTIMEOFDAY` | UTC timeval; obsolete timezone output is zero |
 | 304 | `SYS_CLOCK_GETTIME` | Realtime or monotonic timespec |
+| 305 | `SYS_GETITIMER` | Read the thread group's `ITIMER_REAL` remaining time and interval |
+| 306 | `SYS_SETITIMER` | Arm, reprogram, or cancel `ITIMER_REAL`, returning the previous timer |
 | 201 | `SYS_GETTIME` | Local wall clock: RTC + NTP offset + display zone (see [Time](time.md)) |
 | 299 | `SYS_SET_TIME` | Discipline UTC from an NTP epoch (seconds since 1970; accepted range 2000..2100, else `-22` EINVAL) |
 | 300 | `SYS_SET_TIMEZONE` | Display zone offset in minutes (-840..840, else `-22` EINVAL) |

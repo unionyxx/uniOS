@@ -1837,6 +1837,86 @@ static void record_time_signal(int sig)
     g_time_signal_count++;
 }
 
+static volatile int g_alarm_signal_count;
+
+static void record_alarm_signal(int sig)
+{
+    (void)sig;
+    g_alarm_signal_count++;
+}
+
+static bool scenario_itimer(void)
+{
+    bool ok = false;
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = record_alarm_signal;
+    g_alarm_signal_count = 0;
+    if (sigaction(SIGALRM, &sa, NULL) != 0)
+        return false;
+
+    struct itimerval current = {0};
+    errno = 0;
+    if (getitimer(ITIMER_VIRTUAL, &current) != -1 || errno != ENOSYS) {
+        LOG_ERROR(LOG_SCOPE, "scenario time: unsupported CPU timer did not report ENOSYS", 0);
+        return false;
+    }
+
+    const struct itimerval once = {.it_interval = {0, 0}, .it_value = {0, 30000}};
+    struct itimerval previous = {0};
+    if (setitimer(ITIMER_REAL, &once, &previous) != 0 || previous.it_value.tv_sec != 0 ||
+        previous.it_value.tv_usec != 0 || getitimer(ITIMER_REAL, &current) != 0 || current.it_value.tv_sec != 0 ||
+        current.it_value.tv_usec < 0 || current.it_value.tv_usec > 30000) {
+        LOG_ERROR(LOG_SCOPE, "scenario time: one-shot timer setup failed, errno %d", errno);
+        goto out;
+    }
+
+    errno = 0;
+    if (pause() != -1 || errno != EINTR || g_alarm_signal_count != 1) {
+        LOG_ERROR(LOG_SCOPE, "scenario time: one-shot timer did not interrupt pause, signals %d", g_alarm_signal_count);
+        goto out;
+    }
+
+    const struct itimerval periodic = {.it_interval = {0, 20000}, .it_value = {0, 20000}};
+    if (setitimer(ITIMER_REAL, &periodic, NULL) != 0)
+        goto out;
+    for (int expected = 2; expected <= 3; expected++) {
+        errno = 0;
+        if (pause() != -1 || errno != EINTR || g_alarm_signal_count != expected) {
+            LOG_ERROR(LOG_SCOPE, "scenario time: periodic timer stopped at %d signals", g_alarm_signal_count);
+            goto out;
+        }
+    }
+
+    const struct itimerval disabled = {0};
+    if (setitimer(ITIMER_REAL, &disabled, NULL) != 0 || getitimer(ITIMER_REAL, &current) != 0 ||
+        current.it_interval.tv_sec != 0 || current.it_interval.tv_usec != 0 || current.it_value.tv_sec != 0 ||
+        current.it_value.tv_usec != 0) {
+        LOG_ERROR(LOG_SCOPE, "scenario time: timer cancellation failed", 0);
+        goto out;
+    }
+
+    if (alarm(2) != 0) {
+        LOG_ERROR(LOG_SCOPE, "scenario time: alarm unexpectedly replaced a live timer", 0);
+        goto out;
+    }
+    const unsigned int remaining = alarm(0);
+    const struct timespec settle = {0, 30000000};
+    if (remaining < 1 || remaining > 2 || nanosleep(&settle, NULL) != 0 || g_alarm_signal_count != 3) {
+        LOG_ERROR(LOG_SCOPE, "scenario time: alarm cancellation or rounding failed, remaining %u signals %d", remaining,
+                  g_alarm_signal_count);
+        goto out;
+    }
+
+    ok = true;
+out:
+    {
+        const struct itimerval disabled = {0};
+        (void)setitimer(ITIMER_REAL, &disabled, NULL);
+    }
+    return ok;
+}
+
 static bool scenario_time(void)
 {
     struct timespec mono_start = {0}, mono_end = {0}, realtime = {0};
@@ -1907,7 +1987,7 @@ static bool scenario_time(void)
                   g_time_signal_count);
         return false;
     }
-    return true;
+    return scenario_itimer();
 }
 
 /* ---- pty: master/slave streams and the line discipline. ----------------- */

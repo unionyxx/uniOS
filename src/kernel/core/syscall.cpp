@@ -2327,6 +2327,12 @@ extern "C" uint64_t syscall_handler(uint64_t syscall_num, uint64_t arg1, uint64_
         case SYS_CLOCK_GETTIME:
             return static_cast<uint64_t>(
                 sys_clock_gettime(static_cast<int>(arg1), reinterpret_cast<struct timespec *>(arg2)));
+        case SYS_GETITIMER:
+            return static_cast<uint64_t>(sys_getitimer(static_cast<int>(arg1), reinterpret_cast<struct itimerval *>(arg2)));
+        case SYS_SETITIMER:
+            return static_cast<uint64_t>(sys_setitimer(static_cast<int>(arg1),
+                                                       reinterpret_cast<const struct itimerval *>(arg2),
+                                                       reinterpret_cast<struct itimerval *>(arg3)));
         case SYS_SETUID: {
             Process *p = process_get_current();
             if (!p || p->uid != 0)
