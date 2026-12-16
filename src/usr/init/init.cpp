@@ -13,6 +13,36 @@
 static constexpr const char *SYSTEM_CONFIG_PATH = "/data/SYSTEM.CFG";
 static constexpr const char *SYSTEM_BOOTSTRAP_CONFIG_PATH = "/etc/system.conf";
 
+struct RecoveryBackoff
+{
+    uint32_t delay_ms = 250;
+    uint64_t last_restart_ms = 0;
+};
+
+static RecoveryBackoff g_desktop_recovery;
+static RecoveryBackoff g_menubar_recovery;
+static RecoveryBackoff g_dock_recovery;
+
+static void recovery_note_attempt(RecoveryBackoff &recovery)
+{
+    recovery.last_restart_ms = get_ticks();
+}
+
+static uint32_t recovery_next_delay(RecoveryBackoff &recovery)
+{
+    recovery_note_attempt(recovery);
+    const uint32_t delay = recovery.delay_ms;
+    if (recovery.delay_ms < 4000)
+        recovery.delay_ms *= 2;
+    return delay;
+}
+
+static void recovery_settle_if_stable(RecoveryBackoff &recovery)
+{
+    if (recovery.last_restart_ms != 0 && get_ticks() - recovery.last_restart_ms >= 30000)
+        recovery.delay_ms = 250;
+}
+
 static bool load_system_config(char *out, size_t out_size)
 {
     const char *candidates[] = {SYSTEM_CONFIG_PATH, SYSTEM_BOOTSTRAP_CONFIG_PATH};
@@ -88,11 +118,14 @@ static bool start_desktop(int &wm_pid, int &menubar_pid, int &dock_pid)
 
 static void start_desktop_until_ready(int &wm_pid, int &menubar_pid, int &dock_pid)
 {
+    recovery_note_attempt(g_desktop_recovery);
     while (!start_desktop(wm_pid, menubar_pid, dock_pid)) {
         terminate_child(menubar_pid, "menubar");
         terminate_child(dock_pid, "dock");
         terminate_child(wm_pid, "window manager");
-        sleep_ms(250);
+        const uint32_t delay = recovery_next_delay(g_desktop_recovery);
+        LOG_WARN("init", "desktop restart failed; retrying in %u ms", delay);
+        sleep_ms(delay);
     }
 }
 
@@ -153,17 +186,27 @@ extern "C" int main(int argc, char **argv)
             wm_pid = -1;
             terminate_child(menubar_pid, "menubar");
             terminate_child(dock_pid, "dock");
+            const uint32_t delay = recovery_next_delay(g_desktop_recovery);
+            LOG_WARN("init", "desktop retry in %u ms", delay);
+            sleep_ms(delay);
             start_desktop_until_ready(wm_pid, menubar_pid, dock_pid);
         } else if (pid == menubar_pid) {
-            LOG_WARN("init", "menubar exited with status %d; restarting", WEXITSTATUS(status));
+            const uint32_t delay = recovery_next_delay(g_menubar_recovery);
+            LOG_WARN("init", "menubar exited with status %d; restarting in %u ms", WEXITSTATUS(status), delay);
+            sleep_ms(delay);
             menubar_pid = spawn_process("menubar", "/bin/menubar.elf");
         } else if (pid == dock_pid) {
-            LOG_WARN("init", "dock exited with status %d; restarting", WEXITSTATUS(status));
+            const uint32_t delay = recovery_next_delay(g_dock_recovery);
+            LOG_WARN("init", "dock exited with status %d; restarting in %u ms", WEXITSTATUS(status), delay);
+            sleep_ms(delay);
             dock_pid = spawn_process("dock", "/bin/dock.elf");
         } else {
             LOG_INFO("init", "child pid %d exited with status %d", pid, WEXITSTATUS(status));
         }
 
+        recovery_settle_if_stable(g_desktop_recovery);
+        recovery_settle_if_stable(g_menubar_recovery);
+        recovery_settle_if_stable(g_dock_recovery);
         sleep_ms(50);
     }
 

@@ -12,7 +12,8 @@ Startup order:
 4. Read `SYSTEM.CFG`: apply the configured display zone (`time_apply_config_timezone`) so the first desktop frames show local time, optionally spawn the terminal (`launch_terminal_on_boot`), and always spawn `/bin/timesync.elf`.
 5. Supervision loop on `waitpid(-1)`:
    - WM exits → menubar and dock are terminated and the whole desktop restarts (retries with backoff, killing partial children on failure).
-   - Menubar or dock exit → respawned individually.
+   - Menubar or dock exit → respawned individually with the same bounded backoff policy.
+   - Retry delays start at 250 ms, double on each failure up to 4 seconds, and return to 250 ms after 30 seconds stable. Startup retries and whole-desktop restarts share the desktop recovery state, so immediate crash loops cannot bypass the cap.
    - Other children are logged.
 
 ## Menubar
