@@ -1,41 +1,49 @@
-<!-- Music note glyph adapted from "Music note" by Solar Icons, CC Attribution.
-     Source: https://www.svgrepo.com/svg/526059/music-note/
-     Author: https://www.figma.com/community/file/1166831539721848736
-     License: https://www.svgrepo.com/page/licensing/#CC%20Attribution
-     Adaptation: beam thinned to the icon family stroke weight; scaled and centered. -->
-<svg width="256" height="256" viewBox="0 0 256 256" fill="none" xmlns="http://www.w3.org/2000/svg">
-<g clip-path="url(#clip0)">
-<mask id="mask0" style="mask-type:luminance" maskUnits="userSpaceOnUse" x="0" y="0" width="256" height="256">
-<path d="M192 0H64C28.6538 0 0 28.6538 0 64V192C0 227.346 28.6538 256 64 256H192C227.346 256 256 227.346 256 192V64C256 28.6538 227.346 0 192 0Z" fill="white"/>
-</mask>
-<g mask="url(#mask0)">
-<path d="M192 0H64C28.6538 0 0 28.6538 0 64V192C0 227.346 28.6538 256 64 256H192C227.346 256 256 227.346 256 192V64C256 28.6538 227.346 0 192 0Z" fill="url(#bg_grad)"/>
-<path d="M192 0H64C28.6538 0 0 28.6538 0 64V192C0 227.346 28.6538 256 64 256H192C227.346 256 256 227.346 256 192V64C256 28.6538 227.346 0 192 0Z" fill="url(#overlay_grad)"/>
-<path d="M192 1.5H64C29.4822 1.5 1.5 29.4822 1.5 64V192C1.5 226.518 29.4822 254.5 64 254.5H192C226.518 254.5 254.5 226.518 254.5 192V64C254.5 29.4822 226.518 1.5 192 1.5Z" stroke="white" stroke-opacity="0.2" stroke-width="3"/>
-<g opacity="0.36" filter="url(#note_blur)">
-<path d="M10.0909 10.4129L19.3636 7.08087V14.1707C18.8126 13.8538 18.1574 13.67 17.4545 13.67C15.4964 13.67 13.9091 15.096 13.9091 16.855C13.9091 18.614 15.4964 20.04 17.4545 20.04C19.4126 20.04 21 18.614 21 16.855C21 16.855 21 16.8551 21 16.855L21 7.49236C21 6.37238 21 5.4331 20.9123 4.68472C20.8999 4.57895 20.8852 4.4738 20.869 4.37569C20.7845 3.86441 20.6352 3.38745 20.347 2.98917C20.2028 2.79002 20.024 2.61055 19.8012 2.45628C19.7594 2.42736 19.716 2.39932 19.6711 2.3722L19.6621 2.36679C18.8906 1.90553 18.0233 1.93852 17.1298 2.14305C16.2657 2.34086 15.1944 2.74368 13.8808 3.23763L11.5963 4.09656C10.9806 4.32806 10.4589 4.52419 10.0494 4.72734C9.61376 4.94348 9.23849 5.1984 8.95707 5.57828C8.67564 5.95817 8.55876 6.36756 8.50501 6.81203C8.4545 7.22978 8.45452 7.7378 8.45455 8.33743V16.1307C7.90347 15.8138 7.24835 15.63 6.54545 15.63C4.58735 15.63 3 17.056 3 18.815C3 20.574 4.58735 22 6.54545 22C8.50355 22 10.0909 20.574 10.0909 18.815C10.0909 18.815 10.0909 18.8151 10.0909 18.815L10.0909 10.4129Z" transform="translate(39.29 47.29) scale(7.4)" fill="#02040A"/>
-</g>
-<g opacity="0.96">
-<path d="M10.0909 10.4129L19.3636 7.08087V14.1707C18.8126 13.8538 18.1574 13.67 17.4545 13.67C15.4964 13.67 13.9091 15.096 13.9091 16.855C13.9091 18.614 15.4964 20.04 17.4545 20.04C19.4126 20.04 21 18.614 21 16.855C21 16.855 21 16.8551 21 16.855L21 7.49236C21 6.37238 21 5.4331 20.9123 4.68472C20.8999 4.57895 20.8852 4.4738 20.869 4.37569C20.7845 3.86441 20.6352 3.38745 20.347 2.98917C20.2028 2.79002 20.024 2.61055 19.8012 2.45628C19.7594 2.42736 19.716 2.39932 19.6711 2.3722L19.6621 2.36679C18.8906 1.90553 18.0233 1.93852 17.1298 2.14305C16.2657 2.34086 15.1944 2.74368 13.8808 3.23763L11.5963 4.09656C10.9806 4.32806 10.4589 4.52419 10.0494 4.72734C9.61376 4.94348 9.23849 5.1984 8.95707 5.57828C8.67564 5.95817 8.55876 6.36756 8.50501 6.81203C8.4545 7.22978 8.45452 7.7378 8.45455 8.33743V16.1307C7.90347 15.8138 7.24835 15.63 6.54545 15.63C4.58735 15.63 3 17.056 3 18.815C3 20.574 4.58735 22 6.54545 22C8.50355 22 10.0909 20.574 10.0909 18.815C10.0909 18.815 10.0909 18.8151 10.0909 18.815L10.0909 10.4129Z" transform="translate(39.29 39.29) scale(7.4)" fill="white"/>
-</g>
-</g>
-</g>
-<defs>
-<filter id="note_blur" x="0" y="0" width="256" height="256" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
-<feGaussianBlur stdDeviation="14"/>
-</filter>
-<linearGradient id="bg_grad" x1="128" y1="0" x2="128" y2="256" gradientUnits="userSpaceOnUse">
-<stop stop-color="#818CF8"/>
-<stop offset="0.54" stop-color="#4F46E5"/>
-<stop offset="1" stop-color="#3730A3"/>
-</linearGradient>
-<linearGradient id="overlay_grad" x1="128" y1="0" x2="128" y2="256" gradientUnits="userSpaceOnUse">
-<stop stop-color="white" stop-opacity="0.14"/>
-<stop offset="0.3" stop-color="white" stop-opacity="0.03"/>
-<stop offset="1" stop-color="#312E81" stop-opacity="0.14"/>
-</linearGradient>
-<clipPath id="clip0">
-<rect width="256" height="256" fill="white"/>
-</clipPath>
-</defs>
+<svg width="256" height="256" viewBox="0 0 256 256" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <clipPath id="icon-clip">
+      <rect width="256" height="256" rx="66"/>
+    </clipPath>
+    <linearGradient id="background" x1="112" y1="0" x2="144" y2="256" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#7474EE"/>
+      <stop offset="0.48" stop-color="#574BCE"/>
+      <stop offset="1" stop-color="#392CAE"/>
+    </linearGradient>
+    <radialGradient id="bg-sheen" cx="128" cy="0" r="180" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFFFFF" stop-opacity="0.14"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="edge" x1="128" y1="0" x2="128" y2="256" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#E4E4FF" stop-opacity="0.5"/>
+      <stop offset="0.48" stop-color="#C3C5FF" stop-opacity="0.16"/>
+      <stop offset="1" stop-color="#1E1172" stop-opacity="0.52"/>
+    </linearGradient>
+    <linearGradient id="note-fill" x1="114" y1="50" x2="144" y2="205" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFFFFF"/>
+      <stop offset="0.45" stop-color="#F2F3FF"/>
+      <stop offset="1" stop-color="#D4D5F3"/>
+    </linearGradient>
+    <linearGradient id="note-edge" x1="128" y1="50" x2="128" y2="205" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFFFFF" stop-opacity="0.94"/>
+      <stop offset="0.55" stop-color="#F4F5FF" stop-opacity="0.55"/>
+      <stop offset="1" stop-color="#EAE8FF" stop-opacity="0.72"/>
+    </linearGradient>
+    <radialGradient id="ground-shadow" cx="50%" cy="50%" r="50%">
+      <stop stop-color="#1A0E58" stop-opacity="0.52"/>
+      <stop offset="0.58" stop-color="#1A0E58" stop-opacity="0.24"/>
+      <stop offset="1" stop-color="#1A0E58" stop-opacity="0"/>
+    </radialGradient>
+    <filter id="note-shadow" x="0" y="0" width="256" height="256" filterUnits="userSpaceOnUse">
+      <feGaussianBlur stdDeviation="6.5"/>
+    </filter>
+    <path id="note-shape" d="M97 82C97 74.5 101.5 70 109 68.2L185 50.6C192.5 48.9 197 53 197 60.5V162C197 177.5 184.5 189 167.5 189C151.5 189 140 179.5 140 166.5C140 153 152 143.5 168 143.5C173.5 143.5 178.5 144.6 182.5 146.6V89.5C182.5 85.8 180.2 84.4 176.6 85.2L116.4 99.1C113.2 99.8 111.5 101.8 111.5 105.2V178C111.5 193.5 99 205 82 205C66 205 54.5 195.5 54.5 182.5C54.5 169 66.5 159.5 82.5 159.5C88 159.5 93 160.6 97 162.6V82Z"/>
+  </defs>
+  <g clip-path="url(#icon-clip)">
+    <rect width="256" height="256" fill="url(#background)"/>
+    <rect width="256" height="256" fill="url(#bg-sheen)"/>
+    <ellipse cx="83" cy="203" rx="36" ry="13" fill="url(#ground-shadow)"/>
+    <ellipse cx="168" cy="187" rx="36" ry="13" fill="url(#ground-shadow)"/>
+    <use href="#note-shape" transform="translate(0 7)" fill="#1A0E58" fill-opacity="0.48" filter="url(#note-shadow)"/>
+    <use href="#note-shape" fill="url(#note-fill)" stroke="url(#note-edge)" stroke-width="2.2" stroke-linejoin="round"/>
+    <rect x="1.25" y="1.25" width="253.5" height="253.5" rx="64.75" fill="none" stroke="url(#edge)" stroke-width="2.5"/>
+  </g>
 </svg>

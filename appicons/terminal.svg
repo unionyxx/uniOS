@@ -1,40 +1,54 @@
-<svg width="256" height="256" viewBox="0 0 256 256" fill="none" xmlns="http://www.w3.org/2000/svg">
-<g clip-path="url(#clip0)">
-<mask id="mask0" style="mask-type:luminance" maskUnits="userSpaceOnUse" x="0" y="0" width="256" height="256">
-<path d="M192 0H64C28.6538 0 0 28.6538 0 64V192C0 227.346 28.6538 256 64 256H192C227.346 256 256 227.346 256 192V64C256 28.6538 227.346 0 192 0Z" fill="white"/>
-</mask>
-<g mask="url(#mask0)">
-<path d="M192 0H64C28.6538 0 0 28.6538 0 64V192C0 227.346 28.6538 256 64 256H192C227.346 256 256 227.346 256 192V64C256 28.6538 227.346 0 192 0Z" fill="url(#bg_grad)"/>
-<path d="M192 0H64C28.6538 0 0 28.6538 0 64V192C0 227.346 28.6538 256 64 256H192C227.346 256 256 227.346 256 192V64C256 28.6538 227.346 0 192 0Z" fill="url(#overlay_grad)"/>
-<path d="M192 1.5H64C29.4822 1.5 1.5 29.4822 1.5 64V192C1.5 226.518 29.4822 254.5 64 254.5H192C226.518 254.5 254.5 226.518 254.5 192V64C254.5 29.4822 226.518 1.5 192 1.5Z" stroke="white" stroke-opacity="0.2" stroke-width="3"/>
-<g filter="url(#shadow)">
-<path d="M72 84L132 128L72 172" stroke="white" stroke-opacity="0.96" stroke-width="18" stroke-linecap="round" stroke-linejoin="round"/>
-<path d="M150 172H184" stroke="#7DD3FC" stroke-width="18" stroke-linecap="round"/>
-</g>
-</g>
-</g>
-<defs>
-<filter id="shadow" x="34" y="54" width="186" height="162" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
-<feFlood flood-opacity="0" result="bg"/>
-<feColorMatrix in="SourceAlpha" type="matrix" values="0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 127 0" result="hardAlpha"/>
-<feOffset dy="8"/>
-<feGaussianBlur stdDeviation="14"/>
-<feColorMatrix type="matrix" values="0 0 0 0 0.007843 0 0 0 0 0.015686 0 0 0 0 0.039216 0 0 0 0.36 0"/>
-<feBlend mode="normal" in2="bg" result="effect1_dropShadow"/>
-<feBlend mode="normal" in="SourceGraphic" in2="effect1_dropShadow" result="shape"/>
-</filter>
-<linearGradient id="bg_grad" x1="128" y1="0" x2="128" y2="256" gradientUnits="userSpaceOnUse">
-<stop stop-color="#334155"/>
-<stop offset="0.54" stop-color="#1E293B"/>
-<stop offset="1" stop-color="#0F172A"/>
-</linearGradient>
-<linearGradient id="overlay_grad" x1="128" y1="0" x2="128" y2="256" gradientUnits="userSpaceOnUse">
-<stop stop-color="white" stop-opacity="0.14"/>
-<stop offset="0.3" stop-color="white" stop-opacity="0.03"/>
-<stop offset="1" stop-color="#020617" stop-opacity="0.14"/>
-</linearGradient>
-<clipPath id="clip0">
-<rect width="256" height="256" fill="white"/>
-</clipPath>
-</defs>
+<svg width="256" height="256" viewBox="0 0 256 256" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <clipPath id="icon-clip">
+      <rect width="256" height="256" rx="66"/>
+    </clipPath>
+    <linearGradient id="background" x1="128" y1="0" x2="128" y2="256" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#1E201F"/>
+      <stop offset="0.48" stop-color="#121413"/>
+      <stop offset="1" stop-color="#070908"/>
+    </linearGradient>
+    <radialGradient id="bg-sheen" cx="128" cy="0" r="180" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFFFFF" stop-opacity="0.07"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="edge" x1="128" y1="0" x2="128" y2="256" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#DCE4E0" stop-opacity="0.34"/>
+      <stop offset="0.46" stop-color="#8C9691" stop-opacity="0.12"/>
+      <stop offset="1" stop-color="#000000" stop-opacity="0.72"/>
+    </linearGradient>
+    <linearGradient id="chevron" x1="76" y1="64" x2="92" y2="140" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFFFFF"/>
+      <stop offset="0.52" stop-color="#E5EAE7"/>
+      <stop offset="1" stop-color="#AAB2AD"/>
+    </linearGradient>
+    <linearGradient id="underscore" x1="148" y1="147" x2="148" y2="158.5" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#79807C"/>
+      <stop offset="0.5" stop-color="#555C58"/>
+      <stop offset="1" stop-color="#353A37"/>
+    </linearGradient>
+    <linearGradient id="underscore-edge" x1="148" y1="147" x2="148" y2="158.5" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#B0B8B3" stop-opacity="0.72"/>
+      <stop offset="0.55" stop-color="#6F7772" stop-opacity="0.32"/>
+      <stop offset="1" stop-color="#101411" stop-opacity="0.88"/>
+    </linearGradient>
+    <filter id="prompt-shadow" x="0" y="0" width="256" height="256" filterUnits="userSpaceOnUse">
+      <feGaussianBlur stdDeviation="4"/>
+    </filter>
+    <filter id="chevron-glow" x="0" y="0" width="256" height="256" filterUnits="userSpaceOnUse">
+      <feGaussianBlur stdDeviation="6"/>
+    </filter>
+  </defs>
+  <g clip-path="url(#icon-clip)">
+    <rect width="256" height="256" fill="url(#background)"/>
+    <rect width="256" height="256" fill="url(#bg-sheen)"/>
+    <path d="M56 68L108 102L56 136" fill="none" stroke="#FFFFFF" stroke-opacity="0.08" stroke-width="14" stroke-linecap="round" stroke-linejoin="round" filter="url(#chevron-glow)"/>
+    <g filter="url(#prompt-shadow)">
+      <path d="M56 72L108 106L56 140" fill="none" stroke="#000000" stroke-opacity="0.68" stroke-width="12.5" stroke-linecap="round" stroke-linejoin="round"/>
+      <rect x="118" y="151" width="60" height="11.5" rx="4.5" fill="#000000" fill-opacity="0.68"/>
+    </g>
+    <path d="M56 68L108 102L56 136" fill="none" stroke="url(#chevron)" stroke-width="11.5" stroke-linecap="round" stroke-linejoin="round"/>
+    <rect x="118" y="147" width="60" height="11.5" rx="4.5" fill="url(#underscore)" stroke="url(#underscore-edge)" stroke-width="1.5"/>
+    <rect x="1.25" y="1.25" width="253.5" height="253.5" rx="64.75" fill="none" stroke="url(#edge)" stroke-width="2.5"/>
+  </g>
 </svg>

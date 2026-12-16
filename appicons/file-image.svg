@@ -1,45 +1,65 @@
-<svg width="256" height="256" viewBox="0 0 256 256" fill="none" xmlns="http://www.w3.org/2000/svg">
-<g clip-path="url(#clip0)">
-<g filter="url(#shadow)">
-<path d="M80 40H146L190 84V202C190 209.73 183.73 216 176 216H80C72.27 216 66 209.73 66 202V54C66 46.27 72.27 40 80 40Z" fill="url(#page_grad)"/>
-<path d="M80 40H146L190 84V202C190 209.73 183.73 216 176 216H80C72.27 216 66 209.73 66 202V54C66 46.27 72.27 40 80 40Z" stroke="white" stroke-opacity="0.5" stroke-width="2.5"/>
-<path d="M146 40L190 84H158C151.37 84 146 78.63 146 72V40Z" fill="url(#fold_grad)"/>
-<g clip-path="url(#photo_clip)">
-<rect x="84" y="104" width="88" height="80" fill="url(#sky_grad)"/>
-<circle cx="105" cy="125" r="9" fill="#FBBF24"/>
-<path d="M114 184L146 138L178 184Z" fill="#93C5FD"/>
-<path d="M76 184L112 142L148 184Z" fill="#3B82F6"/>
-</g>
-<rect x="84" y="104" width="88" height="80" rx="10" stroke="white" stroke-opacity="0.5" stroke-width="2.5"/>
-</g>
-</g>
-<defs>
-<filter id="shadow" x="16" y="0" width="224" height="256" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
-<feFlood flood-opacity="0" result="bg"/>
-<feColorMatrix in="SourceAlpha" type="matrix" values="0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 127 0" result="hardAlpha"/>
-<feOffset dy="8"/>
-<feGaussianBlur stdDeviation="14"/>
-<feColorMatrix type="matrix" values="0 0 0 0 0.007843 0 0 0 0 0.015686 0 0 0 0 0.039216 0 0 0 0.28 0"/>
-<feBlend mode="normal" in2="bg" result="effect1_dropShadow"/>
-<feBlend mode="normal" in="SourceGraphic" in2="effect1_dropShadow" result="shape"/>
-</filter>
-<linearGradient id="page_grad" x1="128" y1="40" x2="128" y2="216" gradientUnits="userSpaceOnUse">
-<stop stop-color="#FBFCFE"/>
-<stop offset="1" stop-color="#E2E8F0"/>
-</linearGradient>
-<linearGradient id="fold_grad" x1="168" y1="40" x2="168" y2="84" gradientUnits="userSpaceOnUse">
-<stop stop-color="#E8EEF6"/>
-<stop offset="1" stop-color="#C8D4E3"/>
-</linearGradient>
-<linearGradient id="sky_grad" x1="128" y1="104" x2="128" y2="184" gradientUnits="userSpaceOnUse">
-<stop stop-color="#DBEAFE"/>
-<stop offset="1" stop-color="#BFDBFE"/>
-</linearGradient>
-<clipPath id="photo_clip">
-<rect x="84" y="104" width="88" height="80" rx="10"/>
-</clipPath>
-<clipPath id="clip0">
-<rect width="256" height="256" fill="white"/>
-</clipPath>
-</defs>
+<svg width="256" height="256" viewBox="0 0 256 256" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <linearGradient id="page" x1="99" y1="14" x2="151" y2="242" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FCFDFE"/>
+      <stop offset="0.48" stop-color="#EDF2F7"/>
+      <stop offset="1" stop-color="#CBD7E4"/>
+    </linearGradient>
+    <linearGradient id="page-edge" x1="128" y1="14" x2="128" y2="242" gradientUnits="userSpaceOnUse">
+      <stop stop-color="white" stop-opacity="0.92"/>
+      <stop offset="0.55" stop-color="#E7F0F8" stop-opacity="0.68"/>
+      <stop offset="1" stop-color="#A4B7CA" stop-opacity="0.72"/>
+    </linearGradient>
+    <linearGradient id="fold" x1="164" y1="20" x2="197" y2="68" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#E8F0F8"/>
+      <stop offset="1" stop-color="#AEBFD1"/>
+    </linearGradient>
+    <linearGradient id="sky" x1="101" y1="96" x2="151" y2="212" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#8D4EE7"/>
+      <stop offset="0.52" stop-color="#7135C7"/>
+      <stop offset="1" stop-color="#4E1996"/>
+    </linearGradient>
+    <linearGradient id="sun" x1="153" y1="108" x2="164" y2="140" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFE69A"/>
+      <stop offset="1" stop-color="#FFAE4E"/>
+    </linearGradient>
+    <linearGradient id="small-mountain" x1="151" y1="141" x2="172" y2="212" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#C4ACF1"/>
+      <stop offset="1" stop-color="#8763C1"/>
+    </linearGradient>
+    <linearGradient id="large-mountain" x1="99" y1="137" x2="126" y2="212" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#E2D8FC"/>
+      <stop offset="0.48" stop-color="#C6B4E9"/>
+      <stop offset="1" stop-color="#9B77CC"/>
+    </linearGradient>
+    <radialGradient id="shadow-fade">
+      <stop stop-color="#13253A" stop-opacity="0.42"/>
+      <stop offset="0.58" stop-color="#13253A" stop-opacity="0.24"/>
+      <stop offset="1" stop-color="#13253A" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="landscape-shadow">
+      <stop stop-color="#290847" stop-opacity="0.58"/>
+      <stop offset="1" stop-color="#290847" stop-opacity="0"/>
+    </radialGradient>
+    <clipPath id="thumbnail-clip">
+      <rect x="68" y="96" width="120" height="116" rx="15"/>
+    </clipPath>
+    <path id="page-shape" d="M64 14H157L211 68V224C211 234 203 242 193 242H64C54 242 47 234 47 224V32C47 22 54 14 64 14Z"/>
+  </defs>
+  <g transform="translate(-1 0)">
+  <ellipse cx="128" cy="234" rx="94" ry="22" fill="url(#shadow-fade)"/>
+  <use href="#page-shape" fill="url(#page)"/>
+  <path d="M157 14L211 68H175C164 68 157 61 157 50V14Z" fill="url(#fold)" stroke="#F5F9FC" stroke-opacity="0.64" stroke-width="1.5" stroke-linejoin="round"/>
+  <path d="M158 17V50C158 60 165 66 175 66H207" fill="none" stroke="#8FA4B9" stroke-opacity="0.36" stroke-width="1.5"/>
+  <use href="#page-shape" fill="none" stroke="url(#page-edge)" stroke-width="2.5" stroke-linejoin="round"/>
+  <g clip-path="url(#thumbnail-clip)">
+    <rect x="68" y="96" width="120" height="116" fill="url(#sky)"/>
+    <ellipse cx="160" cy="130" rx="23" ry="24" fill="url(#landscape-shadow)"/>
+    <circle cx="160" cy="119" r="13" fill="url(#sun)" stroke="#FFE9BA" stroke-opacity="0.6" stroke-width="1.5"/>
+    <ellipse cx="128" cy="204" rx="68" ry="17" fill="url(#landscape-shadow)"/>
+    <path d="M163.59 158.62L177.75 185.53Q188 205 166 205H134Q112 205 125.82 187.88L150.46 157.34Q158 148 163.59 158.62Z" fill="url(#small-mountain)" stroke="#D8C7F4" stroke-opacity="0.36" stroke-width="1.5" stroke-linejoin="round"/>
+    <path d="M115.72 145.19L151.84 188.16Q166 205 144 205H92Q70 205 80.61 185.73L102.21 146.51Q108 136 115.72 145.19Z" fill="url(#large-mountain)" stroke="#EAE1FC" stroke-opacity="0.46" stroke-width="1.5" stroke-linejoin="round"/>
+  </g>
+  <rect x="68" y="96" width="120" height="116" rx="15" fill="none" stroke="#F1EEFF" stroke-opacity="0.65" stroke-width="2"/>
+  </g>
 </svg>

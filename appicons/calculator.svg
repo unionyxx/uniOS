@@ -1,49 +1,63 @@
-<svg width="256" height="256" viewBox="0 0 256 256" fill="none" xmlns="http://www.w3.org/2000/svg">
-<g clip-path="url(#clip0)">
-<mask id="mask0" style="mask-type:luminance" maskUnits="userSpaceOnUse" x="0" y="0" width="256" height="256">
-<path d="M192 0H64C28.6538 0 0 28.6538 0 64V192C0 227.346 28.6538 256 64 256H192C227.346 256 256 227.346 256 192V64C256 28.6538 227.346 0 192 0Z" fill="white"/>
-</mask>
-<g mask="url(#mask0)">
-<path d="M192 0H64C28.6538 0 0 28.6538 0 64V192C0 227.346 28.6538 256 64 256H192C227.346 256 256 227.346 256 192V64C256 28.6538 227.346 0 192 0Z" fill="url(#bg_grad)"/>
-<path d="M192 0H64C28.6538 0 0 28.6538 0 64V192C0 227.346 28.6538 256 64 256H192C227.346 256 256 227.346 256 192V64C256 28.6538 227.346 0 192 0Z" fill="url(#overlay_grad)"/>
-<path d="M192 1.5H64C29.4822 1.5 1.5 29.4822 1.5 64V192C1.5 226.518 29.4822 254.5 64 254.5H192C226.518 254.5 254.5 226.518 254.5 192V64C254.5 29.4822 226.518 1.5 192 1.5Z" stroke="white" stroke-opacity="0.2" stroke-width="3"/>
-<g filter="url(#shadow)">
-<path d="M172 34H84C67.4315 34 54 47.4315 54 64V192C54 208.569 67.4315 222 84 222H172C188.569 222 202 208.569 202 192V64C202 47.4315 188.569 34 172 34Z" fill="#3D4554"/>
-<path d="M172 34H84C67.4315 34 54 47.4315 54 64V192C54 208.569 67.4315 222 84 222H172C188.569 222 202 208.569 202 192V64C202 47.4315 188.569 34 172 34Z" stroke="white" stroke-opacity="0.15" stroke-width="2"/>
-<path d="M172 54H84C78.4772 54 74 58.4772 74 64V84C74 89.5228 78.4772 94 84 94H172C177.523 94 182 89.5228 182 84V64C182 58.4772 177.523 54 172 54Z" fill="#D8DEE8"/>
-<path d="M91 134C97.6274 134 103 128.627 103 122C103 115.373 97.6274 110 91 110C84.3726 110 79 115.373 79 122C79 128.627 84.3726 134 91 134Z" fill="#D8DEE8"/>
-<path d="M128 134C134.627 134 140 128.627 140 122C140 115.373 134.627 110 128 110C121.373 110 116 115.373 116 122C116 128.627 121.373 134 128 134Z" fill="#D8DEE8"/>
-<path d="M165 134C171.627 134 177 128.627 177 122C177 115.373 171.627 110 165 110C158.373 110 153 115.373 153 122C153 128.627 158.373 134 165 134Z" fill="#D8DEE8"/>
-<path d="M91 168C97.6274 168 103 162.627 103 156C103 149.373 97.6274 144 91 144C84.3726 144 79 149.373 79 156C79 162.627 84.3726 168 91 168Z" fill="#D8DEE8"/>
-<path d="M128 168C134.627 168 140 162.627 140 156C140 149.373 134.627 144 128 144C121.373 144 116 149.373 116 156C116 162.627 121.373 168 128 168Z" fill="#D8DEE8"/>
-<path d="M165 168C171.627 168 177 162.627 177 156C177 149.373 171.627 144 165 144C158.373 144 153 149.373 153 156C153 162.627 158.373 168 165 168Z" fill="#D8DEE8"/>
-<path d="M91 202C97.6274 202 103 196.627 103 190C103 183.373 97.6274 178 91 178C84.3726 178 79 183.373 79 190C79 196.627 84.3726 202 91 202Z" fill="#D8DEE8"/>
-<path d="M128 202C134.627 202 140 196.627 140 190C140 183.373 134.627 178 128 178C121.373 178 116 183.373 116 190C116 196.627 121.373 202 128 202Z" fill="#D8DEE8"/>
-<path d="M165 202C171.627 202 177 196.627 177 190C177 183.373 171.627 178 165 178C158.373 178 153 183.373 153 190C153 196.627 158.373 202 165 202Z" fill="#D8DEE8"/>
-</g>
-</g>
-</g>
-<defs>
-<filter id="shadow" x="0" y="0" width="256" height="256" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
-<feFlood flood-opacity="0" result="bg"/>
-<feColorMatrix in="SourceAlpha" type="matrix" values="0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 127 0" result="hardAlpha"/>
-<feOffset dy="8"/>
-<feGaussianBlur stdDeviation="14"/>
-<feColorMatrix type="matrix" values="0 0 0 0 0.007843 0 0 0 0 0.015686 0 0 0 0 0.039216 0 0 0 0.3 0"/>
-<feBlend mode="normal" in2="bg" result="effect1_dropShadow"/>
-<feBlend mode="normal" in="SourceGraphic" in2="effect1_dropShadow" result="shape"/>
-</filter>
-<linearGradient id="bg_grad" x1="128" y1="0" x2="128" y2="256" gradientUnits="userSpaceOnUse">
-<stop stop-color="#7C8A9D"/>
-<stop offset="1" stop-color="#515F74"/>
-</linearGradient>
-<linearGradient id="overlay_grad" x1="128" y1="0" x2="128" y2="256" gradientUnits="userSpaceOnUse">
-<stop stop-color="white" stop-opacity="0.14"/>
-<stop offset="0.3" stop-color="white" stop-opacity="0.03"/>
-<stop offset="1" stop-color="#334155" stop-opacity="0.14"/>
-</linearGradient>
-<clipPath id="clip0">
-<rect width="256" height="256" fill="white"/>
-</clipPath>
-</defs>
+<svg width="256" height="256" viewBox="0 0 256 256" xmlns="http://www.w3.org/2000/svg">
+  <defs>
+    <clipPath id="icon-clip">
+      <rect width="256" height="256" rx="66"/>
+    </clipPath>
+    <linearGradient id="top-left" x1="36" y1="0" x2="92" y2="128" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#647078"/>
+      <stop offset="1" stop-color="#47535C"/>
+    </linearGradient>
+    <linearGradient id="top-right" x1="158" y1="0" x2="214" y2="128" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#6F7B83"/>
+      <stop offset="1" stop-color="#505C65"/>
+    </linearGradient>
+    <linearGradient id="bottom-left" x1="36" y1="128" x2="92" y2="256" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#47545D"/>
+      <stop offset="1" stop-color="#2A363E"/>
+    </linearGradient>
+    <linearGradient id="equals-panel" x1="158" y1="128" x2="214" y2="256" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFBE6B"/>
+      <stop offset="0.52" stop-color="#FFA14D"/>
+      <stop offset="1" stop-color="#F07B34"/>
+    </linearGradient>
+    <radialGradient id="bg-sheen" cx="128" cy="0" r="185" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFFFFF" stop-opacity="0.1"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="edge" x1="128" y1="0" x2="128" y2="256" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFFFFF" stop-opacity="0.46"/>
+      <stop offset="0.48" stop-color="#EEF3F8" stop-opacity="0.15"/>
+      <stop offset="1" stop-color="#1E2830" stop-opacity="0.42"/>
+    </linearGradient>
+    <linearGradient id="symbol" x1="128" y1="42" x2="128" y2="214" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#EDF2F8"/>
+    </linearGradient>
+    <filter id="symbol-shadow" x="0" y="0" width="256" height="256" filterUnits="userSpaceOnUse">
+      <feGaussianBlur stdDeviation="2.6"/>
+    </filter>
+  </defs>
+  <g clip-path="url(#icon-clip)">
+    <rect width="128" height="128" fill="url(#top-left)"/>
+    <rect x="128" width="128" height="128" fill="url(#top-right)"/>
+    <rect y="128" width="128" height="128" fill="url(#bottom-left)"/>
+    <rect x="128" y="128" width="128" height="128" fill="url(#equals-panel)"/>
+    <rect width="256" height="256" fill="url(#bg-sheen)"/>
+    <path d="M0 128H256M128 0V256" fill="none" stroke="#152029" stroke-opacity="0.24" stroke-width="1.25"/>
+    <path d="M0 129.25H256" fill="none" stroke="#FFFFFF" stroke-opacity="0.14" stroke-width="1"/>
+    <path d="M129.25 0V256" fill="none" stroke="#FFFFFF" stroke-opacity="0.08" stroke-width="1"/>
+    <g fill="none" stroke="#121C24" stroke-opacity="0.34" stroke-width="9.5" stroke-linecap="round" stroke-linejoin="round" filter="url(#symbol-shadow)">
+      <path d="M45 69H87M66 48V90"/>
+      <path d="M169 69H211"/>
+      <path d="M51 178L81 208M81 178L51 208"/>
+    </g>
+    <path d="M169 182.5H211M169 203.5H211" fill="none" stroke="#9E3A04" stroke-opacity="0.38" stroke-width="9.5" stroke-linecap="round" filter="url(#symbol-shadow)"/>
+    <g fill="none" stroke="url(#symbol)" stroke-width="9.5" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M45 66H87M66 45V87"/>
+      <path d="M169 66H211"/>
+      <path d="M51 175L81 205M81 175L51 205"/>
+      <path d="M169 179.5H211M169 200.5H211"/>
+    </g>
+    <rect x="1.25" y="1.25" width="253.5" height="253.5" rx="64.75" fill="none" stroke="url(#edge)" stroke-width="2.5"/>
+  </g>
 </svg>
