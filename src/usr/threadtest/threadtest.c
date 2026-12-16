@@ -35,6 +35,8 @@
 #include <uapi/fs.h>
 #include <uapi/tcb.h>
 
+#include "../libc/err.h"
+#include "../libc/syscall.h"
 #include "../libmedia/media_audio.h"
 #include "log.h"
 #include "pthread.h"
@@ -1925,6 +1927,26 @@ static bool scenario_signal(void)
         return false;
     }
 
+    /* Fork preserves the caught disposition and the copied handler remains
+     * callable in the child. */
+    const pid_t inherited_child = fork();
+    if (inherited_child == 0) {
+        struct sigaction inherited;
+        if (sigaction(SIGUSR1, NULL, &inherited) != 0 || inherited.sa_handler != record_signal)
+            _exit(90);
+        if (kill(getpid(), SIGUSR1) != 0)
+            _exit(91);
+        _exit(g_signal_count == 2 && g_signal_last == SIGUSR1 ? 0 : 92);
+    }
+    if (inherited_child < 0)
+        return false;
+    int inherited_status = 0;
+    if (waitpid(inherited_child, &inherited_status, 0) != inherited_child || !WIFEXITED(inherited_status) ||
+        WEXITSTATUS(inherited_status) != 0) {
+        LOG_ERROR(LOG_SCOPE, "scenario sig: fork did not preserve the handler, status %d", inherited_status);
+        return false;
+    }
+
     /* Known values in every general register across the raising call. */
     signal_raise_preserving(self, SIGUSR1);
     if (g_signal_count != 2) {
@@ -2170,10 +2192,14 @@ static bool scenario_fault(void)
         return false;
     }
 
-    // fork drops caught dispositions. An unhandled fault still terminates
-    // with its signal, now through the same return-to-user delivery path.
+    // Fork preserves caught dispositions. Restore the default explicitly to
+    // check that an unhandled fault still terminates through return-to-user.
     const pid_t child = fork();
     if (child == 0) {
+        struct sigaction reset;
+        memset(&reset, 0, sizeof(reset));
+        if (sigaction(SIGSEGV, &reset, NULL) != 0)
+            _exit(92);
         *(volatile uint64_t *)0 = 1;
         _exit(93);
     }
@@ -2864,6 +2890,12 @@ static void *libc_worker(void *arg)
 
 static bool scenario_libc(void)
 {
+    errno = 0;
+    if (ret_int((int64_t)syscall0(0xFFFFu)) != -1 || errno != ENOSYS) {
+        LOG_ERROR(LOG_SCOPE, "scenario libc: unknown syscall reported errno %d instead of ENOSYS", errno);
+        return false;
+    }
+
     char *end = NULL;
     errno = 0;
     if (strtol("-9223372036854775808", &end, 10) != INT64_MIN || *end != '\0' || errno != 0)

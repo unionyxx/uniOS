@@ -42,6 +42,12 @@ static void dummy_thread_entry()
     }
 }
 
+KTEST(extended_unknown_syscall_enosys)
+{
+    SyscallFrame frame = {};
+    KTEST_EXPECT_EQ(syscall_handler(0xFFFFULL, 0, 0, 0, &frame), static_cast<uint64_t>(-ENOSYS));
+}
+
 static volatile uint32_t *g_test_futex_addr = nullptr;
 static void futex_waiter_thread()
 {

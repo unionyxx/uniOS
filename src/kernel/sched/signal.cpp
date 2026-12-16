@@ -556,16 +556,10 @@ void signal_inherit(Process *child, const Process *parent, bool forked)
     signals.pending = 0;
     signals.fault_sig = 0;
     kstring::zero_memory(signals.origin, sizeof(signals.origin));
-    // A forked child has none of its parent's handlers: their code belongs to
-    // the child's new image only after an exec installs them.
-    if (forked) {
-        for (int sig = 1; sig < NSIG; sig++) {
-            if (has_handler(signals.actions[sig]))
-                signals.actions[sig] = SignalAction{};
-        }
-    } else {
-        // Alternate stacks are per-thread. A new thread never starts on its
-        // creator's stack and must opt in with its own sigaltstack call.
+    // Fork copies the image, so its caught dispositions remain valid. Exec,
+    // not fork, resets those handlers. A new thread has its own stack and must
+    // opt in to an alternate signal stack explicitly.
+    if (!forked) {
         signals.alt_stack = {};
         signals.alt_stack.ss_flags = SS_DISABLE;
         signals.on_alt_stack = false;

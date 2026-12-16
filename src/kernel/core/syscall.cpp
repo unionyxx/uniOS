@@ -3828,6 +3828,6 @@ extern "C" uint64_t syscall_handler(uint64_t syscall_num, uint64_t arg1, uint64_
             return wallclock_utc_epoch();
         default:
             KLOG(LogModule::Kernel, LogLevel::Warn, "unknown syscall: %d", syscall_num);
-            return static_cast<uint64_t>(-1);
+            return static_cast<uint64_t>(-ENOSYS);
     }
 }
