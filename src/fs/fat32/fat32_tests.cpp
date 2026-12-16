@@ -801,3 +801,61 @@ KTEST(fat32_vfs_ftruncate_flushes_cache_before_resize)
     vfs_close_vnode(root);
     ramdisk_destroy(disk);
 }
+
+KTEST(fat32_sequential_reads_reuse_cluster_cursor)
+{
+    RamDisk *disk = ramdisk_create();
+    KTEST_EXPECT(disk != nullptr);
+    if (!disk)
+        return;
+
+    FAT32Filesystem fs = {};
+    KTEST_EXPECT(fat32_init(&disk->dev, &fs));
+    VNode *root = fat32_get_root(&fs);
+    KTEST_EXPECT(root != nullptr);
+    VNode *file = create_ramdisk_file(root, "CURSOR.BIN");
+    KTEST_EXPECT(file != nullptr);
+    constexpr size_t bytes = 3 * 4096;
+    uint8_t *pattern = static_cast<uint8_t *>(malloc(bytes));
+    uint8_t *readback = static_cast<uint8_t *>(malloc(4096));
+    KTEST_EXPECT(pattern != nullptr && readback != nullptr);
+    if (!pattern || !readback) {
+        free(pattern);
+        free(readback);
+        vfs_close_vnode(file);
+        vfs_close_vnode(root);
+        ramdisk_destroy(disk);
+        return;
+    }
+    for (size_t i = 0; i < bytes; i++)
+        pattern[i] = static_cast<uint8_t>(i * 11 + 7);
+    KTEST_EXPECT_EQ(file->ops->write(file, pattern, bytes, 0, nullptr), static_cast<int64_t>(bytes));
+
+    KTEST_EXPECT_EQ(file->ops->read(file, readback, 4096, 0, nullptr), 4096);
+    KTEST_EXPECT(kstring::memcmp(readback, pattern, 4096) == 0);
+
+    // The second page needs one FAT-link read plus its data cluster. On the
+    // third page the old path walks two links from the first cluster, while
+    // the cursor still needs only the next link.
+    uint64_t reads_before = disk->reads;
+    KTEST_EXPECT_EQ(file->ops->read(file, readback, 4096, 4096, nullptr), 4096);
+    KTEST_EXPECT_EQ(disk->reads, reads_before + 9);
+    KTEST_EXPECT(kstring::memcmp(readback, pattern + 4096, 4096) == 0);
+
+    reads_before = disk->reads;
+    KTEST_EXPECT_EQ(file->ops->read(file, readback, 4096, 8192, nullptr), 4096);
+    KTEST_EXPECT_EQ(disk->reads, reads_before + 9);
+    KTEST_EXPECT(kstring::memcmp(readback, pattern + 8192, 4096) == 0);
+
+    // A backward seek resets the cursor without changing the data contract.
+    reads_before = disk->reads;
+    KTEST_EXPECT_EQ(file->ops->read(file, readback, 4096, 0, nullptr), 4096);
+    KTEST_EXPECT_EQ(disk->reads, reads_before + 8);
+    KTEST_EXPECT(kstring::memcmp(readback, pattern, 4096) == 0);
+
+    free(pattern);
+    free(readback);
+    vfs_close_vnode(file);
+    vfs_close_vnode(root);
+    ramdisk_destroy(disk);
+}

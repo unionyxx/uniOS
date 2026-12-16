@@ -74,6 +74,8 @@ struct FAT32Node
     uint32_t dir_cluster;
     uint32_t entry_start_index;
     uint32_t entry_count;
+    uint64_t read_cluster_index;
+    uint32_t read_cluster;
 };
 
 struct DirChain
@@ -1376,6 +1378,8 @@ static int fat32_vfs_truncate(VNode *node, uint64_t size)
     FAT32Filesystem *fs = node_data->fs;
 
     spinlock_acquire(&fs->lock);
+    node_data->read_cluster_index = UINT64_MAX;
+    node_data->read_cluster = 0;
     if (size == node->size) {
         spinlock_release(&fs->lock);
         return 0;
@@ -1435,15 +1439,22 @@ static int64_t fat32_vfs_read(VNode *node, void *buf, uint64_t size, uint64_t of
     spinlock_acquire(&fs->lock);
     uint64_t to_read = (size < node->size - offset) ? size : (node->size - offset);
     uint32_t cluster_size = fs->bytes_per_sector * fs->sectors_per_cluster;
+    const uint64_t skip = offset / cluster_size;
     uint32_t cluster = (uint32_t)node->inode_id;
-    uint64_t skip = offset / cluster_size;
+    uint64_t cluster_index = 0;
+    if (node_data->read_cluster_index <= skip && node_data->read_cluster_index != UINT64_MAX &&
+        fat_cluster_valid(fs, node_data->read_cluster) && node_data->read_cluster < FAT_CLUSTER_EOF) {
+        cluster = node_data->read_cluster;
+        cluster_index = node_data->read_cluster_index;
+    }
 
-    // Bounded by the chain's maximum length: cyclic chains on corrupt media
-    // must terminate.
-    uint64_t hops = 0;
-    for (uint64_t i = 0; i < skip; i++) {
+    // Continue near the previous positioned read when possible. Corrupt or
+    // cyclic chains still terminate at the filesystem's cluster count.
+    uint64_t chain_steps = 0;
+    while (cluster_index < skip) {
         cluster = fat_next_cluster(fs, cluster);
-        if (cluster >= FAT_CLUSTER_EOF || ++hops > fs->cluster_count) {
+        cluster_index++;
+        if (cluster >= FAT_CLUSTER_EOF || ++chain_steps > fs->cluster_count) {
             spinlock_release(&fs->lock);
             return -1;
         }
@@ -1459,7 +1470,7 @@ static int64_t fat32_vfs_read(VNode *node, void *buf, uint64_t size, uint64_t of
     uint64_t cluster_offset = offset % cluster_size;
 
     while (bytes_read < to_read && fat_cluster_valid(fs, cluster) && cluster < FAT_CLUSTER_EOF &&
-           hops <= fs->cluster_count) {
+           chain_steps <= fs->cluster_count) {
         if (fs->dev->read_blocks(fs->dev, cluster_to_lba(fs, cluster), fs->sectors_per_cluster, cluster_buf) < 0)
             break;
         uint64_t chunk = cluster_size - cluster_offset;
@@ -1468,11 +1479,15 @@ static int64_t fat32_vfs_read(VNode *node, void *buf, uint64_t size, uint64_t of
         kstring::memcpy(out + bytes_read, cluster_buf + cluster_offset, chunk);
         bytes_read += chunk;
         cluster_offset = 0;
-        hops++;
-        if (bytes_read < to_read)
+        if (bytes_read < to_read) {
             cluster = fat_next_cluster(fs, cluster);
+            cluster_index++;
+            chain_steps++;
+        }
     }
 
+    node_data->read_cluster_index = cluster_index;
+    node_data->read_cluster = cluster;
     free(cluster_buf);
     spinlock_release(&fs->lock);
     return (int64_t)bytes_read;
@@ -1488,6 +1503,8 @@ static int64_t fat32_vfs_write(VNode *node, const void *buf, uint64_t size, uint
         return 0;
 
     spinlock_acquire(&fs->lock);
+    node_data->read_cluster_index = UINT64_MAX;
+    node_data->read_cluster = 0;
     const uint32_t sector_size = fs->bytes_per_sector;
     const uint32_t cluster_size = sector_size * fs->sectors_per_cluster;
     uint32_t cluster = (uint32_t)node->inode_id;
@@ -1679,6 +1696,8 @@ static VNode *make_vnode_from_record(FAT32Filesystem *fs, uint32_t dir_cluster, 
     node_data->dir_cluster = dir_cluster;
     node_data->entry_start_index = record.entry_start_index;
     node_data->entry_count = record.entry_count;
+    node_data->read_cluster_index = UINT64_MAX;
+    node_data->read_cluster = 0;
     VNode *node = vfs_create_vnode(record.cluster, record.size, record.is_dir,
                                    record.is_dir ? &fat32_dir_ops : &fat32_file_ops, node_data);
     // FAT has no mode bits: everything is executable, and the read-only
@@ -2208,6 +2227,8 @@ VNode *fat32_get_root(FAT32Filesystem *fs)
     node_data->dir_cluster = fs->root_dir_cluster;
     node_data->entry_start_index = 0;
     node_data->entry_count = 0;
+    node_data->read_cluster_index = UINT64_MAX;
+    node_data->read_cluster = 0;
     return vfs_create_vnode(fs->root_dir_cluster, 0, true, &fat32_dir_ops, node_data);
 }
 
