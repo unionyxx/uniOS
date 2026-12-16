@@ -2125,6 +2125,16 @@ static void *pty_blocking_reader(void *arg)
     return (void *)(intptr_t)result;
 }
 
+static void *pty_min_blocking_reader(void *arg)
+{
+    char bytes[2];
+    const int fd = (int)(intptr_t)arg;
+    const int64_t result = read(fd, bytes, 2);
+    if (result >= 0)
+        memcpy(g_pty_io, bytes, (size_t)result);
+    return (void *)(intptr_t)result;
+}
+
 static bool scenario_pty(void)
 {
     const char *stage = "posix_openpt";
@@ -2165,9 +2175,47 @@ static bool scenario_pty(void)
     if (read(slave, buf, 1) != -1 || errno != EAGAIN)
         goto out;
 
-    stage = "blocking read";
+    stage = "raw VMIN and VTIME";
     blocking_slave = open(path, O_RDWR);
-    if (blocking_slave < 0 || pthread_create(&reader, NULL, pty_blocking_reader, (void *)(intptr_t)blocking_slave) != 0)
+    if (blocking_slave < 0)
+        goto out;
+    tio.c_cc[VMIN] = 0;
+    tio.c_cc[VTIME] = 2;
+    if (tcsetattr(blocking_slave, TCSANOW, &tio) != 0)
+        goto out;
+    struct timespec vtime_start, vtime_end;
+    if (clock_gettime(CLOCK_MONOTONIC, &vtime_start) != 0 || read(blocking_slave, buf, 1) != 0 ||
+        clock_gettime(CLOCK_MONOTONIC, &vtime_end) != 0)
+        goto out;
+    const uint64_t vtime_ns = ((uint64_t)vtime_end.tv_sec - (uint64_t)vtime_start.tv_sec) * 1000000000ULL +
+                              (int64_t)vtime_end.tv_nsec - (int64_t)vtime_start.tv_nsec;
+    if (vtime_ns < 150000000ULL || vtime_ns > 2000000000ULL)
+        goto out;
+
+    tio.c_cc[VMIN] = 2;
+    if (tcsetattr(blocking_slave, TCSANOW, &tio) != 0 || !pty_write_exact(master, "a", 1) ||
+        read(blocking_slave, buf, 2) != 1 || buf[0] != 'a')
+        goto out;
+    if (!pty_write_exact(master, "bc", 2) || read(blocking_slave, buf, 2) != 2 || memcmp(buf, "bc", 2) != 0)
+        goto out;
+
+    tio.c_cc[VTIME] = 0;
+    if (tcsetattr(blocking_slave, TCSANOW, &tio) != 0 || !pty_write_exact(master, "d", 1) ||
+        pthread_create(&reader, NULL, pty_min_blocking_reader, (void *)(intptr_t)blocking_slave) != 0)
+        goto out;
+    reader_active = true;
+    sleep_ms(20);
+    if (!pty_write_exact(master, "e", 1))
+        goto out;
+    void *min_result = NULL;
+    if (pthread_join(reader, &min_result) != 0 || min_result != (void *)2 || memcmp(g_pty_io, "de", 2) != 0)
+        goto out;
+    reader_active = false;
+
+    stage = "blocking read";
+    tio.c_cc[VMIN] = 1;
+    if (tcsetattr(blocking_slave, TCSANOW, &tio) != 0 ||
+        pthread_create(&reader, NULL, pty_blocking_reader, (void *)(intptr_t)blocking_slave) != 0)
         goto out;
     reader_active = true;
     sleep_ms(20);

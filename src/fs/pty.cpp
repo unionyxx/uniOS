@@ -3,6 +3,7 @@
 #include <kernel/process.h>
 #include <kernel/scheduler.h>
 #include <kernel/signal.h>
+#include <kernel/time/timer.h>
 #include <kernel/user_ptr.h>
 #include <libk/kstring.h>
 #include <uapi/errno.h>
@@ -287,15 +288,25 @@ int64_t slave_read(VNode *, void *buf, uint64_t count, uint64_t, File *file)
     if (count > UINT32_MAX)
         count = UINT32_MAX;
     Pty *p = static_cast<Pty *>(file->vnode->fs_data);
+    Process *current = process_get_current();
     auto *out = static_cast<uint8_t *>(buf);
+    const bool canonical = (p->tio.c_lflag & ICANON) != 0;
+    const uint32_t minimum = canonical ? 1 : p->tio.c_cc[VMIN];
+    const uint32_t timeout = canonical ? 0 : p->tio.c_cc[VTIME];
+    uint64_t timeout_ticks = timeout != 0 ? (static_cast<uint64_t>(timeout) * timer_get_frequency() + 9) / 10 : 0;
+    if (timeout != 0 && timeout_ticks == 0)
+        timeout_ticks = 1;
+    uint64_t deadline = 0;
+    uint32_t observed_count = 0;
+
     uint64_t flags = spinlock_acquire_irqsave(&p->lock);
     for (;;) {
-        if (p->to_slave.count != 0) {
+        if (p->to_slave.count >= (minimum != 0 ? minimum : 1)) {
             const uint32_t n = queue_pop(&p->to_slave, out, static_cast<uint32_t>(count));
             spinlock_release_irqrestore(&p->lock, flags);
             return n;
         }
-        if ((p->tio.c_lflag & ICANON) && p->eof_pending) {
+        if (canonical && p->eof_pending) {
             p->eof_pending = false;
             spinlock_release_irqrestore(&p->lock, flags);
             return 0;
@@ -304,7 +315,25 @@ int64_t slave_read(VNode *, void *buf, uint64_t count, uint64_t, File *file)
             spinlock_release_irqrestore(&p->lock, flags);
             return 0;
         }
-        if (!(p->tio.c_lflag & ICANON) && p->tio.c_cc[VMIN] == 0) {
+        if (!canonical && minimum == 0 && timeout == 0) {
+            spinlock_release_irqrestore(&p->lock, flags);
+            return 0;
+        }
+
+        const uint64_t now = timer_get_ticks();
+        if (!canonical && timeout != 0 &&
+            ((minimum != 0 && p->to_slave.count != observed_count && p->to_slave.count != 0) ||
+             (minimum == 0 && deadline == 0))) {
+            observed_count = p->to_slave.count;
+            deadline = now + timeout_ticks;
+        }
+        if (!canonical && ((minimum == 0 && timeout != 0 && now >= deadline) ||
+                           (minimum != 0 && p->to_slave.count != 0 && timeout != 0 && now >= deadline))) {
+            if (p->to_slave.count != 0) {
+                const uint32_t n = queue_pop(&p->to_slave, out, static_cast<uint32_t>(count));
+                spinlock_release_irqrestore(&p->lock, flags);
+                return n;
+            }
             spinlock_release_irqrestore(&p->lock, flags);
             return 0;
         }
@@ -312,11 +341,19 @@ int64_t slave_read(VNode *, void *buf, uint64_t count, uint64_t, File *file)
             spinlock_release_irqrestore(&p->lock, flags);
             return -EAGAIN;
         }
-        if (scheduler_signal_pending(process_get_current())) {
+        if (scheduler_signal_pending(current)) {
             spinlock_release_irqrestore(&p->lock, flags);
             return -EINTR;
         }
+
+        const bool timed = timeout != 0 && (minimum == 0 || p->to_slave.count != 0);
+        if (timed && !scheduler_note_wake_deadline(current, deadline)) {
+            spinlock_release_irqrestore(&p->lock, flags);
+            return -ENOMEM;
+        }
         scheduler_wait(&p->to_slave.data_wait, &p->lock);
+        if (timed)
+            scheduler_clear_wake_deadline(current);
     }
 }
 
