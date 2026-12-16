@@ -58,6 +58,12 @@ extern bool display_import_surface(uint64_t owner_pid, const DisplaySurfaceImpor
 
 static constexpr uint64_t USER_STACK_TOP = 0x0000700000000000ULL;
 
+static bool syscall_caller_is_root()
+{
+    Process *p = process_get_current();
+    return p && __atomic_load_n(&p->uid, __ATOMIC_ACQUIRE) == 0;
+}
+
 struct ShmBlock
 {
     uint64_t phys_addr;
@@ -2591,7 +2597,7 @@ extern "C" uint64_t syscall_handler(uint64_t syscall_num, uint64_t arg1, uint64_
         }
         case SYS_GETUID: {
             Process *p = process_get_current();
-            return p ? p->uid : 0;
+            return p ? __atomic_load_n(&p->uid, __ATOMIC_ACQUIRE) : 0;
         }
         case SYS_YIELD:
             scheduler_yield();
@@ -2621,9 +2627,30 @@ extern "C" uint64_t syscall_handler(uint64_t syscall_num, uint64_t arg1, uint64_
                                                        reinterpret_cast<struct itimerval *>(arg3)));
         case SYS_SETUID: {
             Process *p = process_get_current();
-            if (!p || p->uid != 0)
-                return static_cast<uint64_t>(-1);
-            p->uid = static_cast<uint32_t>(arg1);
+            if (!p)
+                return static_cast<uint64_t>(-EPERM);
+
+            // Thread creation publishes under this same lock and refreshes
+            // the new member's uid there. Thus a create either joins before
+            // this scan and is updated, or inherits the dropped uid at
+            // publication. Re-check root only after taking the lock so two
+            // racing setuid calls cannot drop on one thread and restore root
+            // on another.
+            const uint64_t flags = scheduler_big_lock_irqsave();
+            if (p->uid != 0) {
+                scheduler_big_unlock_irqrestore(flags);
+                return static_cast<uint64_t>(-EPERM);
+            }
+            Process *member = scheduler_get_process_list();
+            if (member) {
+                Process *const first = member;
+                do {
+                    if (member->leader_pid == p->leader_pid)
+                        __atomic_store_n(&member->uid, static_cast<uint32_t>(arg1), __ATOMIC_RELEASE);
+                    member = member->next;
+                } while (member != first);
+            }
+            scheduler_big_unlock_irqrestore(flags);
             return 0;
         }
         case SYS_KILL:
@@ -2644,9 +2671,13 @@ extern "C" uint64_t syscall_handler(uint64_t syscall_num, uint64_t arg1, uint64_
             process_exit(static_cast<int32_t>(arg1));
             return 0;
         case SYS_REBOOT:
+            if (!syscall_caller_is_root())
+                return static_cast<uint64_t>(-EPERM);
             system_reboot();
             return 0;
         case SYS_POWEROFF:
+            if (!syscall_caller_is_root())
+                return static_cast<uint64_t>(-EPERM);
             system_poweroff();
             return 0;
         case SYS_SET_QUIET:
@@ -3254,8 +3285,8 @@ extern "C" uint64_t syscall_handler(uint64_t syscall_num, uint64_t arg1, uint64_
         }
         case SYS_GUI_REGISTER_WM: {
             Process *p = process_get_current();
-            if (!p)
-                return static_cast<uint64_t>(-1);
+            if (!p || __atomic_load_n(&p->uid, __ATOMIC_ACQUIRE) != 0)
+                return static_cast<uint64_t>(-EPERM);
             gui_set_wm_pid(p->pid);
             scheduler_boost_process_priority(p, 0);
             return 0;
@@ -3791,12 +3822,18 @@ extern "C" uint64_t syscall_handler(uint64_t syscall_num, uint64_t arg1, uint64_
             return static_cast<uint64_t>(count);
         }
         case SYS_INPUT_SET_POINTER_SPEED:
+            if (!syscall_caller_is_root())
+                return static_cast<uint64_t>(-EPERM);
             input_set_pointer_speed(static_cast<uint32_t>(arg1));
             return 0;
         case SYS_INPUT_SET_REPEAT_RATE:
+            if (!syscall_caller_is_root())
+                return static_cast<uint64_t>(-EPERM);
             input_set_repeat_rate(static_cast<uint32_t>(arg1), static_cast<uint32_t>(arg2));
             return 0;
         case SYS_INPUT_SET_DEVICE_ENABLED: {
+            if (!syscall_caller_is_root())
+                return static_cast<uint64_t>(-EPERM);
             uint32_t id = static_cast<uint32_t>(arg1);
             if (!input_is_valid_device_id(id))
                 return static_cast<uint64_t>(-22); // -EINVAL
@@ -3809,8 +3846,12 @@ extern "C" uint64_t syscall_handler(uint64_t syscall_num, uint64_t arg1, uint64_
             return static_cast<uint64_t>(
                 sys_ping(static_cast<uint32_t>(arg1), static_cast<uint32_t>(arg2), reinterpret_cast<uint32_t *>(arg3)));
         case SYS_NET_RENEW:
+            if (!syscall_caller_is_root())
+                return static_cast<uint64_t>(-EPERM);
             return static_cast<uint64_t>(sys_net_renew());
         case SYS_SET_TIME: {
+            if (!syscall_caller_is_root())
+                return static_cast<uint64_t>(-EPERM);
             // NTP discipline: UTC epoch seconds, accepted range 2000..2100.
             if (arg1 < 946684800ULL || arg1 >= 4102444800ULL)
                 return static_cast<uint64_t>(-22); // -EINVAL
@@ -3818,6 +3859,8 @@ extern "C" uint64_t syscall_handler(uint64_t syscall_num, uint64_t arg1, uint64_
             return 0;
         }
         case SYS_SET_TIMEZONE: {
+            if (!syscall_caller_is_root())
+                return static_cast<uint64_t>(-EPERM);
             const int32_t minutes = static_cast<int32_t>(arg1);
             if (minutes < -14 * 60 || minutes > 14 * 60)
                 return static_cast<uint64_t>(-22); // -EINVAL

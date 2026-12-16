@@ -2383,6 +2383,10 @@ bool g_ktest_fail_vma_list_alloc = false;
 
     const uint64_t flags = interrupts_save_disable();
     spinlock_acquire(&g_sched_lock);
+    // SYS_SETUID updates the source group under g_sched_lock. Inherit at
+    // publication under that same lock so a fork racing a group-wide drop
+    // cannot publish a new process with the old uid.
+    child->uid = current_proc()->uid;
     g_proc_tail->next = child;
     g_proc_tail = child;
     child->next = g_proc_list;
@@ -3225,6 +3229,9 @@ static void thread_create_unwind(Process *thread)
         }
     }
 
+    // Pair with SYS_SETUID's locked group scan: a concurrent create is
+    // either visible to that scan or inherits the already-updated group uid.
+    thread->uid = parent->uid;
     g_proc_tail->next = thread;
     g_proc_tail = thread;
     thread->next = g_proc_list;
