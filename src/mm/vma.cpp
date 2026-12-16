@@ -130,6 +130,24 @@ void vma_remove(VMA **list_ptr, uint64_t start, uint64_t end, VMA **retired)
     if (!list_ptr || start >= end)
         return false;
 
+    // One range can bisect at most one VMA. Allocate and reference its tail
+    // before changing any links so allocation failure is atomic.
+    VMA *split_tail = nullptr;
+    for (VMA *curr = *list_ptr; curr; curr = curr->next) {
+        if (start > curr->start && end < curr->end) {
+            split_tail = static_cast<VMA *>(malloc(sizeof(VMA)));
+            if (!split_tail)
+                return false;
+            *split_tail = *curr;
+            split_tail->start = end;
+            if (vma_file_backed(split_tail)) {
+                split_tail->backing_offset += end - curr->start;
+                vfs_mapping_ref(split_tail->backing_node);
+            }
+            break;
+        }
+    }
+
     VMA **link = list_ptr;
     while (*link) {
         VMA *curr = *link;
@@ -151,23 +169,12 @@ void vma_remove(VMA **list_ptr, uint64_t start, uint64_t end, VMA **retired)
             curr->end = start;
             link = &curr->next;
         } else {
-            // Case 5: Split inside
-            VMA *new_vma = static_cast<VMA *>(malloc(sizeof(VMA)));
-            if (!new_vma) {
-                // Out of memory during VMA split
-                return false;
-            }
-            *new_vma = *curr;
-            new_vma->start = end;
-            if (vma_file_backed(new_vma)) {
-                new_vma->backing_offset += end - curr->start;
-                vfs_mapping_ref(new_vma->backing_node);
-            }
-
+            // Case 5: Split inside, using the preallocated tail.
+            split_tail->next = curr->next;
             curr->end = start;
-            curr->next = new_vma;
+            curr->next = split_tail;
 
-            link = &new_vma->next;
+            link = &split_tail->next;
         }
     }
     return true;
