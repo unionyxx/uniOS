@@ -30,6 +30,7 @@ struct PageCacheEntry
     char path[256]; // UniFS path; FAT32 identity comes from the vnode's stable directory location
 
     uint64_t page_index; // Offset / 4096
+    uint64_t file_size;  // Logical EOF shared by every vnode naming this file
     // PMM-owned page in the HHDM. The cache holds its base frame reference;
     // file mappings take additional references through the page tables.
     uint8_t *data;
@@ -138,6 +139,35 @@ static bool pc_match(const PageCacheEntry &entry, const VNode *node)
     return false;
 }
 
+static void pc_note_file_size(VNode *node, uint64_t size)
+{
+    const uint64_t flags = spinlock_acquire_irqsave(&g_pc_lock);
+    for (size_t i = 0; i < MAX_CACHE_PAGES; i++) {
+        PageCacheEntry &entry = g_page_cache[i];
+        if (!pc_match(entry, node))
+            continue;
+        entry.file_size = size;
+        if (entry.vnode)
+            entry.vnode->size = size;
+    }
+    spinlock_release_irqrestore(&g_pc_lock, flags);
+}
+
+static void pc_adopt_file_size(VNode *node)
+{
+    if (!node || (node->ops != &fat32_file_ops && node->ops != &unifs_file_ops))
+        return;
+    const uint64_t flags = spinlock_acquire_irqsave(&g_pc_lock);
+    for (size_t i = 0; i < MAX_CACHE_PAGES; i++) {
+        const PageCacheEntry &entry = g_page_cache[i];
+        if (pc_match(entry, node)) {
+            node->size = entry.file_size;
+            break;
+        }
+    }
+    spinlock_release_irqrestore(&g_pc_lock, flags);
+}
+
 static PageCacheEntry *pc_find_locked(const VNode *node, uint64_t page_index)
 {
     for (size_t i = 0; i < MAX_CACHE_PAGES; i++) {
@@ -217,7 +247,11 @@ static bool pc_flush_entry_unlocked(PageCacheEntry *entry, uint64_t &flags)
         entry->pin_count--;
     if (wres < 0 || static_cast<uint64_t>(wres) < to_write)
         return false;
-    entry->dirty = false;
+    // A writable user mapping can dirty the page again without taking the
+    // cache lock. Keep it dirty until the last mapping drops its frame
+    // reference; otherwise a successful sync would make later writes vanish.
+    if (!pc_entry_mapped(*entry))
+        entry->dirty = false;
     return true;
 }
 
@@ -283,6 +317,7 @@ static PageCacheEntry *pc_evict_and_allocate_locked(VNode *node, uint64_t page_i
             }
         }
         best_victim->page_index = page_index;
+        best_victim->file_size = node->size;
         best_victim->dirty = false;
         best_victim->pin_count = 0;
         best_victim->last_access = ++g_page_cache_tick;
@@ -398,6 +433,7 @@ static int pc_purge_vnode(VNode *node)
                 // the entry takes a reference on it and releases the one on
                 // the closing node (deferred until after the lock drops).
                 g_page_cache[i].vnode = alternate;
+                alternate->size = g_page_cache[i].file_size;
                 __sync_fetch_and_add(&alternate->ref_count, 1);
             } else {
                 g_page_cache[i].valid = false;
@@ -415,12 +451,14 @@ static int pc_purge_vnode(VNode *node)
     for (size_t i = 0; i < MAX_CACHE_PAGES; i++) {
         if (!g_page_cache[i].valid || !pc_match(g_page_cache[i], node))
             continue;
+        if (g_page_cache[i].pin_count != 0 || pc_entry_mapped(g_page_cache[i])) {
+            result = -EBUSY;
+            continue;
+        }
         if (g_page_cache[i].dirty) {
             result = -EIO;
             break;
         }
-        if (g_page_cache[i].pin_count != 0 || pc_entry_mapped(g_page_cache[i]))
-            result = -EBUSY;
     }
     spinlock_release_irqrestore(&g_pc_lock, flags);
 
@@ -904,6 +942,44 @@ static bool vfs_uses_page_cache(const VNode *node)
     return (node->ops == &fat32_file_ops || node->ops == &unifs_file_ops) && !node->is_dir;
 }
 
+bool vfs_mmap_supported(const VNode *node)
+{
+    return node && vfs_uses_page_cache(node);
+}
+
+uint64_t vfs_mmap_page(VNode *node, uint64_t file_offset)
+{
+    if (!vfs_mmap_supported(node) || (file_offset & 0xFFFULL) != 0 || file_offset >= node->size)
+        return 0;
+
+    PageCacheEntry *entry = pc_get_page(node, file_offset / 4096);
+    if (!entry)
+        return 0;
+    const uint64_t phys = pc_data_phys(*entry);
+    if (phys)
+        pmm_refcount_inc(reinterpret_cast<void *>(phys));
+    pc_unpin_page(entry);
+    return phys;
+}
+
+bool vfs_mmap_mark_dirty(uint64_t phys)
+{
+    const uint64_t flags = spinlock_acquire_irqsave(&g_pc_lock);
+    for (size_t i = 0; i < MAX_CACHE_PAGES; i++) {
+        PageCacheEntry &entry = g_page_cache[i];
+        if (!entry.valid || pc_data_phys(entry) != phys)
+            continue;
+        entry.dirty = true;
+        entry.last_access = ++g_page_cache_tick;
+        if (entry.vnode)
+            entry.vnode->mtime = entry.vnode->ctime = vfs_now();
+        spinlock_release_irqrestore(&g_pc_lock, flags);
+        return true;
+    }
+    spinlock_release_irqrestore(&g_pc_lock, flags);
+    return false;
+}
+
 // Regular files, directories, memory files and block devices have a
 // position; pipes, sockets and character devices stream.
 static bool vfs_is_seekable(const VNode *node)
@@ -1235,6 +1311,7 @@ static void vfs_sync_file_size_locked(VNode *like_node, uint64_t new_size)
         } while (curr != start);
     }
     scheduler_big_unlock_irqrestore(sched_flags);
+    pc_note_file_size(like_node, new_size);
 }
 
 // All cached truncate entry points share the same barrier. Dirty pages are
@@ -1712,6 +1789,8 @@ int vfs_open(const char *path, int flags, mode_t mode)
     }
     if (!node)
         return -err;
+    if (!created)
+        pc_adopt_file_size(node);
 
     int result = 0;
     if (!created && (flags & O_CREAT) && (flags & O_EXCL)) {
@@ -1777,6 +1856,7 @@ int vfs_stat(const char *path, struct stat *out)
     VNode *node = vfs_lookup_vnode_ex(resolved, &err);
     if (!node)
         return -err;
+    pc_adopt_file_size(node);
 
     vfs_fill_stat(node, out);
     node->atime = vfs_now();

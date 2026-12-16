@@ -2268,18 +2268,28 @@ bool g_ktest_fail_vma_list_alloc = false;
     child->tls_template_filesz = current_proc()->tls_template_filesz;
     child->tls_align = current_proc()->tls_align;
 
-    // Clone under the address-space lock: sibling threads may mmap/munmap or
-    // fault concurrently, and the clone downgrades writable PTEs for COW. A
-    // concurrent munmap between the clone's read and its refcount bump would
-    // free a frame the child is about to map.
+    // Clone PTEs and VMA metadata under one address-space lock: sibling
+    // threads may mmap/munmap/mprotect or fault concurrently. Backing
+    // references in a partial VMA clone are retired only after unlocking.
     uint64_t clone_flags = spinlock_acquire_irqsave(current_proc()->vma_lock_ptr);
+    const bool had_vmas = current_proc()->vmalist->head != nullptr;
     child->page_table = vmm_clone_address_space(current_proc()->page_table);
+    VMA *retired = nullptr;
+    VMA *cloned_head = child->page_table ? vma_clone(current_proc()->vmalist->head, &retired) : nullptr;
     spinlock_release_irqrestore(current_proc()->vma_lock_ptr, clone_flags);
-    if (!child->page_table) {
+    if (!child->page_table || (had_vmas && !cloned_head)) {
         process_release_private_fds(child);
+        if (child->page_table)
+            vmm_free_address_space(child->page_table);
+        if (cloned_head)
+            vma_free_all(cloned_head);
+        if (retired)
+            vma_free_all(retired);
+        vma_list_free(child->vmalist);
         aligned_free(child);
         return static_cast<uint64_t>(-ENOMEM); // allocation failed: no child
     }
+    child->vmalist->head = cloned_head;
 
     // The COW downgrade cleared W on the parent's PTEs; other cores running
     // the parent's threads may still cache writable translations. Invalidate
@@ -2317,23 +2327,13 @@ bool g_ktest_fail_vma_list_alloc = false;
 
     spinlock_init(&child->vma_lock);
     child->vma_lock_ptr = &child->vma_lock;
-    uint64_t vma_clone_flags = spinlock_acquire_irqsave(current_proc()->vma_lock_ptr);
-    VMA *cloned_head = vma_clone(current_proc()->vmalist->head);
-    spinlock_release_irqrestore(current_proc()->vma_lock_ptr, vma_clone_flags);
-    child->vmalist->head = cloned_head;
-
-    if (current_proc()->vmalist->head && !child->vmalist->head) {
-        process_release_private_fds(child);
-        vmm_free_address_space(child->page_table);
-        aligned_free(child);
-        return static_cast<uint64_t>(-ENOMEM); // allocation failed: no child
-    }
 
     if (!task_kernel_stack_alloc(child)) {
         process_release_private_fds(child);
+        vmm_free_address_space(child->page_table);
         if (child->vmalist->head)
             vma_free_all(child->vmalist->head);
-        vmm_free_address_space(child->page_table);
+        vma_list_free(child->vmalist);
         aligned_free(child);
         return static_cast<uint64_t>(-ENOMEM); // allocation failed: no child
     }
@@ -2691,8 +2691,7 @@ void process_continue_group_locked(Process *p)
         return;
     Process *leader = process_find_by_pid_locked(p->leader_pid);
     const bool was_stopped = leader && leader->state == ProcessState_Stopped;
-    constexpr uint64_t stop_mask =
-        (1ULL << SIGSTOP) | (1ULL << SIGTSTP) | (1ULL << SIGTTIN) | (1ULL << SIGTTOU);
+    constexpr uint64_t stop_mask = (1ULL << SIGSTOP) | (1ULL << SIGTSTP) | (1ULL << SIGTTIN) | (1ULL << SIGTTOU);
 
     Process *scan = g_proc_list;
     if (scan) {

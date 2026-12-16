@@ -60,6 +60,8 @@ void yield(void); // older name of sched_yield
 
 int read(int fd, void *buf, size_t count);
 int write(int fd, const void *buf, size_t count);
+ssize_t pread(int fd, void *buf, size_t count, off_t offset);
+ssize_t pwrite(int fd, const void *buf, size_t count, off_t offset);
 int open(const char *pathname, int flags, ...);
 int close(int fd);
 int dup(int oldfd);

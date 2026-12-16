@@ -152,6 +152,15 @@ int64_t vfs_file_pread(File *file, void *buf, uint64_t size, int64_t offset);
 int64_t vfs_file_pwrite(File *file, const void *buf, uint64_t size, int64_t offset);
 int64_t vfs_file_truncate(File *file, uint64_t size);
 int vfs_file_getdents(File *file, void *buf, size_t size); // bytes or -errno
+
+// File-backed VM: vfs_mmap_page returns a PMM physical address with one
+// mapping reference owned by the caller, or 0 for EOF/unsupported/error.
+// The caller drops that reference after installing or discarding the mapping.
+bool vfs_mmap_supported(const VNode *node);
+uint64_t vfs_mmap_page(VNode *node, uint64_t file_offset);
+bool vfs_mmap_mark_dirty(uint64_t phys);
+
+int vfs_file_getdents(File *file, void *buf, size_t size); // bytes or -errno
 int vfs_file_poll(File *file, uint32_t events, uint32_t *revents);
 
 // ---- Path operations ------------------------------------------------------

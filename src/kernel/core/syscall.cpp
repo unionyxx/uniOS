@@ -634,7 +634,8 @@ static bool shm_unmap_from_process(Process *p, int id)
 
     const uint64_t mapping_start = mapping->start;
     const uint64_t mapping_end = mapping->end;
-    vma_remove(&p->vmalist->head, mapping_start, mapping_end);
+    VMA *retired = nullptr;
+    vma_remove(&p->vmalist->head, mapping_start, mapping_end, &retired);
 
     // Clear the PTEs under the SAME hold that removed the metadata (fork's
     // clone serializes here and does check-free refcount incs on present
@@ -661,6 +662,7 @@ static bool shm_unmap_from_process(Process *p, int id)
             pmm_refcount_dec(reinterpret_cast<void *>(phys_list[i]));
         free(phys_list);
     }
+    vma_free_all(retired);
     return true;
 }
 
@@ -688,8 +690,10 @@ bool munmap_process_range(Process *p, uint64_t addr, size_t length)
         }
     }
 
-    // Apply the unmap logic to the VMA list
-    if (!vma_unmap(&p->vmalist->head, addr, end_addr)) {
+    // Apply the unmap logic to the VMA list. Removed nodes retain their
+    // backing references until after invalidation and frame release.
+    VMA *retired = nullptr;
+    if (!vma_unmap(&p->vmalist->head, addr, end_addr, &retired)) {
         spinlock_release_irqrestore(p->vma_lock_ptr, sl_flags);
         return false;
     }
@@ -758,6 +762,7 @@ bool munmap_process_range(Process *p, uint64_t addr, size_t length)
             }
             chunk = chunk_end;
         }
+        vma_free_all(retired);
         return true;
     }
 
@@ -785,6 +790,7 @@ bool munmap_process_range(Process *p, uint64_t addr, size_t length)
     for (size_t i = 0; i < freed_count; i++)
         pmm_free_frame(reinterpret_cast<void *>(freed_phys[i]));
     free(freed_phys);
+    vma_free_all(retired);
 
     return true;
 }
@@ -1068,12 +1074,12 @@ constexpr size_t EXEC_MAX_BYTES = 128 * 1024;
 // before the exec's point of no return).
 static void exec_free_loader(Process *loader_proc)
 {
+    vmm_free_address_space(loader_proc->page_table);
     if (loader_proc->vmalist) {
         if (loader_proc->vmalist->head)
             vma_free_all(loader_proc->vmalist->head);
         vma_list_free(loader_proc->vmalist);
     }
-    vmm_free_address_space(loader_proc->page_table);
     aligned_free(loader_proc);
 }
 
@@ -1308,9 +1314,6 @@ static void exec_free_loader(Process *loader_proc)
     loader_proc->vmalist = nullptr;
     aligned_free(loader_proc);
 
-    if (old_vma_list)
-        vma_free_all(old_vma_list);
-
     if (frame) {
         // The new image starts with every register the frame holds clear.
         frame->rip = info.entry;
@@ -1329,6 +1332,8 @@ static void exec_free_loader(Process *loader_proc)
 
     if (old_pml4)
         vmm_free_address_space(old_pml4);
+    if (old_vma_list)
+        vma_free_all(old_vma_list);
 
     return 0;
 }
@@ -1569,10 +1574,16 @@ extern "C" int64_t sys_mprotect(void *addr, size_t len, int prot)
     if (!checked_add_u64(start_addr, rounded_len, &end_addr) || end_addr >= USER_SPACE_MAX)
         return -22; // EINVAL
 
-    // A present PTE is not necessarily a user mapping: the boot page tables
-    // also contain supervisor identity aliases of low RAM. POSIX mprotect
-    // requires the whole range to be covered by mappings, so check the VMA
-    // list as well as the leaves instead of protecting those aliases.
+    uint64_t pte_flags = PTE_PRESENT | PTE_USER;
+    if (prot & PROT_WRITE)
+        pte_flags |= PTE_WRITABLE;
+    if (!(prot & PROT_EXEC))
+        pte_flags |= PTE_NX;
+
+    // Coverage, metadata and present-PTE rewrites use one lock hold. File
+    // mappings may be nonpresent; those pages inherit the new VMA flags on
+    // their next fault instead of failing mprotect with ENOMEM.
+    uint64_t sl_flags = spinlock_acquire_irqsave(current->vma_lock_ptr);
     uint64_t covered = start_addr;
     for (const VMA *curr = current->vmalist->head; curr && covered < end_addr; curr = curr->next) {
         if (curr->end <= covered)
@@ -1581,25 +1592,21 @@ extern "C" int64_t sys_mprotect(void *addr, size_t len, int prot)
             break;
         covered = curr->end;
     }
-    if (covered < end_addr)
+    if (covered < end_addr) {
+        spinlock_release_irqrestore(current->vma_lock_ptr, sl_flags);
         return -12; // ENOMEM
-
-    for (uint64_t page_vaddr = start_addr; page_vaddr < end_addr; page_vaddr += 4096) {
-        if (vmm_virt_to_phys_in(current->page_table, page_vaddr) == 0)
-            return -12; // ENOMEM
     }
 
-    uint64_t pte_flags = PTE_PRESENT | PTE_USER;
-    if (prot & PROT_WRITE)
-        pte_flags |= PTE_WRITABLE;
-    if (!(prot & PROT_EXEC))
-        pte_flags |= PTE_NX;
+    if (prot & PROT_WRITE) {
+        for (const VMA *curr = current->vmalist->head; curr; curr = curr->next) {
+            if (curr->start < end_addr && curr->end > start_addr && curr->backing_node && curr->type == VMAType::File &&
+                curr->backing_shared && !curr->backing_shared_write) {
+                spinlock_release_irqrestore(current->vma_lock_ptr, sl_flags);
+                return -EACCES;
+            }
+        }
+    }
 
-    // VMA metadata and the PTE rewrite happen under the shared address-space
-    // lock (vma_lock_ptr — threads share the leader's lock), so a concurrent
-    // munmap cannot free pages mid-rewrite. One batched shootdown replaces a
-    // per-page IPI round trip.
-    uint64_t sl_flags = spinlock_acquire_irqsave(current->vma_lock_ptr);
     // Cut the overlapping VMAs at the range boundaries first, then re-
     // protect exactly the covered sub-range. Writing the flags to a whole
     // straddling VMA instead clobbers the mapping's remaining pages: a
@@ -1623,6 +1630,9 @@ extern "C" int64_t sys_mprotect(void *addr, size_t len, int prot)
         if (phys != 0) {
             uint64_t old_flags = vmm_get_page_flags_in(current->page_table, page_vaddr);
             uint64_t new_flags = pte_flags | (old_flags & (PTE_SHARED | PTE_EXTERNAL));
+            const VMA *vma = vma_find(current->vmalist->head, page_vaddr);
+            if (vma && vma->backing_node && vma->type == VMAType::File && vma->backing_shared)
+                new_flags &= ~PTE_WRITABLE; // first write marks the cache dirty
             // COW pages (frame still shared with a fork child) must not
             // become writable in place: the parent would write the shared
             // frame while the child maps it read-only. Leave RO and let the
@@ -1732,11 +1742,12 @@ extern "C" void sys_mmap_debug_fail_after(uint64_t n)
 // then the frame release - freeing before the flush would let a
 // reallocated frame be re-mapped while a stale translation lingers.
 static void mmap_rollback_half_mapping(Process *p, uint64_t *pml4, uint64_t virt_start, uint64_t virt_end,
-                                       MmapRollbackJournal *journal, uint64_t lock_flags, File *memfd_file)
+                                       MmapRollbackJournal *journal, uint64_t lock_flags, File *mapped_file)
 {
     for (size_t j = 0; j < journal->total; j++)
         vmm_unmap_page_no_flush(pml4, virt_start + (j * 4096));
-    vma_remove(&p->vmalist->head, virt_start, virt_end);
+    VMA *retired = nullptr;
+    vma_remove(&p->vmalist->head, virt_start, virt_end, &retired);
 #ifdef DEBUG
     g_mmap_debug_rollback_seq = 1;
 #endif
@@ -1769,8 +1780,9 @@ static void mmap_rollback_half_mapping(Process *p, uint64_t *pml4, uint64_t virt
 #ifdef DEBUG
     g_mmap_debug_rollback_seq = 4;
 #endif
-    if (memfd_file)
-        file_release(memfd_file);
+    if (mapped_file)
+        file_release(mapped_file);
+    vma_free_all(retired);
 }
 
 extern "C" uint64_t sys_mmap_impl(uint64_t length_raw, uint64_t prot, uint64_t map_flags, int fd, uint64_t offset)
@@ -1784,23 +1796,50 @@ extern "C" uint64_t sys_mmap_impl(uint64_t length_raw, uint64_t prot, uint64_t m
         return static_cast<uint64_t>(-ENOMEM);
     size_t num_pages = length / 4096;
 
-    if ((offset & 0xFFFULL) != 0)
+    if ((offset & 0xFFFULL) != 0 || offset > static_cast<uint64_t>(INT64_MAX))
         return static_cast<uint64_t>(-EINVAL);
+    if (offset > UINT64_MAX - length)
+        return static_cast<uint64_t>(-ENOMEM);
     size_t page_offset = offset / 4096;
 
     uint64_t virt_start = 0x100000000ULL;
 
-    // A mapping lives on as long as it is mapped, so it holds a reference to
-    // the open file (and through it the vnode), not to the descriptor.
-    File *memfd_file = nullptr;
-    if (fd >= 0 && fd < MAX_OPEN_FILES) {
+    // A regular file mapping retains its vnode through the VMA. Memfd keeps
+    // its existing eager page-backed path. Neither becomes anonymous merely
+    // because its descriptor type is unsupported.
+    File *mapped_file = nullptr;
+    bool backing_shared_write = false;
+    if (fd >= 0) {
+        if (fd >= MAX_OPEN_FILES)
+            return static_cast<uint64_t>(-EBADF);
         File *candidate = fd_get(fd);
-        if (candidate && candidate->vnode && is_memfd_vnode(candidate->vnode))
-            memfd_file = candidate;
-        else if (candidate)
+        if (!candidate || !candidate->vnode) {
             file_release(candidate);
+            return static_cast<uint64_t>(-EBADF);
+        }
+        const uint32_t access = candidate->flags & O_ACCMODE;
+        const bool shared = (map_flags & MAP_SHARED) != 0;
+        const bool shared_write = shared && (prot & PROT_WRITE) != 0;
+        const bool guarded_write = (candidate->flags & FILE_FLAG_STORAGE_GUARDED_WRITE) != 0;
+        if (access == O_WRONLY ||
+            (shared_write && (access == O_RDONLY || (guarded_write && !storage_writes_allowed())))) {
+            file_release(candidate);
+            return static_cast<uint64_t>(-EACCES);
+        }
+        const uint32_t mapping_kind = map_flags & (MAP_SHARED | MAP_PRIVATE);
+        if (!is_memfd_vnode(candidate->vnode) && mapping_kind != MAP_SHARED && mapping_kind != MAP_PRIVATE) {
+            file_release(candidate);
+            return static_cast<uint64_t>(-EINVAL);
+        }
+        if (!is_memfd_vnode(candidate->vnode) && !vfs_mmap_supported(candidate->vnode)) {
+            file_release(candidate);
+            return static_cast<uint64_t>(-ENODEV);
+        }
+        mapped_file = candidate;
+        backing_shared_write = shared && access != O_RDONLY && (!guarded_write || storage_writes_allowed());
     }
-    VNode *memfd_node = memfd_file ? memfd_file->vnode : nullptr;
+    VNode *memfd_node = mapped_file && is_memfd_vnode(mapped_file->vnode) ? mapped_file->vnode : nullptr;
+    VNode *backing_node = mapped_file && !memfd_node ? mapped_file->vnode : nullptr;
 
     uint64_t *target_pml4 = p->page_table ? p->page_table : vmm_get_kernel_pml4();
 
@@ -1820,16 +1859,16 @@ extern "C" uint64_t sys_mmap_impl(uint64_t length_raw, uint64_t prot, uint64_t m
             uint64_t probe_end = 0;
             if (!checked_add_u64(virt_start, length, &probe_end)) {
                 spinlock_release_irqrestore(p->vma_lock_ptr, vma_flags_lock);
-                if (memfd_node)
-                    file_release(memfd_file);
+                if (mapped_file)
+                    file_release(mapped_file);
                 return static_cast<uint64_t>(-ENOMEM);
             }
             // Check if [virt_start, virt_start + length) overlaps with curr
             if (virt_start < curr->end && probe_end > curr->start) {
                 if (curr->end > UINT64_MAX - 0xFFFULL) {
                     spinlock_release_irqrestore(p->vma_lock_ptr, vma_flags_lock);
-                    if (memfd_node)
-                        file_release(memfd_file);
+                    if (mapped_file)
+                        file_release(mapped_file);
                     return static_cast<uint64_t>(-ENOMEM);
                 }
                 virt_start = (curr->end + 0xFFFULL) & ~0xFFFULL;
@@ -1842,8 +1881,8 @@ extern "C" uint64_t sys_mmap_impl(uint64_t length_raw, uint64_t prot, uint64_t m
     uint64_t virt_end = 0;
     if (!checked_add_u64(virt_start, length, &virt_end) || virt_end >= USER_STACK_TOP) {
         spinlock_release_irqrestore(p->vma_lock_ptr, vma_flags_lock);
-        if (memfd_node)
-            file_release(memfd_file);
+        if (mapped_file)
+            file_release(mapped_file);
         return static_cast<uint64_t>(-ENOMEM);
     }
 
@@ -1860,14 +1899,26 @@ extern "C" uint64_t sys_mmap_impl(uint64_t length_raw, uint64_t prot, uint64_t m
     // it again, and no other lock is held while we hold this one
     // (fd/memfd/pmm are leaves taken underneath).
     VMAType vma_type = VMAType::Data;
-    if (memfd_node && (map_flags & MAP_SHARED)) {
+    if ((memfd_node || backing_node) && (map_flags & MAP_SHARED)) {
         flags |= PTE_SHARED;
         vma_type = VMAType::Shared;
     }
+
+    if (backing_node) {
+        // Regular files reserve their range now and populate on first fault.
+        // The VMA takes its own vnode reference before the open-file one is
+        // released, so close() never invalidates an established mapping.
+        VMA *mapping = vma_add_file(&p->vmalist->head, virt_start, virt_end, flags, vma_type, backing_node, offset,
+                                    backing_shared_write);
+        spinlock_release_irqrestore(p->vma_lock_ptr, vma_flags_lock);
+        file_release(mapped_file);
+        return mapping ? virt_start : static_cast<uint64_t>(-ENOMEM);
+    }
+
     if (!vma_add(&p->vmalist->head, virt_start, virt_end, flags, vma_type)) {
         spinlock_release_irqrestore(p->vma_lock_ptr, vma_flags_lock);
-        if (memfd_node)
-            file_release(memfd_file);
+        if (mapped_file)
+            file_release(mapped_file);
         return static_cast<uint64_t>(-ENOMEM);
     }
 
@@ -1914,13 +1965,13 @@ extern "C" uint64_t sys_mmap_impl(uint64_t length_raw, uint64_t prot, uint64_t m
         }
 
         spinlock_release_irqrestore(p->vma_lock_ptr, vma_flags_lock);
-        file_release(memfd_file);
+        file_release(mapped_file);
         mmap_journal_release_chunks(&journal);
         asm volatile("mov %%cr3, %%rax; mov %%rax, %%cr3" ::: "rax", "memory");
         return virt_start;
 
     rollback_memfd:
-        mmap_rollback_half_mapping(p, target_pml4, virt_start, virt_end, &journal, vma_flags_lock, memfd_file);
+        mmap_rollback_half_mapping(p, target_pml4, virt_start, virt_end, &journal, vma_flags_lock, mapped_file);
         return static_cast<uint64_t>(-ENOMEM);
     }
 

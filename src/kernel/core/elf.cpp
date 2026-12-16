@@ -275,7 +275,7 @@ static constexpr uint64_t k_user_address_limit = 0x0000800000000000ULL;
         if (next->type == VMAType::Data)
             curr->type = VMAType::Data;
         curr->next = next->next;
-        free(next);
+        vma_destroy(next);
     }
 
     if (prev && prev->end >= curr->start) {
@@ -284,7 +284,7 @@ static constexpr uint64_t k_user_address_limit = 0x0000800000000000ULL;
         if (curr->type == VMAType::Data)
             prev->type = VMAType::Data;
         prev->next = curr->next;
-        free(curr);
+        vma_destroy(curr);
     }
 
     return true;

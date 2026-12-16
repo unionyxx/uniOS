@@ -2174,8 +2174,10 @@ static void record_sigchld(int sig, siginfo_t *info, void *context)
     (void)sig;
     (void)context;
     const int index = g_sigchld_count;
-    if (index >= 6)
+    if (index >= 6) {
+        LOG_ERROR(LOG_SCOPE, "SIGCHLD recorder overflow for pid %d", info->si_pid);
         _exit(94);
+    }
     g_sigchld_codes[index] = info->si_code;
     g_sigchld_pids[index] = info->si_pid;
     g_sigchld_statuses[index] = info->si_status;
@@ -2866,9 +2868,9 @@ static bool scenario_libc(void)
         return false;
 
     if (!path_is_storage("/data") || !path_is_storage("/data/etc") || !path_is_storage("/Users") ||
-        !path_is_storage("/Users/root/Downloads") || !path_is_storage("/Volumes") ||
-        !path_is_storage("/Volumes/USB") || path_is_storage("/Users-other") || path_is_storage("/Volumeset") ||
-        path_is_storage("/tmp") || path_is_storage(NULL))
+        !path_is_storage("/Users/root/Downloads") || !path_is_storage("/Volumes") || !path_is_storage("/Volumes/USB") ||
+        path_is_storage("/Users-other") || path_is_storage("/Volumeset") || path_is_storage("/tmp") ||
+        path_is_storage(NULL))
         return false;
 
     pthread_attr_t attr;
@@ -3037,6 +3039,152 @@ out:
     unlink(path);
     unlink("/Users/root/STDIO.DIR/FILE");
     rmdir("/Users/root/STDIO.DIR");
+    return ok;
+}
+
+/* ---- file-backed VM: demand faults, COW, fork and cache coherence. ------ */
+
+static bool scenario_filevm(void)
+{
+    static const char disk_path[] = "/data/FILEVM.BIN";
+    static const char root_path[] = "/FILEVM.BIN";
+    const char *path = disk_path;
+    int fd = -1;
+    void *shared = MAP_FAILED;
+    void *private_map = MAP_FAILED;
+    void *alias = MAP_FAILED;
+    pid_t child = -1;
+    bool child_reaped = false;
+    bool ok = false;
+    const int saved_sigchld_count = g_sigchld_count;
+    int saved_sigchld_codes[6];
+    int saved_sigchld_pids[6];
+    int saved_sigchld_statuses[6];
+    memcpy(saved_sigchld_codes, (const void *)g_sigchld_codes, sizeof(saved_sigchld_codes));
+    memcpy(saved_sigchld_pids, (const void *)g_sigchld_pids, sizeof(saved_sigchld_pids));
+    memcpy(saved_sigchld_statuses, (const void *)g_sigchld_statuses, sizeof(saved_sigchld_statuses));
+    const char *stage = "open";
+
+    unlink(disk_path);
+    unlink(root_path);
+    fd = open(path, O_RDWR | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) {
+        path = root_path;
+        fd = open(path, O_RDWR | O_CREAT | O_TRUNC, 0644);
+    }
+    if (fd < 0)
+        goto out;
+
+    stage = "write";
+    uint8_t image[8192];
+    for (size_t i = 0; i < sizeof(image); i++)
+        image[i] = (uint8_t)(i * 29u + 3u);
+    if (write(fd, image, sizeof(image)) != (ssize_t)sizeof(image))
+        goto out;
+
+    // Offset mappings start at the file's second page. Both VMAs and the
+    // descriptor close precede the first fault, including in the child.
+    stage = "map";
+    shared = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 4096);
+    private_map = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE, fd, 4096);
+    if (shared == MAP_FAILED || private_map == MAP_FAILED)
+        goto out;
+    close(fd);
+    fd = -1;
+
+    stage = "fork";
+    child = fork();
+    if (child == 0) {
+        volatile uint8_t *s = (volatile uint8_t *)shared;
+        volatile uint8_t *p = (volatile uint8_t *)private_map;
+        if (s[0] != image[4096])
+            _exit(10);
+        if (p[0] != image[4096])
+            _exit(11);
+        s[0] = 0xA7;
+        p[0] = 0xB8;
+        if (s[0] != 0xA7 || p[0] != 0xB8)
+            _exit(12);
+        if (munmap(shared, 4096) != 0 || munmap(private_map, 4096) != 0)
+            _exit(13);
+        _exit(0);
+    }
+    if (child < 0)
+        goto out;
+
+    stage = "wait";
+    int status = 0;
+    if (waitpid(child, &status, 0) != child || !WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+        LOG_ERROR(LOG_SCOPE, "scenario filevm: child status %x", status);
+        goto out;
+    }
+    child_reaped = true;
+    stage = "parent mappings";
+
+    // The parent's private page has never been populated, so its first read
+    // sees the current cache contents just like the shared mapping. Its first
+    // write must then break COW without changing that shared cache page.
+    volatile uint8_t *s = (volatile uint8_t *)shared;
+    volatile uint8_t *p = (volatile uint8_t *)private_map;
+    const uint8_t parent_shared = s[0];
+    const uint8_t parent_private = p[0];
+    if (parent_shared != 0xA7 || parent_private != 0xA7)
+        goto out;
+    p[0] = 0xC9;
+    if (s[0] != 0xA7 || p[0] != 0xC9)
+        goto out;
+
+    stage = "pread";
+    fd = open(path, O_RDWR);
+    if (fd < 0)
+        goto out;
+    uint8_t readback = 0;
+    if (pread(fd, &readback, 1, 4096) != 1 || readback != 0xA7)
+        goto out;
+
+    stage = "alias";
+    alias = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 4096);
+    if (alias == MAP_FAILED)
+        goto out;
+    volatile uint8_t *a = (volatile uint8_t *)alias;
+    if (a[0] != 0xA7)
+        goto out;
+    a[0] = 0xD6;
+    if (s[0] != 0xD6 || pread(fd, &readback, 1, 4096) != 1 || readback != 0xD6)
+        goto out;
+
+    errno = 0;
+    if (ftruncate(fd, 0) == 0 || errno != EBUSY)
+        goto out;
+    sync();
+    ok = true;
+
+out:
+    if (!ok)
+        LOG_ERROR(LOG_SCOPE, "scenario filevm: failed at %s, errno %d, child %d", stage, errno, child);
+    if (alias != MAP_FAILED)
+        (void)munmap(alias, 4096);
+    if (private_map != MAP_FAILED)
+        (void)munmap(private_map, 4096);
+    if (shared != MAP_FAILED)
+        (void)munmap(shared, 4096);
+    if (fd >= 0)
+        close(fd);
+    if (child > 0 && !child_reaped) {
+        (void)kill(child, SIGKILL);
+        (void)waitpid(child, NULL, 0);
+    }
+
+    // Job-control tests leave their recorder armed with five events. This
+    // scenario is not a SIGCHLD test, so preserve that state for the terminal
+    // scenario instead of consuming its final recorder slot.
+    memcpy((void *)g_sigchld_codes, saved_sigchld_codes, sizeof(saved_sigchld_codes));
+    memcpy((void *)g_sigchld_pids, saved_sigchld_pids, sizeof(saved_sigchld_pids));
+    memcpy((void *)g_sigchld_statuses, saved_sigchld_statuses, sizeof(saved_sigchld_statuses));
+    g_sigchld_count = saved_sigchld_count;
+    sync();
+    unlink(disk_path);
+    unlink(root_path);
     return ok;
 }
 
@@ -3477,23 +3625,24 @@ int main(int argc, char **argv)
     const bool pty_ok = scenario_pty();
     const bool libc_ok = scenario_libc();
     const bool stdio_ok = scenario_stdio();
+    const bool filevm_ok = scenario_filevm();
     const bool unix_ok = scenario_unix();
     const bool term_ok = scenario_terminal();
 
     LOG_INFO(
         LOG_SCOPE,
         "thread self-test summary: create=%s mutex=%s cond=%s join=%s detach=%s tls=%s wavprobe=%s proc=%s exec=%s "
-        "net=%s sig=%s fault=%s child=%s jobs=%s time=%s pty=%s libc=%s stdio=%s unix=%s term=%s",
+        "net=%s sig=%s fault=%s child=%s jobs=%s time=%s pty=%s libc=%s stdio=%s filevm=%s unix=%s term=%s",
         create_ok ? "PASS" : "FAIL", mutex_ok ? "PASS" : "FAIL", cond_ok ? "PASS" : "FAIL", join_ok ? "PASS" : "FAIL",
         detach_ok ? "PASS" : "FAIL", tls_ok ? "PASS" : "FAIL", wavprobe_ok ? "PASS" : "FAIL", proc_ok ? "PASS" : "FAIL",
         exec_ok ? "PASS" : "FAIL", net_ok ? (g_net_skipped ? "SKIP" : "PASS") : "FAIL", sig_ok ? "PASS" : "FAIL",
         fault_ok ? "PASS" : "FAIL", child_ok ? "PASS" : "FAIL", jobs_ok ? "PASS" : "FAIL", time_ok ? "PASS" : "FAIL",
-        pty_ok ? "PASS" : "FAIL", libc_ok ? "PASS" : "FAIL", stdio_ok ? "PASS" : "FAIL", unix_ok ? "PASS" : "FAIL",
-        term_ok ? "PASS" : "FAIL");
+        pty_ok ? "PASS" : "FAIL", libc_ok ? "PASS" : "FAIL", stdio_ok ? "PASS" : "FAIL", filevm_ok ? "PASS" : "FAIL",
+        unix_ok ? "PASS" : "FAIL", term_ok ? "PASS" : "FAIL");
 
     return (create_ok && mutex_ok && cond_ok && join_ok && detach_ok && tls_ok && wavprobe_ok && proc_ok && exec_ok &&
-            net_ok && sig_ok && fault_ok && child_ok && jobs_ok && time_ok && pty_ok && libc_ok && stdio_ok && unix_ok &&
-            term_ok)
+            net_ok && sig_ok && fault_ok && child_ok && jobs_ok && time_ok && pty_ok && libc_ok && stdio_ok &&
+            filevm_ok && unix_ok && term_ok)
                ? 0
                : 1;
 }

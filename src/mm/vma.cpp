@@ -1,8 +1,14 @@
 #include <kernel/cpu.h>
 #include <kernel/debug.h>
+#include <kernel/fs/vfs.h>
 #include <kernel/mm/heap.h>
 #include <kernel/mm/vma.h>
 #include <kernel/process.h>
+
+static bool vma_file_backed(const VMA *vma)
+{
+    return vma && vma->type == VMAType::File && vma->backing_node != nullptr;
+}
 
 [[nodiscard]] VMA *vma_find(VMA *list, uint64_t addr)
 {
@@ -28,6 +34,10 @@
         sentinel->flags = 0;
         sentinel->type = VMAType::Generic;
         sentinel->is_cow = false;
+        sentinel->backing_node = nullptr;
+        sentinel->backing_offset = 0;
+        sentinel->backing_shared = false;
+        sentinel->backing_shared_write = false;
         sentinel->next = nullptr;
         *list_ptr = sentinel;
     }
@@ -52,13 +62,53 @@
     new_vma->flags = flags;
     new_vma->type = type;
     new_vma->is_cow = false;
+    new_vma->backing_node = nullptr;
+    new_vma->backing_offset = 0;
+    new_vma->backing_shared = false;
+    new_vma->backing_shared_write = false;
     new_vma->next = *link;
 
     *link = new_vma;
     return new_vma;
 }
 
-void vma_remove(VMA **list_ptr, uint64_t start, uint64_t end)
+[[nodiscard]] VMA *vma_add_file(VMA **list_ptr, uint64_t start, uint64_t end, uint64_t flags, VMAType type, VNode *node,
+                                uint64_t file_offset, bool shared_write)
+{
+    if (!node)
+        return nullptr;
+    VMA *vma = vma_add(list_ptr, start, end, flags, type);
+    if (!vma)
+        return nullptr;
+    __sync_fetch_and_add(&node->ref_count, 1);
+    vma->type = VMAType::File;
+    vma->backing_node = node;
+    vma->backing_offset = file_offset;
+    vma->backing_shared = type == VMAType::Shared;
+    vma->backing_shared_write = shared_write;
+    return vma;
+}
+
+void vma_destroy(VMA *vma)
+{
+    if (!vma)
+        return;
+    if (vma_file_backed(vma))
+        vfs_close_vnode(vma->backing_node);
+    free(vma);
+}
+
+static void vma_retire(VMA *vma, VMA **retired)
+{
+    if (!retired) {
+        vma_destroy(vma);
+        return;
+    }
+    vma->next = *retired;
+    *retired = vma;
+}
+
+void vma_remove(VMA **list_ptr, uint64_t start, uint64_t end, VMA **retired)
 {
     if (!list_ptr)
         return;
@@ -67,13 +117,13 @@ void vma_remove(VMA **list_ptr, uint64_t start, uint64_t end)
         if ((*link)->start == start && (*link)->end == end) {
             VMA *target = *link;
             *link = target->next;
-            free(target);
+            vma_retire(target, retired);
             return;
         }
     }
 }
 
-[[nodiscard]] bool vma_unmap(VMA **list_ptr, uint64_t start, uint64_t end)
+[[nodiscard]] bool vma_unmap(VMA **list_ptr, uint64_t start, uint64_t end, VMA **retired)
 {
     if (!list_ptr || start >= end)
         return false;
@@ -87,9 +137,11 @@ void vma_remove(VMA **list_ptr, uint64_t start, uint64_t end)
         } else if (start <= curr->start && end >= curr->end) {
             // Case 2: Complete overlap -> delete
             *link = curr->next;
-            free(curr);
+            vma_retire(curr, retired);
         } else if (start <= curr->start && end < curr->end) {
             // Case 3: Trim left
+            if (vma_file_backed(curr))
+                curr->backing_offset += end - curr->start;
             curr->start = end;
             link = &curr->next;
         } else if (start > curr->start && end >= curr->end) {
@@ -103,12 +155,12 @@ void vma_remove(VMA **list_ptr, uint64_t start, uint64_t end)
                 // Out of memory during VMA split
                 return false;
             }
+            *new_vma = *curr;
             new_vma->start = end;
-            new_vma->end = curr->end;
-            new_vma->flags = curr->flags;
-            new_vma->type = curr->type;
-            new_vma->is_cow = curr->is_cow;
-            new_vma->next = curr->next;
+            if (vma_file_backed(new_vma)) {
+                new_vma->backing_offset += end - curr->start;
+                __sync_fetch_and_add(&new_vma->backing_node->ref_count, 1);
+            }
 
             curr->end = start;
             curr->next = new_vma;
@@ -137,12 +189,12 @@ void vma_remove(VMA **list_ptr, uint64_t start, uint64_t end)
                 VMA *tail = static_cast<VMA *>(malloc(sizeof(VMA)));
                 if (!tail)
                     return false;
+                *tail = *curr;
                 tail->start = addr;
-                tail->end = curr->end;
-                tail->flags = curr->flags;
-                tail->type = curr->type;
-                tail->is_cow = curr->is_cow;
-                tail->next = curr->next;
+                if (vma_file_backed(tail)) {
+                    tail->backing_offset += addr - curr->start;
+                    __sync_fetch_and_add(&tail->backing_node->ref_count, 1);
+                }
                 curr->end = addr;
                 curr->next = tail;
                 break;
@@ -152,7 +204,7 @@ void vma_remove(VMA **list_ptr, uint64_t start, uint64_t end)
     return true;
 }
 
-[[nodiscard]] VMA *vma_clone(const VMA *src_list)
+[[nodiscard]] VMA *vma_clone(const VMA *src_list, VMA **retired)
 {
     VMA *new_list = nullptr;
     VMA **link = &new_list;
@@ -160,12 +212,24 @@ void vma_remove(VMA **list_ptr, uint64_t start, uint64_t end)
     for (const VMA *current = src_list; current; current = current->next) {
         VMA *new_vma = static_cast<VMA *>(malloc(sizeof(VMA)));
         if (!new_vma) {
-            vma_free_all(new_list);
+            if (retired) {
+                VMA *tail = new_list;
+                while (tail && tail->next)
+                    tail = tail->next;
+                if (tail) {
+                    tail->next = *retired;
+                    *retired = new_list;
+                }
+            } else {
+                vma_free_all(new_list);
+            }
             return nullptr;
         }
 
         *new_vma = *current;
         new_vma->next = nullptr;
+        if (vma_file_backed(new_vma))
+            __sync_fetch_and_add(&new_vma->backing_node->ref_count, 1);
 
         *link = new_vma;
         link = &new_vma->next;
@@ -203,7 +267,7 @@ void vma_free_all(VMA *list)
 {
     while (list) {
         VMA *next = list->next;
-        free(list);
+        vma_destroy(list);
         list = next;
     }
 }
