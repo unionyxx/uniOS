@@ -202,7 +202,9 @@ void cmd_ls(const char *path)
 void cmd_cd(const char *path)
 {
     if (!path || strlen(path) == 0) {
-        path = "/";
+        path = getenv("HOME");
+        if (!path || !path[0])
+            path = "/Users/root";
     }
     char resolved[256];
     shell_resolve_path(path, resolved);
@@ -1842,14 +1844,13 @@ void cmd_fetch(const char *args)
             strncpy(name, base, sizeof(name) - 1);
             name[sizeof(name) - 1] = '\0';
         }
-        struct stat data_st;
-        if (stat("/data", &data_st) == 0 && S_ISDIR(data_st.st_mode)) {
-            mkdir("/data/Downloads", 0755);
-            path_join("/data/Downloads", name, out_path, sizeof(out_path));
-        } else {
-            printf("fetch: /data unavailable, writing to current directory\n");
-            path_join(g_current_shell ? g_current_shell->cwd : "/", name, out_path, sizeof(out_path));
-        }
+        const char *home = getenv("HOME");
+        if (!home || !home[0])
+            home = "/Users/root";
+        char downloads[256];
+        path_join(home, "Downloads", downloads, sizeof(downloads));
+        mkdir(downloads, 0755);
+        path_join(downloads, name, out_path, sizeof(out_path));
     }
     if (!to_stdout) {
         out_fd = open(out_path, O_WRONLY | O_CREAT | O_TRUNC, 0644);

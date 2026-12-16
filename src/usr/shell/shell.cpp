@@ -70,9 +70,15 @@ void shell_put_char(char c)
     putchar(c);
 }
 
+static const char *shell_user_name()
+{
+    const char *user = getenv("USER");
+    return user && user[0] ? user : "root";
+}
+
 int get_prompt_len()
 {
-    int len = 14; // "root@unios " + " $ "
+    int len = (int)strlen(shell_user_name()) + 10; // "@unios " + " $ "
     if (g_current_shell)
         len += (int)strlen(g_current_shell->cwd);
     return len;
@@ -82,15 +88,16 @@ void print_prompt()
 {
     const char *cwd = g_current_shell ? g_current_shell->cwd : "/";
     const char *marker = (g_current_shell && g_current_shell->last_exit_status != 0) ? "!" : "$";
-    printf("\x1b[90mroot@unios\x1b[0m \x1b[34m%s\x1b[0m %s ", cwd, marker);
+    printf("\x1b[90m%s@unios\x1b[0m \x1b[34m%s\x1b[0m %s ", shell_user_name(), cwd, marker);
 }
 
 void shell_init_state(ShellState *s)
 {
     memset(s, 0, sizeof(ShellState));
-    struct stat st = {};
-    const char *initial_cwd = (stat("/data", &st) == 0 && S_ISDIR(st.st_mode)) ? "/data" : "/";
-    strncpy(s->cwd, initial_cwd, 255);
+    const char *home = getenv("HOME");
+    if (!home || !home[0])
+        home = "/Users/root";
+    strncpy(s->cwd, home, 255);
     s->cwd[255] = '\0';
 }
 

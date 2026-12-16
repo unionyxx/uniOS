@@ -32,7 +32,7 @@ For real hardware, write `boot.img` to a USB drive as a raw disk image. The kern
 - El Torito boot catalog with platform ID `0xEF` (EFI); the boot image is the entire `efi.img`, which firmware mounts as the ESP.
 - Visible tree: `/EFI/BOOT/BOOTX64.EFI;1`, `/KERNEL.ELF;1`, `/UNIFS.IMG;1`.
 - Timestamps honor `SOURCE_DATE_EPOCH` for reproducible builds.
-- The ISO has no `UNI_DATA` partition; persistence requires a reachable `UNI_DATA` volume on another disk.
+- The ISO has no `UNI_DATA` partition; persistence requires a reachable `UNI_DATA` volume on another disk. With none attached, `/Users/root` and its eight standard folders still exist in the volatile RAM overlay and are reseeded on each boot.
 
 ## unifs.img — Root Filesystem
 

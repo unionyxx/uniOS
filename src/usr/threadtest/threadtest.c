@@ -12,6 +12,7 @@
 #include <elf.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <path.h>
 #include <poll.h>
 #include <pty.h>
 #include <signal.h>
@@ -2549,6 +2550,12 @@ static bool scenario_libc(void)
     if (strtol(invalid, &end, 1) != 0 || end != invalid || errno != EINVAL)
         return false;
     if (atoi("2147483648") != 2147483647 || atoi("-2147483649") != (-2147483647 - 1))
+        return false;
+
+    if (!path_is_storage("/data") || !path_is_storage("/data/etc") || !path_is_storage("/Users") ||
+        !path_is_storage("/Users/root/Downloads") || !path_is_storage("/Volumes") ||
+        !path_is_storage("/Volumes/USB") || path_is_storage("/Users-other") || path_is_storage("/Volumeset") ||
+        path_is_storage("/tmp") || path_is_storage(NULL))
         return false;
 
     pthread_attr_t attr;

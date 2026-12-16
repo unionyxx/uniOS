@@ -471,7 +471,7 @@ bool kuser_create(const char *username, const char *password, uint32_t uid)
     kstring::strncat(entry, uid_str, 255);
     kstring::strncat(entry, ":", 255);
     kstring::strncat(entry, uid_str, 255);
-    kstring::strncat(entry, "::/home/", 255);
+    kstring::strncat(entry, "::/Users/", 255);
     kstring::strncat(entry, username, 255);
     kstring::strncat(entry, ":/bin/sh\n", 255);
     int len = kstring::strlen(entry);
@@ -506,7 +506,7 @@ bool kuser_create(const char *username, const char *password, uint32_t uid)
     }
 
     // 3. Create home dir
-    char home[256] = "/home/";
+    char home[256] = "/Users/";
     kstring::strncat(home, username, 255);
     vfs_mkdir(home, 0755);
 

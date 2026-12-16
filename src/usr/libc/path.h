@@ -22,8 +22,8 @@ void path_join(const char *base, const char *name, char *out, size_t out_size);
 // NULL). Trailing slashes are stripped first.
 void path_parent(const char *path, char *out, size_t out_size);
 
-// True for paths on the persistent storage volumes (/data and /vol/), the
-// mounts whose writability follows the system storage mode.
+// True for paths in the persistent storage namespaces (/data, /Users, and
+// /Volumes), whose mounts normally follow the system storage mode.
 bool path_is_storage(const char *path);
 
 #ifdef __cplusplus

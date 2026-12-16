@@ -11,7 +11,7 @@ No libc in the kernel, no exceptions, no RTTI. Memory management, PCI, ACPI, USB
 | Boot | Meridian UEFI loader, repo-owned `BootInfo` ABI, GOP framebuffer with EDID-driven mode selection |
 | Kernel | Higher-half C++20 kernel, preemptive O(1)-style scheduler, SMP up to 8 cores, syscalls via `syscall` instruction |
 | Memory | Bitmap PMM with frame refcounts, 4-level paging, HHDM direct map, bucketed kernel heap |
-| Filesystems | VFS with page cache, read-only uniFS root with volatile RAM overlay, FAT32 for persistent `/data` |
+| Filesystems | VFS with page cache, read-only uniFS root with volatile RAM overlay, FAT32 `/data` with the `/Users/root` home alias |
 | Drivers | PCI (ECAM + legacy), ACPI/APIC, ATA, AHCI, USB xHCI/HID/MSC, PS/2, e1000, RTL8139, AC97, HDA |
 | Networking | Polling IPv4 stack: ARP, ICMP, UDP, TCP (RFC 5681-style congestion control), DHCP, DNS |
 | Userspace | Native ELF programs, libc subset, immediate-mode GUI library, shell with scripting, desktop apps |
@@ -33,7 +33,7 @@ No libc in the kernel, no exceptions, no RTTI. Memory management, PCI, ACPI, USB
 - [Processes](processes.md) — fork/exec/exit lifecycle and signals.
 - [System calls](syscalls.md) — the syscall ABI and the complete call table.
 - [VFS](vfs.md) — vnodes, mounts, page cache, pipes, memfd.
-- [Filesystems](filesystems.md) — uniFS, FAT32, and the `/data` volume.
+- [Filesystems](filesystems.md) — uniFS, FAT32, `/data`, and the `/Users` / `/Volumes` namespaces.
 - [Drivers](drivers.md) — PCI, ACPI, APIC, and the driver binding model.
 - [Storage drivers](storage-drivers.md) — ATA, AHCI, USB mass storage, partitions.
 - [USB](usb.md) — xHCI host controller, enumeration, HID.

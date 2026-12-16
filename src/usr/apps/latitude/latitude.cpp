@@ -556,7 +556,7 @@ static bool resolve_input_path(AppState *state, const char *input, char *out, si
     if (trimmed[0] == '/') {
         strlcpy(out, trimmed, out_size);
     } else {
-        const char *base = state->project_path[0] ? state->project_path : "/data";
+        const char *base = state->project_path[0] ? state->project_path : "/Users/root";
         path_join(base, trimmed, out, out_size);
     }
     return out[0] != '\0';
@@ -1628,7 +1628,7 @@ static bool save_file(AppState *state)
     if (!state->buffer->path[0]) {
         char default_path[512];
         const char *base =
-            state->project_path[0] && strcmp(state->project_path, "/") != 0 ? state->project_path : "/data";
+            state->project_path[0] && strcmp(state->project_path, "/") != 0 ? state->project_path : "/Users/root";
         path_join(base, "untitled.txt", default_path, sizeof(default_path));
         set_buffer_path(state, default_path, false);
     }
@@ -1701,7 +1701,8 @@ static void new_file(AppState *state)
     if (!state || !state->buffer)
         return;
     char path[512];
-    const char *base = state->project_path[0] && strcmp(state->project_path, "/") != 0 ? state->project_path : "/data";
+    const char *base =
+        state->project_path[0] && strcmp(state->project_path, "/") != 0 ? state->project_path : "/Users/root";
     path_join(base, "untitled.txt", path, sizeof(path));
     reset_buffer(state->buffer, path);
     sync_path_input(state);
@@ -1890,7 +1891,7 @@ static void load_project(AppState *state, const char *path)
     if (!state)
         return;
     struct stat st = {};
-    const char *target = path && path[0] ? path : "/data";
+    const char *target = path && path[0] ? path : "/Users/root";
     if (stat(target, &st) != 0 || !S_ISDIR(st.st_mode))
         target = "/";
 
@@ -3839,10 +3840,10 @@ extern "C" int main()
     state->highlight_enabled = app_setting_load_int("latitude_highlight", 1) != 0;
     state->wrap_enabled = app_setting_load_int("latitude_wrap", 0) != 0;
     state->first_seg = 0;
-    reset_buffer(buffer, "/data/untitled.txt");
+    reset_buffer(buffer, "/Users/root/untitled.txt");
     sync_path_input(state);
     set_status(state, "Ready");
-    load_project(state, "/data");
+    load_project(state, "/Users/root");
     build_outline(state);
 
     AppConfig config = {};

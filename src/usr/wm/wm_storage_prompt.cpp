@@ -126,7 +126,9 @@ void ensure_default_user_storage_layout()
     struct StandardDir
     {
         const char *c;
-    } dirs[] = {{"/data/Desktop"}, {"/data/Documents"}, {"/data/Downloads"}, {"/data/Music"}, {"/data/Pictures"}};
+    } dirs[] = {{"/Users/root/Desktop"},  {"/Users/root/Documents"}, {"/Users/root/Downloads"},
+                {"/Users/root/Library"},  {"/Users/root/Movies"},    {"/Users/root/Music"},
+                {"/Users/root/Pictures"}, {"/Users/root/Public"}};
     for (auto d : dirs) {
         if (stat(d.c, &st) == 0 && S_ISDIR(st.st_mode))
             continue;
@@ -233,7 +235,7 @@ void draw_storage_prompt_overlay_clipped(const DirtyRect &clip)
     content_y +=
         gui_draw_wrapped_value(&g_backbuffer, text_x, content_y, text_w,
                                "Off hides persistent storage from apps. Read-Only allows browsing without disk writes. "
-                               "Writable enables normal file changes and seeds standard user folders in /data.",
+                               "Writable enables normal file changes and seeds standard user folders in /Users/root.",
                                g_gui_style.text, g_gui_style.app_surface);
 
     int note_y = content_y + gui_space_1_5();

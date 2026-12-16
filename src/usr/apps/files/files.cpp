@@ -16,6 +16,7 @@
 #include "../../libmedia/media_image.h"
 
 static constexpr int MAX_VOLUMES = 16;
+static constexpr char USER_HOME_PATH[] = "/Users/root";
 // Safety bound on a single directory listing so a hostile or corrupt volume
 // cannot exhaust memory; ordinary directories are far smaller.
 static constexpr int MAX_LIST_ROWS = 100000;
@@ -30,12 +31,12 @@ struct PlaceEntry
 };
 
 static constexpr PlaceEntry k_places[MAX_PLACES] = {
-    {"Home", "User storage", "/data"},
-    {"Desktop", "Desktop files", "/data/Desktop"},
-    {"Documents", "Documents", "/data/Documents"},
-    {"Downloads", "Downloads", "/data/Downloads"},
-    {"Music", "Music", "/data/Music"},
-    {"Pictures", "Pictures", "/data/Pictures"},
+    {"Home", "User storage", USER_HOME_PATH},
+    {"Desktop", "Desktop files", "/Users/root/Desktop"},
+    {"Documents", "Documents", "/Users/root/Documents"},
+    {"Downloads", "Downloads", "/Users/root/Downloads"},
+    {"Music", "Music", "/Users/root/Music"},
+    {"Pictures", "Pictures", "/Users/root/Pictures"},
 };
 
 static constexpr GuiGlyphKind k_place_glyphs[MAX_PLACES] = {
@@ -189,9 +190,10 @@ static void files_breadcrumb(const AppState *state, char *out, size_t out_size)
     char root_label[96];
     const char *rest = nullptr;
     root_label[0] = '\0';
-    if (strncmp(path, "/data", 5) == 0 && (path[5] == '\0' || path[5] == '/')) {
+    constexpr size_t home_len = sizeof(USER_HOME_PATH) - 1;
+    if (strncmp(path, USER_HOME_PATH, home_len) == 0 && (path[home_len] == '\0' || path[home_len] == '/')) {
         snprintf(root_label, sizeof(root_label), "Home");
-        rest = path + 5;
+        rest = path + home_len;
     } else {
         for (int i = 0; i < state->volume_count; i++) {
             const VolumeInfo &v = state->volumes[i];
@@ -334,8 +336,9 @@ static void files_location_title(const AppState *state, char *out, size_t out_si
         return;
     }
     const char *path = state->current_path;
-    if (strncmp(path, "/data", 5) == 0 && (path[5] == '\0' || path[5] == '/')) {
-        if (path[5] == '\0') {
+    constexpr size_t home_len = sizeof(USER_HOME_PATH) - 1;
+    if (strncmp(path, USER_HOME_PATH, home_len) == 0 && (path[home_len] == '\0' || path[home_len] == '/')) {
+        if (path[home_len] == '\0') {
             snprintf(out, out_size, "Home");
             return;
         }
@@ -896,11 +899,11 @@ static bool ensure_place_directory(AppState *state, const char *path)
     return false;
 }
 
-static void open_data_home(AppState *state)
+static void open_user_home(AppState *state)
 {
     if (!state)
         return;
-    strncpy(state->current_path, "/data", sizeof(state->current_path) - 1);
+    strncpy(state->current_path, USER_HOME_PATH, sizeof(state->current_path) - 1);
     state->current_path[sizeof(state->current_path) - 1] = '\0';
     state->volume_home = false;
     state->active_volume = find_data_volume_index(state);
@@ -921,7 +924,7 @@ static void activate_place(AppState *state, int place_index)
         struct stat st = {};
         if (stat(k_places[place_index].path, &st) != 0 || !S_ISDIR(st.st_mode)) {
             if (!storage_is_writable(state)) {
-                open_data_home(state);
+                open_user_home(state);
                 set_status(state, "Folder is unavailable in read-only mode");
                 app_invalidate_all(state->app);
                 return;
@@ -940,7 +943,7 @@ static void activate_place(AppState *state, int place_index)
     app_invalidate_all(state->app);
 }
 
-static void select_default_location(AppState *state, bool force_data_home)
+static void select_default_location(AppState *state, bool force_user_home)
 {
     if (!state)
         return;
@@ -953,8 +956,7 @@ static void select_default_location(AppState *state, bool force_data_home)
         return;
     }
 
-    int data_index = find_data_volume_index(state);
-    if (data_index >= 0 && (force_data_home || state->current_path[0] == '\0' || state->volume_home)) {
+    if (force_user_home || state->current_path[0] == '\0' || state->volume_home) {
         activate_place(state, 0);
         return;
     }
@@ -1116,13 +1118,13 @@ static void draw_volume_home(Surface *win, const GuiAppLayout *layout, AppState 
     if (state->storage_mode == STORAGE_MODE_OFF || volume_rows == 0) {
         cache->row_rects[0] = gui_rect_make(layout->body_rect.x, y, layout->body_rect.w, gui_app_nav_h());
         if (y + gui_app_nav_h() > 0 && y < view_h) {
-            gui_app_draw_list_row(win, cache->row_rects[0].x, cache->row_rects[0].y, cache->row_rects[0].w,
-                                  cache->row_rects[0].h, GUI_GLYPH_INFO,
-                                  state->storage_mode == STORAGE_MODE_OFF ? "Storage is off"
-                                                                          : "No storage volumes available",
-                                  state->storage_mode == STORAGE_MODE_OFF ? "Enable a storage mode to browse /data"
-                                                                          : "Attach a supported FAT32 volume",
-                                  false, false, false);
+            gui_app_draw_list_row(
+                win, cache->row_rects[0].x, cache->row_rects[0].y, cache->row_rects[0].w, cache->row_rects[0].h,
+                GUI_GLYPH_INFO,
+                state->storage_mode == STORAGE_MODE_OFF ? "Storage is off" : "No storage volumes available",
+                state->storage_mode == STORAGE_MODE_OFF ? "Enable a storage mode to browse /Users/root"
+                                                        : "Attach a supported FAT32 volume",
+                false, false, false);
         }
         return;
     }
@@ -1544,8 +1546,7 @@ static int compute_files_content_height(AppState *state, int content_w)
     if (state->show_sidebar) {
         // Headerbar deadzone (traffic lights) + pad + PLACES caption + gap.
         sidebar_h = gui_headerbar_h() + gui_space_1() + gui_line_height() + gui_scaled_metric(4);
-        int data_index = find_data_volume_index(state);
-        if (data_index >= 0 && state->storage_mode != STORAGE_MODE_OFF)
+        if (state->storage_mode != STORAGE_MODE_OFF)
             sidebar_h += MAX_PLACES * files_nav_pitch() + gui_space_1();
         else
             sidebar_h += files_nav_pitch() + gui_space_1();
@@ -1702,8 +1703,7 @@ static void draw_files(App *app, Surface *win, AppState *state, LayoutCache *cac
         int sy = gui_headerbar_h() + gui_space_1();
         gui_app_draw_section_caption(win, caption_x, sy, caption_w, "Places");
         sy += gui_line_height() + gui_scaled_metric(4);
-        int data_index = find_data_volume_index(state);
-        if (data_index >= 0 && state->storage_mode != STORAGE_MODE_OFF) {
+        if (state->storage_mode != STORAGE_MODE_OFF) {
             for (int i = 0; i < MAX_PLACES; i++) {
                 cache->place_rects[i] = gui_rect_make(item_x, sy, item_w, gui_app_nav_h());
                 bool active = !state->volume_home && strcmp(state->current_path, k_places[i].path) == 0;
@@ -1816,8 +1816,10 @@ static void navigate_up(AppState *state)
     if (state->volume_home)
         return;
     app_double_click_reset(&state->click);
-    if (state->active_volume >= 0 && state->active_volume < state->volume_count &&
-        strcmp(state->current_path, state->volumes[state->active_volume].mount_path) == 0) {
+    const bool at_user_home = strcmp(state->current_path, USER_HOME_PATH) == 0;
+    const bool at_volume_root = state->active_volume >= 0 && state->active_volume < state->volume_count &&
+                                strcmp(state->current_path, state->volumes[state->active_volume].mount_path) == 0;
+    if (at_user_home || at_volume_root) {
         state->volume_home = true;
         state->current_path[0] = '\0';
         state->rows.clear();

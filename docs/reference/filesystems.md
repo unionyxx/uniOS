@@ -1,6 +1,6 @@
 # Filesystems
 
-uniOS mounts boot content from `unifs.img` at `/` and persistent data from a FAT32 volume at `/data`. Removable volumes mount under `/vol`.
+uniOS mounts boot content from `unifs.img` at `/` and persistent data from a FAT32 volume at `/data`. The user-facing home is `/Users/root`, and removable volumes mount under `/Volumes`.
 
 ## uniFS — System Root
 
@@ -19,7 +19,7 @@ The boot image is never written. Writes are shadowed into a volatile RAM overlay
 - The RAM table is fully serialized by one spinlock: create re-validates existence under the lock (no duplicate names), delete re-validates its victim, and reads copy outside the lock with a generation counter — a concurrent realloc/free bumps the generation and the read retries, so a writer can never free a buffer an in-flight read is copying from.
 - Mount-time validation rejects entries whose names are not NUL-terminated within their 64 bytes (string views would walk into the offset/size fields).
 
-Nothing in the overlay survives reboot. Persistent state belongs on `/data`.
+Nothing in the overlay survives reboot. Persistent settings belong on `/data`; persistent user files belong under `/Users/root`, which is backed by `/data/Users/root` when a data volume is present.
 
 ## FAT32 — Persistent Data
 
@@ -35,7 +35,7 @@ Nothing in the overlay survives reboot. Persistent state belongs on `/data`.
 
 ## /data Mount Discovery
 
-Labels: the boot ESP is `UNI_OS`; the data volume is `UNI_DATA`. After mounting `/`, the kernel ensures `/data` and `/vol` exist (in the RAM overlay) and mounts the persistent volume in three phases, each scanning partitions first and then whole disks:
+Labels: the boot ESP is `UNI_OS`; the data volume is `UNI_DATA`. After mounting `/`, the kernel ensures the boot directories and `/data` exist in the RAM overlay, then mounts the persistent volume in three phases, each scanning partitions first and then whole disks:
 
 1. **Phase 0**: FAT32 volume labeled exactly `UNI_DATA`.
 2. **Phase 1**: any FAT32 volume except the boot label `UNI_OS`.
@@ -43,7 +43,26 @@ Labels: the boot ESP is `UNI_OS`; the data volume is `UNI_DATA`. After mounting 
 
 If the first attempt fails, late USB storage is settled (poll bursts + partition rescan) and the mount retries; the deferred boot task retries once more. With nothing mounted, settings become session-only (writes land in the volatile RAM overlay).
 
-The `/data` mount is storage-guarded (see below) and registered with the `SYSTEM_DATA` volume flag. Removable non-data volumes mount read-write at `/vol/<label>` with collision suffixes.
+The `/data` mount is storage-guarded (see below) and registered once with the `SYSTEM_DATA` volume flag. The data device is excluded from removable mounting. Other FAT32 volumes mount read-write at `/Volumes/<label>` with collision suffixes; generated mount paths are capped at 63 characters plus NUL so the VFS and volume records contain the same complete path.
+
+## Boot and User Directory Layout
+
+The kernel creates `/Library`, `/Applications`, `/Volumes`, `/private`, `/private/tmp`, and `/private/var` in the boot namespace. `/Library` and `/Applications` do not contain duplicate application installations: executables remain in `/bin` and shared assets remain in `/usr/share`. The ephemeral Unix socket filesystem stays mounted at `/tmp`; it is not aliased to `/private/tmp`.
+
+Before data discovery, the kernel also creates a volatile `/Users/root` and these eight canonical folders:
+
+- `Desktop`
+- `Documents`
+- `Downloads`
+- `Library`
+- `Movies`
+- `Music`
+- `Pictures`
+- `Public`
+
+After `/data` mounts, the kernel ensures `/data/Users`, looks up that directory vnode, and mounts the same vnode at `/Users` with `VFS_MOUNT_FLAG_STORAGE_GUARDED`. It does not initialize FAT32 again and does not register a second volume. It then seeds `/Users/root` and all eight folders through the alias, including when the data mount arrives late. An alias setup failure only logs a warning: the successful `/data` mount and its settings remain usable, the data-device retry loop stops, and the previously created volatile home stays in place.
+
+On a no-data ISO boot, `/Users/root` and its folders therefore remain usable but last only for that session. The WM repeats the canonical-folder seeding whenever writable storage is enabled. Existing `/data/Desktop`, `/data/Documents`, and other legacy user folders, plus all existing `/data` configuration paths, are preserved for manual migration; no files are moved automatically.
 
 ## Storage Guard
 
@@ -55,7 +74,7 @@ A global storage access mode gates guarded mounts (`src/fs/storage_guard.cpp`):
 | `READ_ONLY` (1) | Reads allowed, writes refused |
 | `WRITABLE` (2, default) | Full access |
 
-Guarded opens re-check the mode on every read/write/readdir through descriptor flags. `SYS_STORAGE_SET_MODE` is restricted to the window manager; the Preferences app requests changes through the shared registry, and the WM applies them (prompting the user when storage was disabled).
+Guarded opens re-check the mode on every read/write/readdir through descriptor flags. The `/Users` alias has the same guard as `/data`; the volatile no-data home is unguarded. `SYS_STORAGE_SET_MODE` is restricted to the window manager; the Preferences app requests changes through the shared registry, and the WM applies them (prompting the user when storage was disabled).
 
 ## User Database Persistence
 

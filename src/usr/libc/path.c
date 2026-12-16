@@ -56,5 +56,6 @@ bool path_is_storage(const char *path)
 {
     if (!path || !path[0])
         return false;
-    return strcmp(path, "/data") == 0 || strncmp(path, "/data/", 6) == 0 || strncmp(path, "/vol/", 5) == 0;
+    return strcmp(path, "/data") == 0 || strncmp(path, "/data/", 6) == 0 || strcmp(path, "/Users") == 0 ||
+           strncmp(path, "/Users/", 7) == 0 || strcmp(path, "/Volumes") == 0 || strncmp(path, "/Volumes/", 9) == 0;
 }

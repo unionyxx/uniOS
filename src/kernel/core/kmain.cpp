@@ -57,10 +57,15 @@ static char g_bootloader_name_buf[64];
 static char g_bootloader_version_buf[64];
 const char *g_bootloader_name = nullptr;
 const char *g_bootloader_version = nullptr;
-static bool g_vol_mount_ready = false;
+static bool g_volumes_mount_ready = false;
 static BlockDevice *g_data_device = nullptr;
 static constexpr const char *DATA_VOLUME_LABEL = "UNI_DATA";
 static constexpr const char *BOOT_VOLUME_LABEL = "UNI_OS";
+static constexpr const char *USER_HOME_PATH = "/Users/root";
+static constexpr const char *USER_DIRECTORY_PATHS[] = {
+    "/Users/root/Desktop", "/Users/root/Documents", "/Users/root/Downloads", "/Users/root/Library",
+    "/Users/root/Movies",  "/Users/root/Music",     "/Users/root/Pictures",  "/Users/root/Public",
+};
 
 extern void call_global_constructors();
 extern void apic_init();
@@ -133,6 +138,19 @@ static bool ensure_directory(const char *path)
     return vfs_stat(path, &st) == 0 && S_ISDIR(st.st_mode);
 }
 
+static bool ensure_default_user_home()
+{
+    if (!ensure_directory(USER_HOME_PATH))
+        return false;
+
+    bool ready = true;
+    for (const char *path : USER_DIRECTORY_PATHS) {
+        if (!ensure_directory(path))
+            ready = false;
+    }
+    return ready;
+}
+
 static bool fat32_label_matches(const char *actual, const char *expected)
 {
     return expected && actual && kstring::strcmp(actual, expected) == 0;
@@ -183,20 +201,31 @@ static void make_unique_mount_path(const char *base_name, char *out, size_t out_
     sanitize_volume_name(base_name, safe_name, sizeof(safe_name));
 
     for (uint32_t suffix = 0; suffix < 100; suffix++) {
-        out[0] = '\0';
-        kstring::strncpy(out, "/vol/", out_size - 1);
-        kstring::strncat(out, safe_name, out_size - 1 - kstring::strlen(out));
+        char suffix_buf[16] = {};
         if (suffix != 0) {
-            char suffix_buf[16];
-            kstring::itoa(suffix, suffix_buf, 10);
-            kstring::strncat(out, "-", out_size - 1 - kstring::strlen(out));
-            kstring::strncat(out, suffix_buf, out_size - 1 - kstring::strlen(out));
+            suffix_buf[0] = '-';
+            kstring::itoa(suffix, suffix_buf + 1, 10);
         }
+
+        const size_t prefix_len = sizeof("/Volumes/") - 1;
+        const size_t suffix_len = kstring::strlen(suffix_buf);
+        if (out_size <= prefix_len + suffix_len + 1) {
+            out[0] = '\0';
+            return;
+        }
+        const size_t max_name_len = out_size - 1 - prefix_len - suffix_len;
+        if (kstring::strlen(safe_name) > max_name_len)
+            safe_name[max_name_len] = '\0';
+
+        out[0] = '\0';
+        kstring::strncpy(out, "/Volumes/", out_size - 1);
+        kstring::strncat(out, safe_name, out_size - 1 - kstring::strlen(out));
+        kstring::strncat(out, suffix_buf, out_size - 1 - kstring::strlen(out));
         struct stat st = {};
         if (vfs_stat(out, &st) != 0)
             return;
     }
-    kstring::strncpy(out, "/vol/overflow", out_size - 1);
+    kstring::strncpy(out, "/Volumes/overflow", out_size - 1);
     out[out_size - 1] = '\0';
 }
 
@@ -232,6 +261,35 @@ static bool mount_fat32_volume(BlockDevice *dev, const char *mount_path, bool sy
         flags |= VOLUME_FLAG_SYSTEM_DATA;
     volume_register(display, mount_path, dev->name ? dev->name : "", flags);
     return true;
+}
+
+static void mount_persistent_users_alias()
+{
+    if (!ensure_directory("/data/Users")) {
+        BOOT_WARN("storage: failed to prepare /data/Users; /Users remains volatile");
+        return;
+    }
+
+    int err = 0;
+    VNode *users = vfs_lookup_vnode_ex("/data/Users", &err);
+    if (!users || !users->is_dir) {
+        if (users)
+            vfs_close_vnode(users);
+        BOOT_WARN("storage: failed to look up /data/Users; /Users remains volatile");
+        return;
+    }
+
+    // This is an alias of the existing FAT32 directory vnode, not another
+    // filesystem instance or another registered volume. The lookup reference
+    // becomes the mount's root reference on success.
+    if (vfs_mount_ex("/Users", users, VFS_MOUNT_FLAG_STORAGE_GUARDED) != 0) {
+        vfs_close_vnode(users);
+        BOOT_WARN("storage: failed to alias /data/Users at /Users; /Users remains volatile");
+        return;
+    }
+
+    if (!ensure_default_user_home())
+        BOOT_WARN("storage: failed to seed canonical folders under /Users/root");
 }
 
 static void settle_usb_storage(uint32_t polls, uint32_t delay_ms)
@@ -271,6 +329,7 @@ static bool mount_persistent_data_volume()
                                   dev->name ? dev->name : "(unnamed)");
                     }
                     g_data_device = dev;
+                    mount_persistent_users_alias();
                     return true;
                 }
             }
@@ -282,7 +341,7 @@ static bool mount_persistent_data_volume()
 
 static void mount_removable_volumes()
 {
-    if (!g_vol_mount_ready)
+    if (!g_volumes_mount_ready)
         return;
 
     for (int pass = 0; pass < 2; pass++) {
@@ -291,7 +350,7 @@ static void mount_removable_volumes()
             if (!eligible || dev == g_data_device)
                 continue;
 
-            char mount_path[96];
+            char mount_path[64];
             const char *base_name = dev->display_name[0] ? dev->display_name : (dev->name ? dev->name : "volume");
             make_unique_mount_path(base_name, mount_path, sizeof(mount_path));
             if (!ensure_directory(mount_path))
@@ -761,15 +820,25 @@ extern "C" [[gnu::target("no-sse")]] void _start(BootInfo *boot_info)
     if (unixfs_init() != 0)
         BOOT_ERROR("unixfs: failed to mount /tmp");
 
+    static constexpr const char *boot_directories[] = {
+        "/Library", "/Applications", "/private", "/private/tmp", "/private/var", "/Users",
+    };
+    for (const char *path : boot_directories) {
+        if (!ensure_directory(path))
+            BOOT_WARN("failed to create boot directory %s", path);
+    }
+
     const bool data_mount_ready = ensure_directory("/data");
-    g_vol_mount_ready = ensure_directory("/vol");
+    g_volumes_mount_ready = ensure_directory("/Volumes");
 
     if (!data_mount_ready) {
         BOOT_WARN("storage: failed to create /data mountpoint, persistent settings unavailable");
     }
-    if (!g_vol_mount_ready) {
-        BOOT_WARN("storage: failed to create /vol mountpoint, removable volumes unavailable");
+    if (!g_volumes_mount_ready) {
+        BOOT_WARN("storage: failed to create /Volumes mountpoint, removable volumes unavailable");
     }
+    if (!ensure_default_user_home())
+        BOOT_WARN("storage: failed to seed volatile home at /Users/root");
 
     bool data_mounted = false;
     if (data_mount_ready)

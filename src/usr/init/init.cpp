@@ -106,7 +106,7 @@ extern "C" int main(int argc, char **argv)
     // The environment every desktop process inherits. Anything the kernel
     // passed along (a later init= argument, say) wins.
     setenv("PATH", "/bin:/usr/bin", 0);
-    setenv("HOME", "/", 0);
+    setenv("HOME", "/Users/root", 0);
     setenv("USER", "root", 0);
     setenv("SHELL", "/bin/shell.elf", 0);
     setenv("TERM", "unios", 0);

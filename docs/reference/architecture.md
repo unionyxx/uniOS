@@ -56,7 +56,7 @@ PS/2 keyboard/mouse (scan code set 1, IntelliMouse scroll) and USB HID devices f
 
 ## Storage and Filesystems
 
-Boot content comes from `unifs.img` (read-only with a volatile RAM overlay); persistent data lives on a FAT32 volume labeled `UNI_DATA`, mounted at `/data` with storage-guard gating. Block devices come from ATA PIO, AHCI DMA, and USB mass storage; partitions are MBR/GPT. See [Filesystems](filesystems.md) and [Storage drivers](storage-drivers.md).
+Boot content comes from `unifs.img` (read-only with a volatile RAM overlay); persistent data lives on a FAT32 volume labeled `UNI_DATA`, mounted at `/data` with storage-guard gating. `/data/Users` is aliased at `/Users`, making `/Users/root` the canonical home without a second filesystem mount; removable volumes use `/Volumes`. Block devices come from ATA PIO, AHCI DMA, and USB mass storage; partitions are MBR/GPT. See [Filesystems](filesystems.md) and [Storage drivers](storage-drivers.md).
 
 ## Networking
 

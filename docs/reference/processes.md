@@ -101,4 +101,4 @@ The line discipline supports canonical and raw input, `ICRNL`/`INLCR`/`IGNCR`/`I
 
 ## UID Model
 
-`SYS_GETUID`/`SYS_SETUID` manage a per-process uid (root can set). The kernel parses `/etc/passwd` and `/etc/shadow` (`src/kernel/core/kuser.cpp`) and persists them to `/data/etc/` when they change. VFS permission checks are uid-only (owner bits, else other bits; uid 0 bypasses).
+`SYS_GETUID`/`SYS_SETUID` manage a per-process uid (root can set). The kernel parses `/etc/passwd` and `/etc/shadow` (`src/kernel/core/kuser.cpp`) and persists them to `/data/etc/` when they change. New account records use `/Users/<name>` as the home path; the standard desktop session's `USER=root` does not change its uid. VFS permission checks are uid-only (owner bits, else other bits; uid 0 bypasses).

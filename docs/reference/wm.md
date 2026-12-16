@@ -110,4 +110,4 @@ The WM keeps a `WmFrameStats` block updated during the frame loop: built/submitt
 
 ## Settings
 
-The WM loads settings from `/data/SYSTEM.CFG` (fallback `/etc/system.conf`), applies them, and persists changes during idle frames. Settings propagate live to clients through the registry's `settings_generation` counter. See [Runtime configuration](config.md).
+The WM loads settings from `/data/SYSTEM.CFG` (fallback `/etc/system.conf`), applies them, and persists changes during idle frames. Settings propagate live to clients through the registry's `settings_generation` counter. When storage is writable, the WM also ensures all eight canonical folders under `/Users/root`; this does not move configuration files or legacy `/data` folders. See [Runtime configuration](config.md) and [Filesystems](filesystems.md).

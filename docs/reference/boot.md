@@ -82,7 +82,7 @@ The kernel entry point `_start` is a C++ function (`src/kernel/core/kmain.cpp`) 
 8. ACPI init (RSDP, FADT, MADT), PIC remap + mask, APIC init (LAPIC + IOAPIC, timer calibration).
 9. Event queues and futex init, framebuffer remapped as write-combining, double buffering enabled, display init, scheduler init, BSP idle task.
 10. Drivers: PS/2 keyboard/mouse, PIT fallback timer, PCI, display late init, RTC, USB + USB HID, USB storage settle, AHCI, ATA, sound, partition scan.
-11. Filesystems: VFS init, uniFS mounted as `/`, `/data` and `/vol` ensured, persistent `UNI_DATA` volume mounted (3 phases, see [Filesystems](filesystems.md)).
+11. Filesystems: VFS init, uniFS mounted as `/`, Unix sockets mounted at `/tmp`, boot directories plus the volatile `/Users/root` layout ensured, persistent `UNI_DATA` volume mounted (3 phases), and `/data/Users` aliased at `/Users` when available (see [Filesystems](filesystems.md)).
 12. Debug builds: `ktest_run_all()`.
 13. `smp_init()` — application processors are brought up (see [SMP](smp.md)).
 14. Deferred tasks: `DeferredInit` (networking, removable volume mounts) and `InitLaunch` (`kernel_exec("/bin/init.elf")`).

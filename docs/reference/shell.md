@@ -11,7 +11,7 @@ External programs are resolved as `/bin/<name>.elf` (falling back to `/bin/<name
 - **File system**: `ls`, `cd`, `pwd`, `cat`, `stat`, `touch`, `rm`, `rmdir`, `mkdir`, `cp`, `mv`, `tree`, `find`, `du`, `df`, `mount`, `write`, `append`, `hexdump`.
 - **Text / pipes**: `echo`, `wc`, `head`, `tail`, `grep`, `sort`, `uniq`, `rev`, `tac`, `nl`, `tr`.
 - **System info**: `mem`, `kheap`, `ps`, `uptime`, `date [-u]` (local time, `-u` for UTC), `version`, `uname`, `sysinfo`, `cpuinfo`, `dmesg`, `storage`.
-- **Networking**: `resolve`, `ifconfig` (live NIC/IP/gateway/DNS via `SYS_NET_STATUS`), `ping <host> [count]` (real ICMP echo via `SYS_PING`, 4 probes by default, per-probe RTT and min/avg/max stats), `dhcp` (force a DHCP renew via `SYS_NET_RENEW`), `ntp [server]` (sync the clock over SNTP, default `pool.ntp.org`; see [Time](time.md)), `fetch [--timeout <ms>] [-o <outfile>|-] <url>` (HTTP/1.0 GET over TCP; saves to `/data/Downloads/<basename>` by default, `-o -` streams to stdout; only `Content-Length` framing is honored — chunked responses are rejected; a connection that stops sending for 15 seconds fails the fetch by default, overridable with `--timeout`; no TLS).
+- **Networking**: `resolve`, `ifconfig` (live NIC/IP/gateway/DNS via `SYS_NET_STATUS`), `ping <host> [count]` (real ICMP echo via `SYS_PING`, 4 probes by default, per-probe RTT and min/avg/max stats), `dhcp` (force a DHCP renew via `SYS_NET_RENEW`), `ntp [server]` (sync the clock over SNTP, default `pool.ntp.org`; see [Time](time.md)), `fetch [--timeout <ms>] [-o <outfile>|-] <url>` (HTTP/1.0 GET over TCP; saves to `$HOME/Downloads/<basename>` by default (`/Users/root/Downloads/<basename>` for the standard session), `-o -` streams to stdout; only `Content-Length` framing is honored — chunked responses are rejected; a connection that stops sending for 15 seconds fails the fetch by default, overridable with `--timeout`; no TLS).
 - **Audio**: `sound` (kernel parser), `play` (userspace playback; the file is probed with libmedia's `media_audio_probe`, then streamed through `sound_stream_open`/`sound_write`/`sound_stream_end`).
 - **Scripting / session**: `run`, `source`, `set`, `unset`, `alias`, `unalias`, `read`, `test`, `expr`, `time`, `sleep`, `env`, `history`, `which`, `type`, `random`, `true`, `false`, `quiet`.
 - **Process / power**: `kill`, `reboot`, `poweroff`, `help`, `clear`, `exit`.
@@ -38,6 +38,7 @@ cat /etc/shell.rc | grep set | wc
 
 ## Session
 
-- Prompt: `root@unios <cwd> $` (or `!` when the last command failed).
-- Initial cwd: `/data` when present, else `/`.
+- Environment: init supplies `HOME=/Users/root`, `USER=root`, and `SHELL=/bin/shell.elf`; this changes the session identity strings, not the process UID.
+- Prompt: `$USER@unios <cwd> $`, normally `root@unios <cwd> $` (or `!` when the last command failed).
+- Initial cwd: `$HOME`; bare `cd` also changes to `$HOME`.
 - Startup: sources `/etc/shell.rc`, falling back to `/data/shell.rc`.

@@ -24,7 +24,7 @@ uniOS is a freestanding x86-64 operating system written in C++20. It boots throu
 - **Boot**: Meridian, an in-tree UEFI loader, hands off a `BootInfo` structure to the kernel.
 - **Kernel**: Paging, heap, preemptive SMP scheduling with per-core idle contexts, RESCHED IPIs, sequence-acknowledged TLB shootdowns, syscalls, and a VFS.
 - **Userspace**: Native ELF programs under `src/usr/` — libc subset, GUI library, shell, terminal, and desktop apps launched by `/bin/init.elf`.
-- **Filesystems**: Boot content from `unifs.img`; persistent data from a FAT32 `UNI_DATA` volume mounted at `/data`.
+- **Filesystems**: Boot content from `unifs.img`; persistent data from a FAT32 `UNI_DATA` volume mounted at `/data`, with the user home exposed at `/Users/root`.
 - **Drivers**: PCI, ACPI/APIC, PS/2, USB (xHCI, HID, mass storage), e1000, RTL8139, AC97, HDA, framebuffer display.
 - **Network**: IPv4, UDP, TCP (windowed send with congestion control and RTT estimation), DHCP, DNS.
 
@@ -96,13 +96,18 @@ Both images use the same Meridian loader and kernel. The ISO media is read-only,
 
 ## Runtime
 
-Persistent state lives on the FAT32 `UNI_DATA` volume mounted at `/data`:
+Persistent state lives on the FAT32 `UNI_DATA` volume mounted at `/data`. After that mount succeeds, the kernel creates `/data/Users` if needed and mounts the same directory vnode at `/Users`, also storage-guarded. The canonical home is `/Users/root`, backed by `/data/Users/root`, with Desktop, Documents, Downloads, Library, Movies, Music, Pictures, and Public folders. Without a data volume, the same home and folders exist only in the volatile boot overlay; a late data mount replaces that view with the persistent alias and seeds the folders there.
 
 | Path | Purpose |
 | --- | --- |
+| `/Users/root` | Canonical user home (`/data/Users/root` when persistent storage is present) |
 | `/data/SYSTEM.CFG` | System settings (fallback `/etc/system.conf`) |
 | `/data/WALLPAPR.CFG` | Wallpaper settings (fallback `/etc/wallpaper.conf`) |
 | `/usr/share/wallpapers/default.uowp` | Default wallpaper, generated from `assets/wallpapers/` |
+
+Settings remain at their existing `/data` paths. Legacy `/data` user folders are left in place for manual migration; uniOS does not move them automatically. Removable FAT32 volumes mount under `/Volumes/<label>` without mounting the data device a second time.
+
+The boot namespace includes `/Library`, `/Applications`, `/Volumes`, `/private/tmp`, and `/private/var`. `/Library` and `/Applications` are namespace directories only: applications and shared assets remain in `/bin` and `/usr/share`. The ephemeral Unix socket filesystem remains mounted at `/tmp`.
 
 Runtime assets use generated binary formats: `.uoic` (icons), `.uocu` (cursors), `.uof` (fonts), `.uowp` (wallpapers). See [Asset formats](docs/reference/formats/).
 

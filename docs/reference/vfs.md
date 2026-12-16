@@ -6,7 +6,7 @@ The virtual filesystem switch lives in `src/fs/vfs.cpp`. Device files live in de
 
 - `VNode`: inode id, size, uid, mode, is_dir, ops table, filesystem data, and a volatile refcount.
 - `VNodeOps`: read, write, readdir, poll, ioctl, lookup, create, mkdir, unlink, rename, truncate, sync, close, create_socket.
-- `Mount`: path (64 chars), root vnode, flags, linked list. Mount lookup picks the **longest matching path prefix**.
+- `Mount`: path (63 chars plus NUL), root vnode, flags, linked list. Mount lookup picks the **longest matching path prefix**. Multiple mount entries may reference a directory vnode alias, as `/Users` does for `/data/Users`; an alias is not another filesystem instance or volume registration.
 
 Path resolution merges relative paths against the process cwd, normalizes `.`/`..` (up to 256 segments), and walks segments through `ops->lookup` with refcounting at each hop.
 

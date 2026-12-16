@@ -14,7 +14,7 @@ Configuration files are plain text, one `key=value` per line (trailing CR/spaces
 | Default wallpaper | `/usr/share/wallpapers/default.uowp` | — |
 | Closest-city timezone database | `/usr/share/zoneinfo/cities.txt` | — |
 
-The wallpaper config is a single path on the first line, not key/value.
+The wallpaper config is a single path on the first line, not key/value. The `/Users/root` home layout does not relocate these settings: their `/data` paths remain authoritative, and legacy `/data` user folders are left untouched for manual migration.
 
 ## SYSTEM.CFG Keys
 
@@ -61,7 +61,7 @@ Per-app view toggles live in `/data/APPS.CFG`, kept separate from `SYSTEM.CFG` s
 | EFI system partition | `UNI_OS` | Boot loader, kernel, root image |
 | Data partition | `UNI_DATA` | Persistent storage, mounted at `/data` |
 
-Removable volumes mount under `/vol/<label>`. See [Filesystems](filesystems.md) for mount discovery and the storage guard.
+Removable volumes mount under `/Volumes/<label>`. See [Filesystems](filesystems.md) for mount discovery, the `/Users` alias, and the storage guard.
 
 ## System Behavior Knobs Outside Files
 
