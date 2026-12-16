@@ -212,11 +212,20 @@ static bool port_wait_idle(volatile HbaPortRegs *port, uint64_t timeout_ms)
 
 static bool port_stop_engine(volatile HbaPortRegs *port)
 {
+    // AHCI 10.3.2: stop command processing first and wait for CR to clear.
+    // Only then may software disable FIS receive and wait for FR to clear.
     port->cmd &= ~HBA_PxCMD_ST;
-    port->cmd &= ~HBA_PxCMD_FRE;
-
     uint64_t waited_ms = 0;
-    while (((port->cmd & HBA_PxCMD_CR) != 0) || ((port->cmd & HBA_PxCMD_FR) != 0)) {
+    while ((port->cmd & HBA_PxCMD_CR) != 0) {
+        if (waited_ms >= 500)
+            return false;
+        ahci_delay_ms(1);
+        waited_ms++;
+    }
+
+    port->cmd &= ~HBA_PxCMD_FRE;
+    waited_ms = 0;
+    while ((port->cmd & HBA_PxCMD_FR) != 0) {
         if (waited_ms >= 500)
             return false;
         ahci_delay_ms(1);
@@ -228,7 +237,7 @@ static bool port_stop_engine(volatile HbaPortRegs *port)
 static bool port_start_engine(volatile HbaPortRegs *port)
 {
     uint64_t waited_ms = 0;
-    while ((port->cmd & HBA_PxCMD_CR) != 0) {
+    while ((port->cmd & (HBA_PxCMD_CR | HBA_PxCMD_FR)) != 0) {
         if (waited_ms >= 500) {
             KLOG(LogModule::Storage, LogLevel::Warn, "ahci: engine start timeout (cmd=0x%x)", port->cmd);
             return false;
@@ -392,6 +401,11 @@ static bool ahci_exec(AhciPortState *state, uint8_t command, uint64_t lba, uint3
         return false;
 
     volatile HbaPortRegs *port = state->regs;
+    constexpr uint32_t slot_mask = 1u << AHCI_CMD_SLOT;
+    // Never overwrite the sole command header while an older slot is still
+    // active, and never queue into an engine stopped by an earlier failure.
+    if ((port->cmd & HBA_PxCMD_ST) == 0 || (port->ci & slot_mask) != 0)
+        return false;
     if (!port_wait_idle(port, 500))
         return false;
 
@@ -429,12 +443,16 @@ static bool ahci_exec(AhciPortState *state, uint8_t command, uint64_t lba, uint3
 
     port->is = 0xFFFFFFFFu;
     state->irq_seen = false;
-    port->ci = 1u << AHCI_CMD_SLOT;
+    port->ci = slot_mask;
 
     uint64_t waited_ms = 0;
-    while ((port->ci & (1u << AHCI_CMD_SLOT)) != 0) {
-        if ((port->is & HBA_PxIS_TFES) != 0)
+    while ((port->ci & slot_mask) != 0) {
+        if ((port->is & HBA_PxIS_TFES) != 0) {
+            // Do not leave DMA active for either recovery or failed-init
+            // teardown. Recovery checks whether the stop actually succeeded.
+            port_stop_engine(port);
             return false;
+        }
         if (waited_ms >= AHCI_CMD_TIMEOUT_MS) {
             // The command is still in flight. Stop the engine so the DMA
             // cannot keep writing into the command table/bounce buffer after
@@ -474,7 +492,14 @@ static bool ahci_recover_port(AhciPortState *state)
         return false;
 
     volatile HbaPortRegs *port = state->regs;
-    port_stop_engine(port);
+    if (!port_stop_engine(port))
+        return false;
+
+    // Discard the failed slot before ST can be set again. Otherwise a stale
+    // PxCI bit can restart the old command while identify rewrites its table.
+    port->ci = 0;
+    port->sact = 0;
+    state->irq_seen = false;
     port->is = 0xFFFFFFFFu;
     port->serr = 0xFFFFFFFFu;
     port->cmd |= HBA_PxCMD_SUD | HBA_PxCMD_POD;
@@ -488,6 +513,28 @@ static bool ahci_recover_port(AhciPortState *state)
     return ahci_identify(state);
 }
 
+static bool ahci_exec_with_recovery(AhciPortState *state, uint8_t command, uint64_t lba, uint32_t sector_count,
+                                    bool write, uint32_t byte_count)
+{
+    if (!state || !state->regs)
+        return false;
+    if (ahci_exec(state, command, lba, sector_count, write, byte_count))
+        return true;
+    if (ahci_recover_port(state) && ahci_exec(state, command, lba, sector_count, write, byte_count))
+        return true;
+
+    // A reset and retry did not restore command processing. Fail later
+    // requests immediately instead of spinning in every close/sync.
+    // Its DMA allocations stay owned by the port and are never reused.
+    state->present = false;
+    volatile HbaPortRegs *port = state->regs;
+    KLOG(LogModule::Storage, LogLevel::Error,
+         "ahci: port %u taken offline after command 0x%x failed recovery "
+         "(tfd=0x%x cmd=0x%x ci=0x%x is=0x%x serr=0x%x)",
+         state->port_index, command, port->tfd, port->cmd, port->ci, port->is, port->serr);
+    return false;
+}
+
 // Flush the device's volatile write cache. Without this every "successful"
 // write could still be lost on power cut. Same locking rationale as
 // ahci_port_io: keep interrupts enabled across the (potentially slow) flush.
@@ -499,7 +546,7 @@ static bool ahci_flush_cache(AhciPortState *state)
         return false;
 
     spinlock_acquire(&state->lock);
-    bool ok = ahci_exec(state, 0xEA /* FLUSH CACHE EXT */, 0, 0, false, 0);
+    bool ok = state->present && ahci_exec_with_recovery(state, 0xEA /* FLUSH CACHE EXT */, 0, 0, false, 0);
     spinlock_release(&state->lock);
     return ok;
 }
@@ -524,6 +571,10 @@ static int64_t ahci_port_io(AhciPortState *state, uint64_t lba, uint32_t count, 
     // the PCI device), so no IRQ handler can contend for this lock, which
     // makes a preemption-only lock safe here.
     spinlock_acquire(&state->lock);
+    if (!state->present) {
+        spinlock_release(&state->lock);
+        return -1;
+    }
     uint8_t *cursor = static_cast<uint8_t *>(buffer);
     uint32_t done = 0;
 
@@ -536,13 +587,8 @@ static int64_t ahci_port_io(AhciPortState *state, uint64_t lba, uint32_t count, 
         if (write)
             kstring::memcpy(reinterpret_cast<void *>(state->bounce_dma.virt), cursor + done * 512u, bytes);
 
-        bool ok =
-            ahci_exec(state, write ? ATA_CMD_WRITE_DMA_EXT : ATA_CMD_READ_DMA_EXT, lba + done, chunk, write, bytes);
-        if (!ok) {
-            ok = ahci_recover_port(state) && ahci_exec(state, write ? ATA_CMD_WRITE_DMA_EXT : ATA_CMD_READ_DMA_EXT,
-                                                       lba + done, chunk, write, bytes);
-        }
-        if (!ok) {
+        const uint8_t command = write ? ATA_CMD_WRITE_DMA_EXT : ATA_CMD_READ_DMA_EXT;
+        if (!ahci_exec_with_recovery(state, command, lba + done, chunk, write, bytes)) {
             spinlock_release(&state->lock);
             return -1;
         }
@@ -604,6 +650,13 @@ static void free_port_dma(AhciPortState *state)
 {
     if (!state)
         return;
+    if (state->regs && !port_stop_engine(state->regs)) {
+        // An active engine may still DMA into these pages. Leaking the failed
+        // initialization's small allocation is safer than freeing it early.
+        KLOG(LogModule::Storage, LogLevel::Error, "ahci: port %u engine would not stop; retaining DMA allocations",
+             state->port_index);
+        return;
+    }
     if (state->clb_dma.size != 0) {
         vmm_free_dma(state->clb_dma);
         state->clb_dma = {};
@@ -658,7 +711,11 @@ static bool port_rebase(AhciPortState *state)
     headers[AHCI_CMD_SLOT].ctba = static_cast<uint32_t>(state->table_dma.phys);
     headers[AHCI_CMD_SLOT].ctbau = static_cast<uint32_t>(state->table_dma.phys >> 32);
 
-    return port_start_engine(state->regs);
+    if (!port_start_engine(state->regs)) {
+        free_port_dma(state);
+        return false;
+    }
+    return true;
 }
 
 static bool register_disk(AhciPortState *state)
