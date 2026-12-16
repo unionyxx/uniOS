@@ -27,15 +27,14 @@ struct Cell
     uint32_t bg;
 };
 
-// The terminal input/output field is pinned to the dark theme regardless of
-// the active UI theme, so output stays legible and consistent. These mirror
-// k_gui_style_dark in libgui/gui.cpp; keep them in sync if that palette moves.
-static constexpr uint32_t TERM_DARK_BG = 0xFF26262Bu;            // app_surface
-static constexpr uint32_t TERM_DARK_FG = 0xFFFFFFFFu;            // text
-static constexpr uint32_t TERM_DARK_CURSOR = 0xFF3584E4u;        // accent (unified)
-static constexpr uint32_t TERM_DARK_CHROME_BG_ALT = 0xFF2F2F36u; // app_surface_alt (scrollbar track)
-static constexpr uint32_t TERM_DARK_TEXT_DIM = 0xFF9A9996u;      // text_muted (scrollbar thumb)
-static constexpr uint32_t TERM_DARK_TEXT_BRIGHT = 0xFFDEDDDAu;   // text_dim (hovered thumb)
+// The terminal uses the same near-black neutral as its app icon in both UI
+// themes. Text and selection colors stay aligned with the dark system palette.
+static constexpr uint32_t TERM_DARK_BG = 0xFF121413u;
+static constexpr uint32_t TERM_DARK_FG = 0xFFFFFFFFu;
+static constexpr uint32_t TERM_DARK_CURSOR = 0xFF3584E4u;
+static constexpr uint32_t TERM_DARK_CHROME_BG_ALT = 0xFF2F2F36u;
+static constexpr uint32_t TERM_DARK_TEXT_DIM = 0xFF9A9996u;
+static constexpr uint32_t TERM_DARK_TEXT_BRIGHT = 0xFFDEDDDAu;
 
 static inline uint32_t term_bg()
 {
