@@ -294,8 +294,8 @@ bool setup_handler(Process *p, InterruptFrame *regs, const SignalTaken &taken, c
         info.si_addr = reinterpret_cast<void *>(taken.addr);
 
     // Use the thread's aligned FPU slot as the bounce instead of putting a
-    // 4 KiB array on the page-fault IST stack. Saving the live state here is
-    // also exactly what the next context switch would record in this slot.
+    // 4 KiB array on the exception stack. Saving the live state here is also
+    // exactly what the next context switch would record in this slot.
     save_fpu_state(p->fpu_state);
 
     KSTAC();

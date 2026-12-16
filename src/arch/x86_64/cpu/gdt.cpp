@@ -11,7 +11,6 @@ struct alignas(0x1000) CoreSegmentArea
     uint8_t rsp0_stack[4096];
     uint8_t double_fault_stack[4096]; // IST1: double faults survive kernel stack overflow
     uint8_t nmi_stack[4096];          // IST2
-    uint8_t pf_stack[4096];           // IST3
 };
 
 static CoreSegmentArea g_core_seg[CONFIG_SMP_MAX_CPUS] = {};
@@ -84,7 +83,6 @@ extern "C" void load_tss(void);
 
     tss.ist1 = reinterpret_cast<uint64_t>(&area.double_fault_stack[sizeof(area.double_fault_stack)]);
     tss.ist2 = reinterpret_cast<uint64_t>(&area.nmi_stack[sizeof(area.nmi_stack)]);
-    tss.ist3 = reinterpret_cast<uint64_t>(&area.pf_stack[sizeof(area.pf_stack)]);
 
     fill_gdt_entries(area.entries, &tss);
 

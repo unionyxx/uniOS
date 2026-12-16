@@ -46,10 +46,11 @@ void idt_init()
         idt_set_descriptor(vector, isr_stub_table[vector], 0x8E);
     }
 
-    // Override exceptions to use ISTs
-    idt_set_descriptor_with_ist(2, isr_stub_table[2], 0x8E, 2);   // NMI
-    idt_set_descriptor_with_ist(8, isr_stub_table[8], 0x8E, 1);   // Double Fault
-    idt_set_descriptor_with_ist(14, isr_stub_table[14], 0x8E, 3); // Page Fault
+    // Override exceptions to use ISTs. Page faults deliberately use the
+    // current task's kernel stack: recoverable file faults may block in VFS
+    // or storage code and can be switched out like other interrupt waits.
+    idt_set_descriptor_with_ist(2, isr_stub_table[2], 0x8E, 2); // NMI
+    idt_set_descriptor_with_ist(8, isr_stub_table[8], 0x8E, 1); // Double Fault
 
     // Hardware interrupt vectors (32-255). Userspace enters the kernel
     // through the `syscall` instruction only.

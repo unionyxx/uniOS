@@ -42,8 +42,8 @@ void scheduler_wake_for_signal_locked(Process *p);
 // SIGCONT resumes a stopped thread group and reports the transition. Caller
 // holds g_sched_lock. Default-stop delivery calls the second function on the
 // current thread; it returns only after SIGCONT makes the thread runnable.
-// allow_schedule is false on the page-fault IST, where the stop is recorded
-// and requeued for a normal return path instead of switching stacks.
+// allow_schedule is false on exception paths that must not switch in the
+// middle of signal delivery; the stop is requeued for a normal return path.
 void process_continue_group_locked(Process *p);
 void process_stop_current_group(int stop_sig, bool allow_schedule);
 
