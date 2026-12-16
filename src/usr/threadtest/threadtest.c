@@ -1478,6 +1478,212 @@ static bool scenario_exec(void)
     return true;
 }
 
+/* ---- zlib: the unmodified upstream example and minigzip executables. ---- */
+
+static bool zlib_write_all(int fd, const void *data, size_t size)
+{
+    const uint8_t *bytes = data;
+    size_t done = 0;
+    while (done < size) {
+        const ssize_t written = write(fd, bytes + done, size - done);
+        if (written < 0 && errno == EINTR)
+            continue;
+        if (written <= 0)
+            return false;
+        done += (size_t)written;
+    }
+    return true;
+}
+
+static ssize_t zlib_read_some(int fd, void *data, size_t size)
+{
+    for (;;) {
+        const ssize_t got = read(fd, data, size);
+        if (got < 0 && errno == EINTR)
+            continue;
+        return got;
+    }
+}
+
+static bool zlib_run_captured(const char *path, char *const argv[], char *output, size_t capacity, size_t *output_len)
+{
+    int descriptors[2];
+    *output_len = 0;
+    if (capacity == 0 || pipe(descriptors) != 0) {
+        LOG_ERROR(LOG_SCOPE, "scenario zlib: capture pipe for %s failed, errno %d", path, errno);
+        return false;
+    }
+
+    const pid_t child = fork();
+    if (child == 0) {
+        close(descriptors[0]);
+        if (dup2(descriptors[1], 1) < 0 || dup2(descriptors[1], 2) < 0)
+            _exit(126);
+        if (descriptors[1] > 2)
+            close(descriptors[1]);
+        execv(path, argv);
+        _exit(127);
+    }
+    close(descriptors[1]);
+    if (child < 0) {
+        close(descriptors[0]);
+        LOG_ERROR(LOG_SCOPE, "scenario zlib: fork for %s failed, errno %d", path, errno);
+        return false;
+    }
+
+    bool ok = true;
+    bool overflow = false;
+    size_t used = 0;
+    for (;;) {
+        uint8_t buffer[512];
+        const ssize_t got = zlib_read_some(descriptors[0], buffer, sizeof(buffer));
+        if (got < 0) {
+            LOG_ERROR(LOG_SCOPE, "scenario zlib: reading %s output failed, errno %d", path, errno);
+            ok = false;
+            break;
+        }
+        if (got == 0)
+            break;
+        const size_t available = capacity - 1 - used;
+        const size_t copied = (size_t)got < available ? (size_t)got : available;
+        memcpy(output + used, buffer, copied);
+        used += copied;
+        if (copied != (size_t)got)
+            overflow = true;
+    }
+    close(descriptors[0]);
+    output[used] = '\0';
+    *output_len = used;
+
+    int status = 0;
+    pid_t waited;
+    do {
+        waited = waitpid(child, &status, 0);
+    } while (waited < 0 && errno == EINTR);
+    if (waited != child || !WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+        LOG_ERROR(LOG_SCOPE, "scenario zlib: %s wait result %d, status %x", path, (int)waited, status);
+        ok = false;
+    }
+    if (overflow) {
+        LOG_ERROR(LOG_SCOPE, "scenario zlib: %s output exceeded %u bytes", path, (unsigned int)(capacity - 1));
+        ok = false;
+    }
+    return ok;
+}
+
+static bool zlib_write_file(const char *path, const void *data, size_t size)
+{
+    const int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0)
+        return false;
+    bool ok = zlib_write_all(fd, data, size);
+    if (close(fd) != 0)
+        ok = false;
+    if (!ok)
+        unlink(path);
+    return ok;
+}
+
+static bool zlib_file_matches(const char *path, const void *expected, size_t expected_size)
+{
+    const int fd = open(path, O_RDONLY);
+    if (fd < 0)
+        return false;
+    const uint8_t *expected_bytes = expected;
+    size_t offset = 0;
+    bool ok = true;
+    for (;;) {
+        uint8_t buffer[1024];
+        const ssize_t got = zlib_read_some(fd, buffer, sizeof(buffer));
+        if (got < 0 || (got > 0 && (offset + (size_t)got > expected_size ||
+                                    memcmp(buffer, expected_bytes + offset, (size_t)got) != 0))) {
+            ok = false;
+            break;
+        }
+        if (got == 0)
+            break;
+        offset += (size_t)got;
+    }
+    if (close(fd) != 0)
+        ok = false;
+    return ok && offset == expected_size;
+}
+
+static bool scenario_zlib(void)
+{
+    static const char example_path[] = "/bin/zlib-example.elf";
+    static const char minigzip_path[] = "/bin/minigzip.elf";
+    static const char example_gz[] = "/zlib-example.gz";
+    static const char roundtrip[] = "/zlib-roundtrip.bin";
+    static const char roundtrip_gz[] = "/zlib-roundtrip.bin.gz";
+    static const char host_gz[] = "/usr/share/zlib/host-fixture.gz";
+    static const char host_expected[] = "/usr/share/zlib/host-fixture.expected";
+    static uint8_t original[32769];
+    static char output[16384];
+    size_t output_len = 0;
+    bool ok = false;
+
+    unlink(example_gz);
+    unlink(roundtrip);
+    unlink(roundtrip_gz);
+
+    char *example_args[] = {(char *)"example", (char *)example_gz, NULL};
+    const bool example_ran = zlib_run_captured(example_path, example_args, output, sizeof(output), &output_len);
+    LOG_INFO(LOG_SCOPE, "scenario zlib: upstream example output follows", 0);
+    if (!zlib_write_all(1, output, output_len) || !example_ran)
+        goto out;
+    static const char *const expected_output[] = {
+        "zlib version 1.3.1 = 0x1310, compile flags = 0x",
+        "uncompress(): hello, hello!\n",
+        "gzread(): hello, hello!\n",
+        "gzgets() after gzseek:  hello!\n",
+        "inflate(): hello, hello!\n",
+        "large_inflate(): OK\n",
+        "after inflateSync(): hello, hello!\n",
+        "inflate with dictionary: hello, hello!\n",
+    };
+    const char *cursor = output;
+    for (size_t i = 0; i < sizeof(expected_output) / sizeof(expected_output[0]); i++) {
+        const char *found = strstr(cursor, expected_output[i]);
+        if (!found) {
+            LOG_ERROR(LOG_SCOPE, "scenario zlib: example output item %u is missing", (unsigned int)i);
+            goto out;
+        }
+        cursor = found + strlen(expected_output[i]);
+    }
+
+    for (size_t i = 0; i < sizeof(original); i++)
+        original[i] = (uint8_t)(i * 37u + i / 251u);
+    if (!zlib_write_file(roundtrip, original, sizeof(original))) {
+        LOG_ERROR(LOG_SCOPE, "scenario zlib: could not create roundtrip input, errno %d", errno);
+        goto out;
+    }
+    char *compress_args[] = {(char *)"minigzip", (char *)"-9", (char *)roundtrip, NULL};
+    if (!zlib_run_captured(minigzip_path, compress_args, output, sizeof(output), &output_len))
+        goto out;
+    char *decompress_args[] = {(char *)"minigzip", (char *)"-d", (char *)roundtrip_gz, NULL};
+    if (!zlib_run_captured(minigzip_path, decompress_args, output, sizeof(output), &output_len) ||
+        !zlib_file_matches(roundtrip, original, sizeof(original))) {
+        LOG_ERROR(LOG_SCOPE, "scenario zlib: minigzip roundtrip differs, errno %d", errno);
+        goto out;
+    }
+
+    char *fixture_args[] = {(char *)"minigzip", (char *)"-d", (char *)"-c", (char *)host_gz, NULL};
+    if (!zlib_run_captured(minigzip_path, fixture_args, output, sizeof(output), &output_len) ||
+        !zlib_file_matches(host_expected, output, output_len)) {
+        LOG_ERROR(LOG_SCOPE, "scenario zlib: host gzip fixture differs (%u bytes), errno %d", (unsigned int)output_len,
+                  errno);
+        goto out;
+    }
+    ok = true;
+
+out:
+    unlink(example_gz);
+    unlink(roundtrip);
+    unlink(roundtrip_gz);
+    return ok;
+}
+
 /* ---- net: sockets as descriptors. Only a boot with a network runs it; the
  * others report SKIP. The slirp host answers, refuses, or times out the test
  * HTTP port, and each outcome is checked all the way. */
@@ -4267,6 +4473,7 @@ int main(int argc, char **argv)
     const bool proc_ok = scenario_proc();
     const bool priv_ok = scenario_privilege();
     const bool exec_ok = scenario_exec();
+    const bool zlib_ok = scenario_zlib();
     const bool net_ok = scenario_net();
     const bool sig_ok = scenario_signal();
     const bool fault_ok = scenario_fault();
@@ -4283,17 +4490,17 @@ int main(int argc, char **argv)
     LOG_INFO(
         LOG_SCOPE,
         "thread self-test summary: create=%s mutex=%s cond=%s join=%s detach=%s tls=%s wavprobe=%s proc=%s priv=%s "
-        "exec=%s net=%s sig=%s fault=%s child=%s jobs=%s time=%s pty=%s libc=%s stdio=%s filevm=%s unix=%s term=%s",
+        "exec=%s net=%s sig=%s fault=%s child=%s jobs=%s time=%s pty=%s libc=%s stdio=%s zlib=%s filevm=%s unix=%s term=%s",
         create_ok ? "PASS" : "FAIL", mutex_ok ? "PASS" : "FAIL", cond_ok ? "PASS" : "FAIL", join_ok ? "PASS" : "FAIL",
         detach_ok ? "PASS" : "FAIL", tls_ok ? "PASS" : "FAIL", wavprobe_ok ? "PASS" : "FAIL", proc_ok ? "PASS" : "FAIL",
         priv_ok ? "PASS" : "FAIL", exec_ok ? "PASS" : "FAIL", net_ok ? (g_net_skipped ? "SKIP" : "PASS") : "FAIL",
         sig_ok ? "PASS" : "FAIL", fault_ok ? "PASS" : "FAIL", child_ok ? "PASS" : "FAIL", jobs_ok ? "PASS" : "FAIL",
         time_ok ? "PASS" : "FAIL", pty_ok ? "PASS" : "FAIL", libc_ok ? "PASS" : "FAIL", stdio_ok ? "PASS" : "FAIL",
-        filevm_ok ? "PASS" : "FAIL", unix_ok ? "PASS" : "FAIL", term_ok ? "PASS" : "FAIL");
+        zlib_ok ? "PASS" : "FAIL", filevm_ok ? "PASS" : "FAIL", unix_ok ? "PASS" : "FAIL", term_ok ? "PASS" : "FAIL");
 
     return (create_ok && mutex_ok && cond_ok && join_ok && detach_ok && tls_ok && wavprobe_ok && proc_ok && priv_ok &&
             exec_ok && net_ok && sig_ok && fault_ok && child_ok && jobs_ok && time_ok && pty_ok && libc_ok &&
-            stdio_ok && filevm_ok && unix_ok && term_ok)
+            stdio_ok && zlib_ok && filevm_ok && unix_ok && term_ok)
                ? 0
                : 1;
 }

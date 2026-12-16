@@ -40,6 +40,8 @@ list_sources = files('tools/meson_list_sources.py')[0]
 stage_rootfs_script = files('tools/stage_rootfs.py')[0]
 stage_sysroot_script = files('tools/stage_sysroot.py')[0]
 check_cross_script = files('tools/check_cross.py')[0]
+port_zlib_script = files('tools/port_zlib.py')[0]
+zlib_recipe = files('ports/zlib/recipe.json')[0]
 unios_cc_script = files('tools/unios_cc.py')[0]
 mkunifs = files('tools/mkunifs.py')[0]
 create_iso = files('tools/create_iso.py')[0]
@@ -356,6 +358,34 @@ run_target(
   depends : sysroot,
 )
 
+zlib_port = custom_target(
+  'ports-zlib',
+  input : [sysroot, port_zlib_script, zlib_recipe],
+  output : [
+    'zlib-example.elf',
+    'minigzip.elf',
+    'libz.a',
+    'zlib-host-fixture.gz',
+    'zlib-host-fixture.expected',
+    'zlib-LICENSE',
+  ],
+  command : [
+    py,
+    port_zlib_script,
+    '--recipe', zlib_recipe,
+    '--sysroot', sysroot_dir,
+    '--work-dir', build_root / 'ports/zlib',
+    '--backend', 'both',
+    '--example', '@OUTPUT0@',
+    '--minigzip', '@OUTPUT1@',
+    '--library', '@OUTPUT2@',
+    '--fixture', '@OUTPUT3@',
+    '--fixture-expected', '@OUTPUT4@',
+    '--license', '@OUTPUT5@',
+  ],
+)
+alias_target('ports', zlib_port)
+
 libgui = static_library(
   'uni_libgui',
   [
@@ -493,6 +523,14 @@ foreach app_name, app_target : user_apps
   stage_overlays += ['--overlay', 'bin/@0@.elf'.format(app_name), app_target]
 endforeach
 
+stage_overlays += [
+  '--overlay', 'bin/zlib-example.elf', zlib_port[0],
+  '--overlay', 'bin/minigzip.elf', zlib_port[1],
+  '--overlay', 'usr/share/zlib/host-fixture.gz', zlib_port[3],
+  '--overlay', 'usr/share/zlib/host-fixture.expected', zlib_port[4],
+  '--overlay', 'usr/share/licenses/zlib/LICENSE', zlib_port[5],
+]
+
 default_wallpaper = custom_target(
   'default-wallpaper',
   input : [
@@ -531,7 +569,7 @@ stage_overlays += ['--overlay', 'usr/share/music/demo.wav', demo_track]
 
 rootfs_stamp = custom_target(
   'stage-rootfs',
-  input : user_app_targets + [default_wallpaper, demo_track],
+  input : user_app_targets + [zlib_port, default_wallpaper, demo_track],
   output : 'rootfs.stamp',
   command : [
     py,
@@ -935,6 +973,7 @@ if qemu.found() and ovmf_code != '' and fs.exists(ovmf_code)
       '--success', 'term=PASS',
       '--success', 'libc=PASS',
       '--success', 'stdio=PASS',
+      '--success', 'zlib=PASS',
       '--success', 'filevm=PASS',
       '--success', 'unix=PASS',
       # net is PASS on a networked boot and SKIP otherwise; only its failure
@@ -1004,6 +1043,7 @@ if qemu.found() and ovmf_code != '' and fs.exists(ovmf_code)
       '--fail', 'term=FAIL',
       '--fail', 'libc=FAIL',
       '--fail', 'stdio=FAIL',
+      '--fail', 'zlib=FAIL',
       '--fail', 'filevm=FAIL',
       '--fail', 'unix=FAIL',
     ]
