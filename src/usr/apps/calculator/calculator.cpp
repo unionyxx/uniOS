@@ -7,6 +7,9 @@
 #include "../../libapp/app.h"
 #include "../../libapp/widgets.h"
 #include "../../libc/unistd.h"
+#include "../../libgui/gui_canvas_utils.h"
+
+static constexpr uint32_t CALC_OPERATOR_BG = 0xFFFFA14Du;
 
 static constexpr int COLS = 4;
 static constexpr int ROWS = 5;
@@ -374,7 +377,7 @@ static void compute_layout(Surface *win, CalcRects *rects)
     // Content starts below the unified headerbar band.
     int top_pad = gui_headerbar_h() + gui_space_1();
     int gap = gui_space_1();
-    int display_h = gui_scaled_metric(72);
+    int display_h = gui_scaled_metric(88);
     int win_w = (int)win->width;
     int win_h = (int)win->height;
 
@@ -384,25 +387,24 @@ static void compute_layout(Surface *win, CalcRects *rects)
     int grid_h = win_h - grid_y - pad;
     int grid_w = win_w - pad * 2;
 
-    int btn_w = (grid_w - gap * (COLS - 1)) / COLS;
-    int btn_h = (grid_h - gap * (ROWS - 1)) / ROWS;
+    int slot_w = (grid_w - gap * (COLS - 1)) / COLS;
+    int slot_h = (grid_h - gap * (ROWS - 1)) / ROWS;
+    int diameter = slot_w < slot_h ? slot_w : slot_h;
+    int max_diameter = gui_scaled_metric(64);
+    if (diameter > max_diameter)
+        diameter = max_diameter;
 
-    if (btn_h < gui_scaled_metric(44))
-        btn_h = gui_scaled_metric(44);
-    int max_btn_h = gui_scaled_metric(72);
-    if (btn_h > max_btn_h)
-        btn_h = max_btn_h;
-
-    int actual_grid_h = btn_h * ROWS + gap * (ROWS - 1);
+    int actual_grid_w = diameter * COLS + gap * (COLS - 1);
+    int actual_grid_h = diameter * ROWS + gap * (ROWS - 1);
+    int base_x = pad + (grid_w - actual_grid_w) / 2;
     int grid_y_offset = (grid_h - actual_grid_h) / 2;
     int base_y = grid_y + (grid_y_offset > 0 ? grid_y_offset : 0);
 
     for (int row = 0; row < ROWS; row++) {
         for (int col = 0; col < COLS; col++) {
-            int bx = pad + col * (btn_w + gap);
-            int by = base_y + row * (btn_h + gap);
-            int bw = (col == COLS - 1) ? (win_w - pad - bx) : btn_w;
-            rects->buttons[row][col] = gui_rect_make(bx, by, bw, btn_h);
+            int bx = base_x + col * (diameter + gap);
+            int by = base_y + row * (diameter + gap);
+            rects->buttons[row][col] = gui_rect_make(bx, by, diameter, diameter);
         }
     }
 }
@@ -417,7 +419,9 @@ static void render_display(Surface *win, CalcState *state, const CalcRects *rect
     gui_draw_rounded_rect(win, rects->display.x, rects->display.y, rects->display.w, rects->display.h, r,
                           gui_edge_wash_color());
 
-    const GuiFont *disp_font = gui_font_title();
+    const GuiFont *disp_font = gui_font_instance(gui_font_default(), gui_scaled_metric(32), nullptr);
+    if (!disp_font)
+        disp_font = gui_font_title();
     int max_w = rects->display.w - gui_space_2() * 2;
     if (max_w < 0)
         max_w = 0;
@@ -463,6 +467,35 @@ static void calc_draw_help(Surface *win)
     widget_help_draw(win, (int)win->width, (int)win->height, "Calculator Help", tips, 5);
 }
 
+static void calc_draw_button(Surface *win, const WidgetButton *widget, const ButtonDef &button, bool armed)
+{
+    const Rect &rect = widget->rect;
+    bool orange = button.action == BtnAction::Op || button.action == BtnAction::Eq;
+    bool filled = orange || button.primary;
+    uint32_t base = orange ? CALC_OPERATOR_BG : (button.primary ? g_gui_style.accent : g_gui_style.app_surface_alt);
+    uint32_t bg = base;
+    if (widget->hovered)
+        bg = gui_blend_pixel(bg, COLOR_WHITE, filled ? 26 : 14);
+    if (widget->pressed)
+        bg = gui_blend_pixel(base, 0xFF000000u, filled ? 44 : 30);
+
+    int radius = rect.w / 2;
+    uint32_t fg = filled ? COLOR_WHITE : g_gui_style.text;
+    gui_fill_rounded_rect(win, rect.x, rect.y, rect.w, rect.h, radius, bg);
+    if (!filled) {
+        uint32_t border = widget->hovered ? (gui_theme_is_light() ? 0x2A000000u : 0x22FFFFFFu) : gui_edge_wash_color();
+        gui_draw_rounded_rect(win, rect.x, rect.y, rect.w, rect.h, radius, border);
+    }
+    if (armed && rect.w > 6 && rect.h > 6) {
+        gui_draw_rounded_rect(win, rect.x + 2, rect.y + 2, rect.w - 4, rect.h - 4, radius - 2, COLOR_WHITE);
+    }
+
+    const char *label = button.label ? button.label : "";
+    int text_y = gui_align_text_y(gui_font_default(), rect.y, rect.h) + (widget->pressed ? 1 : 0);
+    int text_x = gui_align_text_x_center(gui_font_default(), rect.x + gui_space_1(), rect.w - gui_space_2(), label);
+    gui_draw_text_clipped(win, gui_font_default(), text_x, text_y, rect.w - gui_space_2(), label, fg, bg);
+}
+
 static void render_full_ui(Surface *win, CalcApp *app)
 {
     compute_layout(win, &app->rects);
@@ -470,21 +503,13 @@ static void render_full_ui(Surface *win, CalcApp *app)
     gui_fill_surface(win, g_gui_style.app_bg);
     render_display(win, &app->state, &app->rects);
 
+    int armed_r, armed_c;
+    bool has_armed = calc_armed_cell(app->state, &armed_r, &armed_c);
     for (int r = 0; r < ROWS; r++) {
         for (int c = 0; c < COLS; c++) {
             app->buttons[r][c].rect = app->rects.buttons[r][c];
-            widget_button_draw(win, &app->buttons[r][c], k_buttons[r][c].label, k_buttons[r][c].primary, false);
+            calc_draw_button(win, &app->buttons[r][c], k_buttons[r][c], has_armed && r == armed_r && c == armed_c);
         }
-    }
-
-    // Pending operator stays lit: an inner accent ring marks the armed op.
-    int armed_r, armed_c;
-    if (calc_armed_cell(app->state, &armed_r, &armed_c)) {
-        const Rect &r = app->rects.buttons[armed_r][armed_c];
-        int rad = gui_corner_radius(r.w, r.h, gui_radius_md());
-        if (r.w > 4 && r.h > 4)
-            gui_draw_rounded_rect(win, r.x + 1, r.y + 1, r.w - 2, r.h - 2, rad > 0 ? rad - 1 : 0,
-                                  g_gui_style.accent_soft);
     }
 
     if (app->help.open)
@@ -630,11 +655,11 @@ extern "C" int main()
     AppConfig config = {};
     config.title = "Calculator";
     config.width = gui_scaled_metric(320);
-    config.height = gui_scaled_metric(420);
+    config.height = gui_scaled_metric(500);
     config.min_width = gui_scaled_metric(280);
-    // Fits the headerbar band + display + a 5x4 keypad of minimum-height
-    // buttons (44 px) with gaps and padding: 66 + 72 + 8 + 252 + 16.
-    config.min_height = gui_scaled_metric(420);
+    // Fits the headerbar, enlarged display, and five rows of 44 px circular
+    // buttons with gaps and padding at the minimum size.
+    config.min_height = gui_scaled_metric(440);
     config.flags = WIN_FLAG_RESIZABLE;
     config.idle_ms = 16;
     config.on_draw = calc_draw;
