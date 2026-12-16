@@ -1,3 +1,5 @@
+#ifdef DEBUG
+
 #include <kernel/fs/vfs.h>
 #include <kernel/ktest.h>
 #include <kernel/mm/heap.h>
@@ -282,7 +284,6 @@ KTEST(file_mmap_writeback_preserves_late_shared_stores)
     int fd = -1;
     int alias_fd = -1;
     int verify_fd = -1;
-    bool hook_armed = false;
     uint8_t initial[4096] = {};
     uint8_t readback = 0;
     uint64_t phys = 0;
@@ -310,9 +311,7 @@ KTEST(file_mmap_writeback_preserves_late_shared_stores)
     // its last mapping before the snapshot reaches storage. Closing the last
     // descriptors then forces any still-dirty data through a second flush.
     vfs_debug_writeback_after_snapshot(phys, filevm_late_shared_store);
-    hook_armed = true;
     vfs_sync();
-    hook_armed = false;
     FILE_VM_CHECK(g_writeback_hook_ran);
     FILE_VM_CHECK(g_writeback_mapping == 0);
     FILE_VM_CHECK(vfs_close(fd) == 0);
@@ -337,9 +336,7 @@ KTEST(file_mmap_writeback_preserves_late_shared_stores)
     g_writeback_fd = alias_fd;
     g_writeback_hook_ran = false;
     vfs_debug_writeback_after_snapshot(phys, filevm_late_pwrite);
-    hook_armed = true;
     vfs_sync();
-    hook_armed = false;
     FILE_VM_CHECK(g_writeback_hook_ran);
     FILE_VM_CHECK(vfs_close(alias_fd) == 0);
     alias_fd = -1;
@@ -351,8 +348,7 @@ KTEST(file_mmap_writeback_preserves_late_shared_stores)
     FILE_VM_CHECK(readback == 0x7D);
 
 cleanup:
-    if (hook_armed)
-        vfs_debug_writeback_after_snapshot(0, nullptr);
+    vfs_debug_writeback_after_snapshot(0, nullptr);
     if (g_writeback_mapping)
         (void)munmap_process_range(p, g_writeback_mapping, 4096);
     if (verify_fd >= 0)
@@ -382,8 +378,6 @@ KTEST(file_mmap_fault_revalidates_protection)
 
     int fd = -1;
     uint64_t mapping = 0;
-    bool populate_armed = false;
-    bool dirty_armed = false;
     uint8_t initial[4096] = {};
 
     (void)vfs_unlink(path);
@@ -398,9 +392,7 @@ KTEST(file_mmap_fault_revalidates_protection)
     // state and leaves the initial shared PTE read-only for its dirty fault.
     g_protection_hook_write = true;
     vmm_debug_set_populate_hook(filevm_change_protection);
-    populate_armed = true;
     FILE_VM_CHECK(vmm_handle_page_fault(mapping, 0));
-    populate_armed = false;
     FILE_VM_CHECK(vmm_virt_to_phys_in(p->page_table, mapping) != 0);
     FILE_VM_CHECK((vmm_get_page_flags_in(p->page_table, mapping) & PTE_WRITABLE) == 0);
     FILE_VM_CHECK((vma_find(p->vmalist->head, mapping)->flags & PTE_WRITABLE) != 0);
@@ -413,9 +405,7 @@ KTEST(file_mmap_fault_revalidates_protection)
     FILE_VM_CHECK((vmm_get_page_flags_in(p->page_table, mapping) & PTE_WRITABLE) == 0);
     g_protection_hook_write = false;
     vmm_debug_set_dirty_hook(filevm_change_protection);
-    dirty_armed = true;
     FILE_VM_CHECK(!vmm_handle_page_fault(mapping, 0x3));
-    dirty_armed = false;
     FILE_VM_CHECK((vmm_get_page_flags_in(p->page_table, mapping) & PTE_WRITABLE) == 0);
     FILE_VM_CHECK((vma_find(p->vmalist->head, mapping)->flags & PTE_WRITABLE) == 0);
 
@@ -424,10 +414,8 @@ KTEST(file_mmap_fault_revalidates_protection)
     FILE_VM_CHECK((vmm_get_page_flags_in(p->page_table, mapping) & PTE_WRITABLE) != 0);
 
 cleanup:
-    if (populate_armed)
-        vmm_debug_set_populate_hook(nullptr);
-    if (dirty_armed)
-        vmm_debug_set_dirty_hook(nullptr);
+    vmm_debug_set_populate_hook(nullptr);
+    vmm_debug_set_dirty_hook(nullptr);
     if (static_cast<int64_t>(mapping) > 0)
         (void)munmap_process_range(p, mapping, 4096);
     if (fd >= 0)
@@ -437,3 +425,5 @@ cleanup:
 }
 
 #undef FILE_VM_CHECK
+
+#endif
