@@ -2514,7 +2514,7 @@ static void draw_minimap(Surface *win, const AppState *state, Rect rect, int fir
             y1 = y0 + gui_scaled_metric(8);
         if (y1 > rect.y + rect.h)
             y1 = rect.y + rect.h;
-        gui_draw_rounded_rect(win, rect.x + 2, y0, rect.w - 4, y1 - y0, gui_radius_sm(), g_gui_style.border_focus);
+        gui_draw_rounded_rect(win, rect.x + 2, y0, rect.w - 4, y1 - y0, gui_radius_sm(), g_gui_style.border);
     }
 }
 
@@ -2873,14 +2873,6 @@ static void draw_latitude(Surface *win, AppState *state, LatitudeRects *rects)
         int caret_x = text_x + cursor_col_in_seg * cell_w;
         int caret_y = edit_area.y + cursor_visual * cell_h;
         gui_fill_rect(win, caret_x, caret_y + 2, gui_scaled_metric(2), cell_h - 4, g_gui_style.accent);
-    }
-
-    if (state->focus == FOCUS_EDITOR) {
-        // Draw a sharp focus frame to avoid rounding artifacts over the gutter
-        gui_draw_rect(win, panel_x + 1, edit_y, panel_w - 2, edit_h, g_gui_style.border_focus);
-        if (panel_w > 4 && edit_h > 4) {
-            gui_draw_rect(win, panel_x + 2, edit_y + 1, panel_w - 4, edit_h - 2, g_gui_style.accent_soft);
-        }
     }
 
     draw_minimap(win, state, minimap_rect, state->first_line, state->visible_lines);
