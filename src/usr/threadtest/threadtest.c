@@ -2578,6 +2578,114 @@ static bool scenario_libc(void)
     return pthread_attr_destroy(&attr) == 0;
 }
 
+/* ---- stdio: buffered FILE streams over real descriptors. ---------------- */
+
+static bool scenario_stdio(void)
+{
+    static const char path[] = "/data/STDIO.TEST";
+    static const char expected[] = "hello\nworld\n tail";
+    FILE *file = NULL;
+    int raw_fd = -1;
+    bool ok = false;
+    unlink(path);
+
+    char short_output[4];
+    if (snprintf(short_output, sizeof(short_output), "abcdef") != 6 || strcmp(short_output, "abc") != 0)
+        goto out;
+
+    file = fopen(path, "w+");
+    if (!file || fwrite("hello\nworld\n", 1, 12, file) != 12 || fflush(file) != 0 || ftell(file) != 12 ||
+        fseek(file, 0, SEEK_SET) != 0)
+        goto out;
+
+    char line[16] = {0};
+    if (!fgets(line, 4, file) || strcmp(line, "hel") != 0 || !fgets(line, 4, file) || strcmp(line, "lo\n") != 0 ||
+        !fgets(line, sizeof(line), file) || strcmp(line, "world\n") != 0 || fgetc(file) != EOF || !feof(file))
+        goto out;
+    clearerr(file);
+    if (fseek(file, 0, SEEK_SET) != 0 || fgetc(file) != 'h' || ungetc('X', file) != 'X' || ftell(file) != 0 ||
+        fgetc(file) != 'X' || fgetc(file) != 'e')
+        goto out;
+
+    fpos_t position = 0;
+    if (fgetpos(file, &position) != 0 || position != 2 || fseek(file, 0, SEEK_END) != 0 ||
+        fprintf(file, " tail") != 5 || ftell(file) != 17 || fsetpos(file, &position) != 0 || fgetc(file) != 'l')
+        goto out;
+    char contents[32] = {0};
+    if (fseek(file, 0, SEEK_SET) != 0 || fread(contents, 1, sizeof(expected) - 1, file) != sizeof(expected) - 1 ||
+        memcmp(contents, expected, sizeof(expected) - 1) != 0)
+        goto out;
+
+    char big[9000];
+    for (size_t i = 0; i < sizeof(big); i++)
+        big[i] = (char)(i * 31u + 7u);
+    if (fseek(file, 0, SEEK_END) != 0 || fwrite(big, 1, 8000, file) != 8000 || fflush(file) != 0 ||
+        ftell(file) != 8017 || fseek(file, 17, SEEK_SET) != 0)
+        goto out;
+    char verify[8000];
+    if (fread(verify, 1, sizeof(verify), file) != sizeof(verify) || memcmp(verify, big, sizeof(verify)) != 0)
+        goto out;
+    if (fclose(file) != 0)
+        goto out;
+    file = NULL;
+    if (unlink(path) != 0)
+        goto out;
+
+    file = fopen(path, "w+");
+    if (!file)
+        goto out;
+    char small_buffer[8];
+    if (setvbuf(file, small_buffer, _IOFBF, sizeof(small_buffer)) != 0 || fwrite("buffered", 1, 8, file) != 8 ||
+        fflush(file) != 0 || fseek(file, 0, SEEK_SET) != 0 || fread(contents, 1, 8, file) != 8 ||
+        memcmp(contents, "buffered", 8) != 0)
+        goto out;
+    char long_text[2049];
+    memset(long_text, 'q', sizeof(long_text) - 1);
+    long_text[sizeof(long_text) - 1] = '\0';
+    if (fseek(file, 0, SEEK_END) != 0 || fprintf(file, "%s", long_text) != 2048 || ftell(file) != 2056 ||
+        fseek(file, 2055, SEEK_SET) != 0 || fgetc(file) != 'q')
+        goto out;
+    if (fclose(file) != 0)
+        goto out;
+    file = NULL;
+    if (unlink(path) != 0)
+        goto out;
+
+    raw_fd = open(path, O_RDWR | O_CREAT | O_TRUNC, 0644);
+    if (raw_fd < 0)
+        goto out;
+    file = fdopen(raw_fd, "r+");
+    if (!file)
+        goto out;
+    raw_fd = -1; // fclose now owns it
+    if (fileno(file) < 0) {
+        // fdopen validates the descriptor; this branch only keeps the test's
+        // ownership transition explicit without assuming a fixed fd number.
+        goto out;
+    }
+    setbuf(file, NULL);
+    if (fputc('Z', file) != 'Z' || fseek(file, 0, SEEK_SET) != 0 || fgetc(file) != 'Z' || fflush(NULL) != 0)
+        goto out;
+    if (fclose(file) != 0)
+        goto out;
+    file = NULL;
+    if (unlink(path) != 0)
+        goto out;
+
+    errno = 0;
+    if (fopen(path, "invalid") != NULL || errno != EINVAL)
+        goto out;
+    ok = true;
+
+out:
+    if (file)
+        fclose(file);
+    if (raw_fd >= 0)
+        close(raw_fd);
+    unlink(path);
+    return ok;
+}
+
 /* ---- Unix sockets: abstract names, datagrams, streams and SCM_RIGHTS. --- */
 
 static socklen_t unix_abstract_address(struct sockaddr_un *address, const char *name)
@@ -3013,21 +3121,22 @@ int main(int argc, char **argv)
     const bool time_ok = scenario_time();
     const bool pty_ok = scenario_pty();
     const bool libc_ok = scenario_libc();
+    const bool stdio_ok = scenario_stdio();
     const bool unix_ok = scenario_unix();
     const bool term_ok = scenario_terminal();
 
-    LOG_INFO(LOG_SCOPE,
-             "thread self-test summary: create=%s mutex=%s cond=%s join=%s detach=%s tls=%s wavprobe=%s exec=%s "
-             "net=%s sig=%s fault=%s child=%s jobs=%s time=%s pty=%s libc=%s unix=%s term=%s",
-             create_ok ? "PASS" : "FAIL", mutex_ok ? "PASS" : "FAIL", cond_ok ? "PASS" : "FAIL",
-             join_ok ? "PASS" : "FAIL", detach_ok ? "PASS" : "FAIL", tls_ok ? "PASS" : "FAIL",
-             wavprobe_ok ? "PASS" : "FAIL", exec_ok ? "PASS" : "FAIL",
-             net_ok ? (g_net_skipped ? "SKIP" : "PASS") : "FAIL", sig_ok ? "PASS" : "FAIL", fault_ok ? "PASS" : "FAIL",
-             child_ok ? "PASS" : "FAIL", jobs_ok ? "PASS" : "FAIL", time_ok ? "PASS" : "FAIL", pty_ok ? "PASS" : "FAIL",
-             libc_ok ? "PASS" : "FAIL", unix_ok ? "PASS" : "FAIL", term_ok ? "PASS" : "FAIL");
+    LOG_INFO(
+        LOG_SCOPE,
+        "thread self-test summary: create=%s mutex=%s cond=%s join=%s detach=%s tls=%s wavprobe=%s exec=%s "
+        "net=%s sig=%s fault=%s child=%s jobs=%s time=%s pty=%s libc=%s stdio=%s unix=%s term=%s",
+        create_ok ? "PASS" : "FAIL", mutex_ok ? "PASS" : "FAIL", cond_ok ? "PASS" : "FAIL", join_ok ? "PASS" : "FAIL",
+        detach_ok ? "PASS" : "FAIL", tls_ok ? "PASS" : "FAIL", wavprobe_ok ? "PASS" : "FAIL", exec_ok ? "PASS" : "FAIL",
+        net_ok ? (g_net_skipped ? "SKIP" : "PASS") : "FAIL", sig_ok ? "PASS" : "FAIL", fault_ok ? "PASS" : "FAIL",
+        child_ok ? "PASS" : "FAIL", jobs_ok ? "PASS" : "FAIL", time_ok ? "PASS" : "FAIL", pty_ok ? "PASS" : "FAIL",
+        libc_ok ? "PASS" : "FAIL", stdio_ok ? "PASS" : "FAIL", unix_ok ? "PASS" : "FAIL", term_ok ? "PASS" : "FAIL");
 
     return (create_ok && mutex_ok && cond_ok && join_ok && detach_ok && tls_ok && wavprobe_ok && exec_ok && net_ok &&
-            sig_ok && fault_ok && child_ok && jobs_ok && time_ok && pty_ok && libc_ok && unix_ok && term_ok)
+            sig_ok && fault_ok && child_ok && jobs_ok && time_ok && pty_ok && libc_ok && stdio_ok && unix_ok && term_ok)
                ? 0
                : 1;
 }

@@ -291,6 +291,7 @@ libc = static_library(
     'src/usr/libc/stdlib.c',
     'src/usr/libc/string.c',
     'src/usr/libc/stdio.c',
+    'src/usr/libc/file.c',
     'src/usr/libc/dir.c',
     'src/usr/libc/path.c',
     'src/usr/libc/textedit.c',
@@ -873,6 +874,7 @@ if qemu.found() and ovmf_code != '' and fs.exists(ovmf_code)
       '--success', 'pty=PASS',
       '--success', 'term=PASS',
       '--success', 'libc=PASS',
+      '--success', 'stdio=PASS',
       '--success', 'unix=PASS',
       # net is PASS on a networked boot and SKIP otherwise; only its failure
       # is a failure everywhere.
@@ -935,6 +937,7 @@ if qemu.found() and ovmf_code != '' and fs.exists(ovmf_code)
       '--fail', 'pty=FAIL',
       '--fail', 'term=FAIL',
       '--fail', 'libc=FAIL',
+      '--fail', 'stdio=FAIL',
       '--fail', 'unix=FAIL',
     ]
   endif
