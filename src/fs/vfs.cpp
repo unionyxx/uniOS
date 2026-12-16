@@ -5,6 +5,8 @@
 #include <kernel/fs/unifs.h>
 #include <kernel/fs/vfs.h>
 #include <kernel/mm/heap.h>
+#include <kernel/mm/pmm.h>
+#include <kernel/mm/vmm.h>
 #include <kernel/process.h>
 #include <kernel/scheduler.h>
 #include <kernel/sync/spinlock.h>
@@ -28,7 +30,9 @@ struct PageCacheEntry
     char path[256]; // UniFS path; FAT32 identity comes from the vnode's stable directory location
 
     uint64_t page_index; // Offset / 4096
-    uint8_t data[4096];
+    // PMM-owned page in the HHDM. The cache holds its base frame reference;
+    // file mappings take additional references through the page tables.
+    uint8_t *data;
     bool dirty;
     uint64_t last_access;
     bool valid;
@@ -41,6 +45,25 @@ struct PageCacheEntry
 static PageCacheEntry g_page_cache[MAX_CACHE_PAGES];
 static uint64_t g_page_cache_tick = 0;
 static Spinlock g_pc_lock = SPINLOCK_INIT;
+
+static uint64_t pc_data_phys(const PageCacheEntry &entry)
+{
+    return entry.data ? reinterpret_cast<uint64_t>(entry.data) - vmm_get_hhdm_offset() : 0;
+}
+
+static bool pc_entry_mapped(const PageCacheEntry &entry)
+{
+    const uint64_t phys = pc_data_phys(entry);
+    return phys != 0 && pmm_get_refcount(reinterpret_cast<const void *>(phys)) > 1;
+}
+
+static void pc_release_data_locked(PageCacheEntry &entry)
+{
+    if (!entry.data)
+        return;
+    pmm_free_frame(reinterpret_cast<void *>(pc_data_phys(entry)));
+    entry.data = nullptr;
+}
 
 static bool vfs_is_same_file(const VNode *a, const VNode *b)
 {
@@ -145,7 +168,8 @@ static bool pc_file_busy(const VNode *node)
     uint64_t flags = spinlock_acquire_irqsave(&g_pc_lock);
     bool busy = false;
     for (size_t i = 0; i < MAX_CACHE_PAGES; i++) {
-        if (g_page_cache[i].valid && (g_page_cache[i].pin_count != 0 || g_page_cache[i].dirty) &&
+        if (g_page_cache[i].valid &&
+            (g_page_cache[i].pin_count != 0 || g_page_cache[i].dirty || pc_entry_mapped(g_page_cache[i])) &&
             pc_match(g_page_cache[i], node)) {
             busy = true;
             break;
@@ -208,7 +232,7 @@ static PageCacheEntry *pc_evict_and_allocate_locked(VNode *node, uint64_t page_i
     for (uint32_t attempts = 0; attempts < MAX_CACHE_PAGES; attempts++) {
         PageCacheEntry *best_victim = nullptr;
         for (size_t i = 0; i < MAX_CACHE_PAGES; i++) {
-            if (!g_page_cache[i].valid && g_page_cache[i].pin_count == 0) {
+            if (!g_page_cache[i].valid && g_page_cache[i].pin_count == 0 && !g_page_cache[i].data) {
                 best_victim = &g_page_cache[i];
                 break;
             }
@@ -219,7 +243,7 @@ static PageCacheEntry *pc_evict_and_allocate_locked(VNode *node, uint64_t page_i
             for (size_t i = 0; i < MAX_CACHE_PAGES; i++) {
                 // Pinned entries are in flight on another core: evicting one
                 // repurposes its memory under the pin holder's memcpy.
-                if (g_page_cache[i].valid && g_page_cache[i].pin_count == 0 &&
+                if (g_page_cache[i].valid && g_page_cache[i].pin_count == 0 && !pc_entry_mapped(g_page_cache[i]) &&
                     g_page_cache[i].last_access < oldest_access) {
                     oldest_access = g_page_cache[i].last_access;
                     best_victim = &g_page_cache[i];
@@ -245,6 +269,7 @@ static PageCacheEntry *pc_evict_and_allocate_locked(VNode *node, uint64_t page_i
         }
 
         best_victim->valid = false;
+        pc_release_data_locked(*best_victim);
         best_victim->vnode = node;
         best_victim->ops = node->ops;
         if (node->ops == &fat32_file_ops) {
@@ -283,9 +308,10 @@ static PageCacheEntry *pc_get_page(VNode *node, uint64_t page_index)
     }
     spinlock_release_irqrestore(&g_pc_lock, flags);
 
-    uint8_t *temp_buf = static_cast<uint8_t *>(malloc(4096));
-    if (!temp_buf)
+    void *temp_frame = pmm_alloc_frame();
+    if (!temp_frame)
         return nullptr;
+    uint8_t *temp_buf = reinterpret_cast<uint8_t *>(vmm_phys_to_virt(reinterpret_cast<uint64_t>(temp_frame)));
     kstring::zero_memory(temp_buf, 4096);
 
     uint64_t offset = page_index * 4096;
@@ -296,7 +322,7 @@ static PageCacheEntry *pc_get_page(VNode *node, uint64_t page_index)
         }
         int64_t bytes_read = node->ops->read(node, temp_buf, to_read, offset, nullptr);
         if (bytes_read < 0) {
-            free(temp_buf);
+            pmm_free_frame(temp_frame);
             return nullptr;
         }
         if (static_cast<uint64_t>(bytes_read) < to_read) {
@@ -313,25 +339,25 @@ static PageCacheEntry *pc_get_page(VNode *node, uint64_t page_index)
         entry->last_access = ++g_page_cache_tick;
         entry->pin_count++;
         spinlock_release_irqrestore(&g_pc_lock, flags);
-        free(temp_buf);
+        pmm_free_frame(temp_frame);
         return entry;
     }
 
     entry = pc_evict_and_allocate_locked(node, page_index, flags, dropped, 4, dropped_count);
     if (!entry) {
         spinlock_release_irqrestore(&g_pc_lock, flags);
-        free(temp_buf);
+        pmm_free_frame(temp_frame);
         for (size_t i = 0; i < dropped_count; i++)
             vfs_close_vnode(dropped[i]);
         return nullptr;
     }
 
-    kstring::memcpy(entry->data, temp_buf, 4096);
+    // The new entry takes ownership of the freshly populated PMM frame.
+    entry->data = temp_buf;
     entry->valid = true;
     entry->pin_count++;
     spinlock_release_irqrestore(&g_pc_lock, flags);
 
-    free(temp_buf);
     for (size_t i = 0; i < dropped_count; i++)
         vfs_close_vnode(dropped[i]);
     return entry;
@@ -352,10 +378,10 @@ static int pc_purge_vnode(VNode *node)
     for (size_t i = 0; i < MAX_CACHE_PAGES; i++) {
         if (!g_page_cache[i].valid || !pc_match(g_page_cache[i], node))
             continue;
-        if (g_page_cache[i].pin_count != 0) {
-            // Another core is mid-copy on this entry: neither invalidate nor
-            // repoint it (the pin holder's data must stay coherent). The next
-            // purge or eviction pass after the unpin handles it.
+        if (g_page_cache[i].pin_count != 0 || pc_entry_mapped(g_page_cache[i])) {
+            // Another core is mid-copy or a user mapping owns a frame
+            // reference: neither invalidate nor repoint it. A later pass can
+            // retire the entry after those users release it.
             continue;
         }
         if (g_page_cache[i].dirty) {
@@ -375,6 +401,7 @@ static int pc_purge_vnode(VNode *node)
                 __sync_fetch_and_add(&alternate->ref_count, 1);
             } else {
                 g_page_cache[i].valid = false;
+                pc_release_data_locked(g_page_cache[i]);
             }
             if (cached_node && dropped_count < MAX_CACHE_PAGES)
                 dropped[dropped_count++] = cached_node;
@@ -392,7 +419,7 @@ static int pc_purge_vnode(VNode *node)
             result = -EIO;
             break;
         }
-        if (g_page_cache[i].pin_count != 0)
+        if (g_page_cache[i].pin_count != 0 || pc_entry_mapped(g_page_cache[i]))
             result = -EBUSY;
     }
     spinlock_release_irqrestore(&g_pc_lock, flags);
