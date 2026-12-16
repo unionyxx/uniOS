@@ -35,6 +35,7 @@
 #include <uapi/fs.h>
 #include <uapi/tcb.h>
 
+#include "../libc/config_utils.h"
 #include "../libc/err.h"
 #include "../libc/syscall.h"
 #include "../libmedia/media_audio.h"
@@ -3251,6 +3252,64 @@ static void *libc_worker(void *arg)
     return arg;
 }
 
+static bool scenario_config_atomic(void)
+{
+    static const char path[] = "/data/CFGATOMIC.TEST";
+    static const char tmp[] = "/data/CFGATOMIC.TEST.tmp";
+    static const char backup[] = "/data/CFGATOMIC.TEST.bak";
+    char text[64];
+    const char *stage = "initial replacement";
+    int fd = -1;
+    bool ok = false;
+    unlink(path);
+    unlink(tmp);
+    unlink(backup);
+
+    if (!cfg_write_text_file_atomic(path, "first\n")) {
+        stage = "initial write";
+        goto out;
+    }
+    stage = "initial read";
+    if (!cfg_read_text_file(path, text, sizeof(text)) || strcmp(text, "first\n") != 0)
+        goto out;
+
+    // Simulate interruption after the old generation moved aside: the read
+    // must recover the backup when the primary is absent.
+    stage = "backup recovery";
+    if (rename(path, backup) != 0 || !cfg_read_text_file(path, text, sizeof(text)) || strcmp(text, "first\n") != 0)
+        goto out;
+    stage = "second replacement";
+    if (!cfg_write_text_file_atomic(path, "second\n") || !cfg_read_text_file(path, text, sizeof(text)) ||
+        strcmp(text, "second\n") != 0)
+        goto out;
+    stage = "replacement cleanup";
+    struct stat st;
+    if (stat(tmp, &st) == 0 || stat(backup, &st) == 0)
+        goto out;
+
+    // An open original cannot be renamed. Replacement must fail without
+    // changing its contents or claiming success.
+    stage = "open original failure";
+    fd = open(path, O_RDONLY);
+    if (fd < 0 || cfg_write_text_file_atomic(path, "blocked\n"))
+        goto out;
+    if (!cfg_read_text_file(path, text, sizeof(text)) || strcmp(text, "second\n") != 0)
+        goto out;
+    close(fd);
+    fd = -1;
+    ok = true;
+
+out:
+    if (fd >= 0)
+        close(fd);
+    unlink(path);
+    unlink(tmp);
+    unlink(backup);
+    if (!ok)
+        LOG_ERROR(LOG_SCOPE, "scenario libc: atomic config replacement failed at %s, errno %d", stage, errno);
+    return ok;
+}
+
 static bool scenario_libc(void)
 {
     errno = 0;
@@ -3322,7 +3381,7 @@ static bool scenario_libc(void)
         pthread_attr_getdetachstate(&attr, &detach) != 0 || detach != PTHREAD_CREATE_DETACHED ||
         pthread_create(&worker, &attr, libc_worker, (void *)0x77) != 0)
         return false;
-    if (pthread_join(worker, NULL) == 0)
+    if (pthread_join(worker, NULL) == 0 || !scenario_config_atomic())
         return false;
     return pthread_attr_destroy(&attr) == 0;
 }

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <errno.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -15,6 +16,14 @@ static inline bool cfg_read_text_file(const char *path, char *out, size_t out_si
     out[0] = '\0';
 
     int fd = open(path, O_RDONLY);
+    if (fd < 0 && errno == ENOENT) {
+        // An interrupted replacement may have moved the previous generation
+        // aside without installing the new primary yet.
+        char backup[260];
+        const int n = snprintf(backup, sizeof(backup), "%s.bak", path);
+        if (n >= 0 && (size_t)n < sizeof(backup))
+            fd = open(backup, O_RDONLY);
+    }
     if (fd < 0)
         return false;
 
@@ -66,30 +75,43 @@ static inline bool cfg_write_text_file(const char *path, const char *contents)
     return ok;
 }
 
-// Atomic-ish replacement: write <path>.tmp, unlink the destination, then rename.
-// FAT32 rename refuses to overwrite an existing destination, so the unlink is
-// required. A crash mid-write leaves <path>.tmp (or nothing) and the original
-// intact; a crash between unlink and rename drops <path>, which the bootstrap
-// config (/etc/...) covers. This avoids the truncate-then-write window where a
-// crashed write of <path> itself would corrupt the boot config.
+// Failure-safe replacement: sync <path>.tmp, move the old generation to
+// <path>.bak, then install the new one. A failed rename leaves the original
+// intact. If interruption leaves only the backup, cfg_read_text_file recovers
+// it when the primary is absent. Successful replacement removes the backup.
 static inline bool cfg_write_text_file_atomic(const char *path, const char *contents)
 {
     if (!path || !contents)
         return false;
-    char tmp[260];
-    int n = snprintf(tmp, sizeof(tmp), "%s.tmp", path);
-    if (n < 0 || (size_t)n >= sizeof(tmp))
-        return cfg_write_text_file(path, contents); // path too long: best effort
+    char tmp[260], backup[260];
+    const int tmp_n = snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+    const int bak_n = snprintf(backup, sizeof(backup), "%s.bak", path);
+    if (tmp_n < 0 || bak_n < 0 || (size_t)tmp_n >= sizeof(tmp) || (size_t)bak_n >= sizeof(backup))
+        return false;
+
     int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
     if (fd < 0)
         return false;
-    size_t len = strlen(contents);
-    bool ok = write(fd, contents, len) == (int)len;
+    const size_t len = strlen(contents);
+    const bool written = write(fd, contents, len) == (int)len;
     close(fd);
-    if (!ok)
+    if (!written)
         return false;
-    unlink(path); // best-effort; ignore "no such file"
-    return rename(tmp, path) == 0;
+    sync();
+
+    if (unlink(backup) != 0 && errno != ENOENT)
+        return false;
+    if (rename(path, backup) != 0 && errno != ENOENT)
+        return false;
+    if (rename(tmp, path) != 0) {
+        const int saved_errno = errno;
+        (void)rename(backup, path); // best-effort rollback to the old generation
+        errno = saved_errno;
+        return false;
+    }
+    (void)unlink(backup);
+    sync();
+    return true;
 }
 
 static inline bool cfg_line_value(const char *config, const char *key, char *out, size_t out_size)
