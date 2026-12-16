@@ -317,6 +317,10 @@ Registry *wm_bootstrap()
     gui_draw_cursor_kind(&g_presentbuffer, g_input.mouse_x, g_input.mouse_y, g_input.cursor_kind);
     wm_scene_mark_cursor_baked();
 
+    // Transfer framebuffer ownership to the desktop before the first present.
+    // Any later boot text would otherwise remain in untouched damage areas.
+    syscall1(SYS_SET_QUIET, 1);
+
     DirtyRect init_pres = {0, 0, static_cast<int>(g_screen.width), static_cast<int>(g_screen.height)};
 #ifdef DEBUG
     LOG_INFO("wm", "bootstrap: first present");
@@ -345,8 +349,6 @@ Registry *wm_bootstrap()
     LOG_INFO("wm", "bootstrap: registry published seq=%u", first_seq);
 #endif
 
-    // Keep kernel display diagnostics visible through the first present.
-    syscall1(SYS_SET_QUIET, 1);
     LOG_INFO("wm", "first desktop frame submitted at %llu ms", static_cast<unsigned long long>(get_ticks()));
     wm_push_notification("uniOS", "System successfully booted.");
 
