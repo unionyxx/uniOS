@@ -10,7 +10,8 @@ constexpr uint64_t PTE_PWT = (1ULL << 3);
 constexpr uint64_t PTE_PCD = (1ULL << 4);
 constexpr uint64_t PTE_PAT = (1ULL << 7);
 constexpr uint64_t PTE_NX = (1ULL << 63);
-constexpr uint64_t PTE_SHARED = (1ULL << 52); // Software bit: Shared Memory (no CoW)
+constexpr uint64_t PTE_SHARED = (1ULL << 52);   // Software bit: Shared Memory (no CoW)
+constexpr uint64_t PTE_EXTERNAL = (1ULL << 53); // Software bit: device-owned, no PMM reference
 
 constexpr uint64_t PTE_MMIO = (PTE_PRESENT | PTE_WRITABLE | PTE_PCD | PTE_PWT | PTE_NX);
 constexpr uint64_t PTE_UC = PTE_MMIO; // PCD|PWT maps to Strong Uncacheable with default PAT

@@ -46,6 +46,53 @@ KTEST(vmm_p2v_v2p)
     pmm_free_frame(frame);
 }
 
+KTEST(vmm_external_mapping_is_non_owning)
+{
+    constexpr uint64_t kVirt = 0x300000000ULL;
+    void *owner = pmm_alloc_frame();
+    KTEST_EXPECT(owner != nullptr);
+    if (!owner)
+        return;
+
+    const uint64_t phys = reinterpret_cast<uint64_t>(owner);
+    uint64_t *parent = vmm_create_address_space();
+    KTEST_EXPECT(parent != nullptr);
+    if (!parent) {
+        pmm_free_frame(owner);
+        return;
+    }
+
+    const uint64_t flags = PTE_PRESENT | PTE_USER | PTE_WRITABLE | PTE_SHARED | PTE_EXTERNAL | PTE_NX;
+    const bool mapped = vmm_map_page_in(parent, kVirt, phys, flags).ok();
+    KTEST_EXPECT(mapped);
+    if (!mapped) {
+        vmm_free_address_space(parent);
+        pmm_free_frame(owner);
+        return;
+    }
+
+    // The independent owner reference models device ownership: cloning and
+    // destroying mappings must not consume it or acquire another PMM reference.
+    uint64_t *child = vmm_clone_address_space(parent);
+    KTEST_EXPECT(child != nullptr);
+    KTEST_EXPECT_EQ(pmm_get_refcount(owner), 1);
+    if (child) {
+        KTEST_EXPECT_EQ(vmm_virt_to_phys_in(child, kVirt), phys);
+        KTEST_EXPECT_EQ(vmm_get_page_flags_in(child, kVirt) & (PTE_SHARED | PTE_EXTERNAL),
+                        PTE_SHARED | PTE_EXTERNAL);
+    }
+
+    vmm_free_address_space(parent);
+    KTEST_EXPECT_EQ(pmm_get_refcount(owner), 1);
+    if (child) {
+        vmm_free_address_space(child);
+        KTEST_EXPECT_EQ(pmm_get_refcount(owner), 1);
+    }
+
+    pmm_free_frame(owner);
+    KTEST_EXPECT_EQ(pmm_get_refcount(reinterpret_cast<const void *>(phys)), 0);
+}
+
 KTEST(vmm_kstack_region_bounds)
 {
     // The region is [START, END): 1 GiB directly below the MMIO window.

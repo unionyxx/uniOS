@@ -172,6 +172,53 @@ KTEST(mprotect_subrange_split_then_unmap)
     leader->vmalist->head = orig_vma_list;
 }
 
+KTEST(mprotect_and_munmap_preserve_external_ownership)
+{
+    Process *leader = process_get_current();
+    KTEST_EXPECT(leader != nullptr);
+    if (!leader)
+        return;
+
+    uint64_t *orig_page_table = leader->page_table;
+    VMA *orig_vma_list = leader->vmalist->head;
+    if (!leader->page_table)
+        leader->page_table = vmm_get_kernel_pml4();
+
+    void *owner = pmm_alloc_frame();
+    KTEST_EXPECT(owner != nullptr);
+    if (!owner) {
+        leader->page_table = orig_page_table;
+        return;
+    }
+
+    const uint64_t flags = PTE_PRESENT | PTE_USER | PTE_WRITABLE | PTE_SHARED | PTE_EXTERNAL | PTE_NX;
+    const bool mapped = vmm_map_page_in(leader->page_table, TEST_VADDR, reinterpret_cast<uint64_t>(owner), flags).ok();
+    KTEST_EXPECT(mapped);
+    leader->vmalist->head = nullptr;
+    VMA *vma = mapped ? vma_add(&leader->vmalist->head, TEST_VADDR, TEST_VADDR + 4096, flags, VMAType::Shared)
+                      : nullptr;
+    KTEST_EXPECT(vma != nullptr);
+
+    int64_t protect_result = -1;
+    bool unmapped = false;
+    if (vma) {
+        protect_result = sys_mprotect(reinterpret_cast<void *>(TEST_VADDR), 4096, PROT_READ);
+        const uint64_t protected_flags = vmm_get_page_flags_in(leader->page_table, TEST_VADDR);
+        KTEST_EXPECT_EQ(protect_result, 0);
+        KTEST_EXPECT_EQ(protected_flags & (PTE_SHARED | PTE_EXTERNAL), PTE_SHARED | PTE_EXTERNAL);
+        KTEST_EXPECT_EQ(protected_flags & PTE_WRITABLE, 0);
+        unmapped = munmap_process_range(leader, TEST_VADDR, 4096);
+        KTEST_EXPECT(unmapped);
+        KTEST_EXPECT_EQ(pmm_get_refcount(owner), 1);
+    }
+
+    if (!unmapped)
+        vmm_unmap_page_in(leader->page_table, TEST_VADDR);
+    leader->page_table = orig_page_table;
+    leader->vmalist->head = orig_vma_list;
+    pmm_free_frame(owner);
+}
+
 // A boot identity alias can have a present PTE without being a user mapping.
 // This must not depend on how much physical RAM the host happened to map.
 KTEST(mprotect_rejects_present_pte_without_vma)

@@ -560,7 +560,7 @@ uint64_t vmm_get_page_flags_in(const uint64_t *pml4, uint64_t virt)
     if (!(pt[pt_index] & PTE_PRESENT))
         return 0;
 
-    return pt[pt_index] & (0xFFFULL | PTE_NX | PTE_SHARED);
+    return pt[pt_index] & (0xFFFULL | PTE_NX | PTE_SHARED | PTE_EXTERNAL);
 }
 
 uint64_t *vmm_get_kernel_pml4()
@@ -628,10 +628,14 @@ static void free_page_table_level(uint64_t *table, int level);
         }
 
         uint64_t src_phys = src[i] & 0x000FFFFFFFFFF000ULL;
-        uint64_t flags = src[i] & (0xFFFULL | PTE_NX | PTE_SHARED);
+        uint64_t flags = src[i] & (0xFFFULL | PTE_NX | PTE_SHARED | PTE_EXTERNAL);
 
         if (level == 1) {
-            if (flags & PTE_SHARED) {
+            if (flags & PTE_EXTERNAL) {
+                // Framebuffer and other device mappings are shared by the
+                // address spaces, but their physical pages are not PMM-owned.
+                dst[i] = src_phys | flags;
+            } else if (flags & PTE_SHARED) {
                 pmm_refcount_inc(reinterpret_cast<void *>(src_phys));
                 dst[i] = src_phys | flags;
             } else {
@@ -734,7 +738,7 @@ static void free_page_table_level(uint64_t *table, int level)
 
         uint64_t phys = table[i] & 0x000FFFFFFFFFF000ULL;
         if (level == 1) {
-            if (pmm_is_managed(reinterpret_cast<void *>(phys))) {
+            if (!(table[i] & PTE_EXTERNAL) && pmm_is_managed(reinterpret_cast<void *>(phys))) {
                 pmm_refcount_dec(reinterpret_cast<void *>(phys));
             }
         } else {
@@ -796,7 +800,7 @@ void vmm_set_page_flags(uint64_t virt, uint64_t flags)
 
     uint64_t old_entry = pt[index];
     uint64_t phys = old_entry & 0x000FFFFFFFFFF000ULL;
-    uint64_t preserved = old_entry & (PTE_PRESENT | PTE_USER | PTE_SHARED);
+    uint64_t preserved = old_entry & (PTE_PRESENT | PTE_USER | PTE_SHARED | PTE_EXTERNAL);
 
     pt[index] = phys | flags | preserved;
     vmm_invalidate_tlb(virt);

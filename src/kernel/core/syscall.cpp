@@ -538,8 +538,10 @@ bool munmap_process_range(Process *p, uint64_t addr, size_t length)
                 uint64_t phys = vmm_virt_to_phys_in(p->page_table, virt);
                 if (!phys)
                     continue;
+                const bool external = (vmm_get_page_flags_in(p->page_table, virt) & PTE_EXTERNAL) != 0;
                 vmm_unmap_page_no_flush(p->page_table, virt);
-                chunk_frames[freed_count++] = phys;
+                if (!external)
+                    chunk_frames[freed_count++] = phys;
             }
             spinlock_release_irqrestore(p->vma_lock_ptr, chunk_flags);
             if (freed_count > 0) {
@@ -568,8 +570,10 @@ bool munmap_process_range(Process *p, uint64_t addr, size_t length)
         uint64_t phys = vmm_virt_to_phys_in(p->page_table, virt);
         if (!phys)
             continue;
+        const bool external = (vmm_get_page_flags_in(p->page_table, virt) & PTE_EXTERNAL) != 0;
         vmm_unmap_page_no_flush(p->page_table, virt);
-        freed_phys[freed_count++] = phys;
+        if (!external)
+            freed_phys[freed_count++] = phys;
     }
     spinlock_release_irqrestore(p->vma_lock_ptr, sl_flags);
 
@@ -1395,16 +1399,17 @@ extern "C" int64_t sys_mprotect(void *addr, size_t len, int prot)
     }
     for (VMA *curr = current->vmalist->head; curr; curr = curr->next) {
         if (curr->start < end_addr && curr->end > start_addr) {
-            // Preserve SHARED: dropping it would make the next fork COW
-            // downgrade a genuinely shared (memfd/SHM) mapping.
-            curr->flags = pte_flags | (curr->flags & PTE_SHARED);
+            // Preserve sharing and ownership: dropping SHARED would make the
+            // next fork COW-downgrade a shared mapping; dropping EXTERNAL
+            // would make teardown free device memory through the PMM.
+            curr->flags = pte_flags | (curr->flags & (PTE_SHARED | PTE_EXTERNAL));
         }
     }
     for (uint64_t page_vaddr = start_addr; page_vaddr < end_addr; page_vaddr += 4096) {
         uint64_t phys = vmm_virt_to_phys_in(current->page_table, page_vaddr);
         if (phys != 0) {
             uint64_t old_flags = vmm_get_page_flags_in(current->page_table, page_vaddr);
-            uint64_t new_flags = pte_flags | (old_flags & PTE_SHARED);
+            uint64_t new_flags = pte_flags | (old_flags & (PTE_SHARED | PTE_EXTERNAL));
             // COW pages (frame still shared with a fork child) must not
             // become writable in place: the parent would write the shared
             // frame while the child maps it read-only. Leave RO and let the
@@ -2637,7 +2642,7 @@ extern "C" uint64_t syscall_handler(uint64_t syscall_num, uint64_t arg1, uint64_
             size_t num_pages = (size + 0xFFF) / 0x1000;
 
             uint64_t virt_start = 0x200000000ULL; // Dedicated region for FB mapping
-            uint64_t flags = PTE_PRESENT | PTE_USER | PTE_WRITABLE | PTE_WC;
+            uint64_t flags = PTE_PRESENT | PTE_USER | PTE_WRITABLE | PTE_WC | PTE_SHARED | PTE_EXTERNAL;
 
             // Idempotent: a second call returns the existing mapping instead
             // of failing on already-present PTEs.
