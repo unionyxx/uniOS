@@ -35,6 +35,15 @@ static void xhci_wait_ms(uint32_t ms)
     timer_poll_wait_ms(ms);
 }
 
+DMAAllocation xhci_dma_from_raw(const void *virt, uint64_t phys, size_t page_count)
+{
+    return {
+        .virt = reinterpret_cast<uint64_t>(virt),
+        .phys = phys,
+        .size = page_count * 4096,
+    };
+}
+
 // xHCI Context Helper Functions
 inline size_t xhci_get_context_stride()
 {
@@ -831,10 +840,12 @@ void xhci_free_device_resources(uint8_t slot_id)
     uint64_t sl_flags = spinlock_acquire_irqsave(&g_xhci_lock);
     for (int i = 0; i < 32; i++) {
         if (g_xhci.transfer_rings[slot_id][i]) {
-            if (ring_count < 32)
-                pending_rings[ring_count++] = {g_xhci.transfer_ring_phys[slot_id][i],
-                                               reinterpret_cast<uint64_t>(g_xhci.transfer_rings[slot_id][i]), 1};
+            if (ring_count < 32) {
+                pending_rings[ring_count++] =
+                    xhci_dma_from_raw(g_xhci.transfer_rings[slot_id][i], g_xhci.transfer_ring_phys[slot_id][i], 1);
+            }
             g_xhci.transfer_rings[slot_id][i] = nullptr;
+            g_xhci.transfer_ring_phys[slot_id][i] = 0;
         }
         if (g_intr_buffer_dma[slot_id][i].phys) {
             if (intr_count < 32)
@@ -849,16 +860,18 @@ void xhci_free_device_resources(uint8_t slot_id)
         g_intr_last_cc[slot_id][i] = 0;
         g_intr_recovery_needed[slot_id][i] = false;
     }
+    const size_t context_stride = xhci_get_context_stride();
     if (g_xhci.input_contexts[slot_id]) {
-        pending_input = {g_xhci.input_context_phys[slot_id], reinterpret_cast<uint64_t>(g_xhci.input_contexts[slot_id]),
-                         (g_xhci.context_size_64 ? 64ULL : 32ULL) * 33 / 4096 + 1};
+        pending_input = xhci_dma_from_raw(g_xhci.input_contexts[slot_id], g_xhci.input_context_phys[slot_id],
+                                          (context_stride * 33 + 4095) / 4096);
         g_xhci.input_contexts[slot_id] = nullptr;
+        g_xhci.input_context_phys[slot_id] = 0;
     }
     if (g_xhci.device_contexts[slot_id]) {
-        pending_device = {g_xhci.device_context_phys[slot_id],
-                          reinterpret_cast<uint64_t>(g_xhci.device_contexts[slot_id]),
-                          (g_xhci.context_size_64 ? 64ULL : 32ULL) * 32 / 4096 + 1};
+        pending_device = xhci_dma_from_raw(g_xhci.device_contexts[slot_id], g_xhci.device_context_phys[slot_id],
+                                           (context_stride * 32 + 4095) / 4096);
         g_xhci.device_contexts[slot_id] = nullptr;
+        g_xhci.device_context_phys[slot_id] = 0;
         g_xhci.dcbaa[slot_id] = 0;
     }
     spinlock_release_irqrestore(&g_xhci_lock, sl_flags);
@@ -889,8 +902,10 @@ bool xhci_address_device(uint8_t slot_id, uint8_t port, uint8_t speed, uint8_t p
 
     const size_t input_ctx_bytes = ctx_stride * 33;
     const DMAAllocation input_dma = vmm_alloc_dma((input_ctx_bytes + 4095) / 4096);
-    if (!input_dma.phys)
+    if (!input_dma.phys) {
+        xhci_free_device_resources(slot_id);
         return false;
+    }
 
     g_xhci.input_contexts[slot_id] = reinterpret_cast<InputContext *>(input_dma.virt);
     g_xhci.input_context_phys[slot_id] = input_dma.phys;
@@ -915,8 +930,10 @@ bool xhci_address_device(uint8_t slot_id, uint8_t port, uint8_t speed, uint8_t p
     }
 
     const DMAAllocation tr_dma = vmm_alloc_dma(1);
-    if (!tr_dma.phys)
+    if (!tr_dma.phys) {
+        xhci_free_device_resources(slot_id);
         return false;
+    }
 
     g_xhci.transfer_rings[slot_id][0] = reinterpret_cast<Trb *>(tr_dma.virt);
     g_xhci.transfer_ring_phys[slot_id][0] = tr_dma.phys;
@@ -962,19 +979,21 @@ bool xhci_address_device(uint8_t slot_id, uint8_t port, uint8_t speed, uint8_t p
 
 fail:
     if (g_xhci.transfer_rings[slot_id][0]) {
-        vmm_free_dma(
-            {g_xhci.transfer_ring_phys[slot_id][0], reinterpret_cast<uint64_t>(g_xhci.transfer_rings[slot_id][0]), 1});
+        vmm_free_dma(xhci_dma_from_raw(g_xhci.transfer_rings[slot_id][0], g_xhci.transfer_ring_phys[slot_id][0], 1));
         g_xhci.transfer_rings[slot_id][0] = nullptr;
+        g_xhci.transfer_ring_phys[slot_id][0] = 0;
     }
     if (g_xhci.input_contexts[slot_id]) {
-        vmm_free_dma({g_xhci.input_context_phys[slot_id], reinterpret_cast<uint64_t>(g_xhci.input_contexts[slot_id]),
-                      (g_xhci.context_size_64 ? 64ULL : 32ULL) * 33 / 4096 + 1});
+        vmm_free_dma(xhci_dma_from_raw(g_xhci.input_contexts[slot_id], g_xhci.input_context_phys[slot_id],
+                                       (ctx_stride * 33 + 4095) / 4096));
         g_xhci.input_contexts[slot_id] = nullptr;
+        g_xhci.input_context_phys[slot_id] = 0;
     }
     if (g_xhci.device_contexts[slot_id]) {
-        vmm_free_dma({g_xhci.device_context_phys[slot_id], reinterpret_cast<uint64_t>(g_xhci.device_contexts[slot_id]),
-                      (g_xhci.context_size_64 ? 64ULL : 32ULL) * 32 / 4096 + 1});
+        vmm_free_dma(xhci_dma_from_raw(g_xhci.device_contexts[slot_id], g_xhci.device_context_phys[slot_id],
+                                       (ctx_stride * 32 + 4095) / 4096));
         g_xhci.device_contexts[slot_id] = nullptr;
+        g_xhci.device_context_phys[slot_id] = 0;
         g_xhci.dcbaa[slot_id] = 0;
     }
     return false;

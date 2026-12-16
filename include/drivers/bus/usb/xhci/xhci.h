@@ -1,5 +1,8 @@
 #pragma once
+#include <stddef.h>
 #include <stdint.h>
+
+struct DMAAllocation;
 
 // xHCI Capability Registers (relative to MMIO base)
 struct XhciCapRegs
@@ -387,6 +390,8 @@ bool xhci_get_port_needs_enumeration(uint8_t port);
 void xhci_clear_port_needs_enumeration(uint8_t port);
 
 // Slot operations
+// Rebuild the full ownership record for DMA stored as separate raw pointers.
+DMAAllocation xhci_dma_from_raw(const void *virt, uint64_t phys, size_t page_count);
 int xhci_enable_slot();
 bool xhci_update_ep0_packet_size(uint8_t slot_id, uint16_t max_packet);
 bool xhci_disable_slot(uint8_t slot_id);
