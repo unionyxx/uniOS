@@ -19,31 +19,9 @@
 #include <uapi/stat.h>
 #include <uapi/syscalls.h>
 
+#include "socket_internal.h"
+
 namespace {
-
-// What a descriptor remembers about its socket, on top of the stack's own
-// slot state. dup and fork share one open file, so this is per open socket.
-struct SocketState
-{
-    int type;  // SOCK_STREAM or SOCK_DGRAM
-    int index; // the TCP or UDP slot
-    bool shut_read;
-    bool shut_write;
-
-    // Stream sockets.
-    bool connecting; // SYN sent, handshake still running (a non-blocking connect)
-    bool connected;  // established
-    bool listening;
-    bool at_eof; // the end of the stream was reached: reads answer 0
-    int error;   // how a connect failed, read once through SO_ERROR
-
-    uint64_t rcv_timeout_ms; // SO_RCVTIMEO; 0 waits forever
-
-    // Datagram sockets: the default destination connect() set.
-    bool dgram_connected;
-    uint32_t dgram_ip;
-    uint16_t dgram_port;
-};
 
 // The stacks take a 16-bit length per call.
 constexpr size_t k_max_chunk = 65535;
@@ -116,7 +94,7 @@ static void fill_inet(struct sockaddr *addr, socklen_t *len, uint32_t ip, uint16
 // The socket behind a descriptor of a socket call. Returns null with *err
 // set to -EBADF (not an open descriptor) or -ENOTSOCK. The file reference
 // belongs to the caller and is released with file_release().
-[[nodiscard]] static SocketState *lookup(int fd, File **file_out, int *err)
+[[nodiscard]] static SocketState *lookup_inet(int fd, File **file_out, int *err)
 {
     *err = -EBADF;
     File *file = fd_get(fd);
@@ -131,7 +109,7 @@ static void fill_inet(struct sockaddr *addr, socklen_t *len, uint32_t ip, uint16
     return state_of(file->vnode);
 }
 
-[[nodiscard]] static bool nonblocking(const File *file, int flags)
+[[nodiscard]] static bool nonblocking_inet(const File *file, int flags)
 {
     return (file->flags & O_NONBLOCK) != 0 || (flags & MSG_DONTWAIT) != 0;
 }
@@ -352,22 +330,30 @@ static void stream_sync(SocketState *st)
 int64_t socket_read(VNode *node, void *buf, uint64_t size, uint64_t, File *file)
 {
     SocketState *st = state_of(node);
+    if (st->domain == AF_UNIX)
+        return unix_recvmsg(st, buf, static_cast<size_t>(size), nonblocking_inet(file, 0) ? MSG_DONTWAIT : 0, nullptr,
+                            nullptr, nullptr, nullptr, nullptr);
     if (st->type == SOCK_STREAM)
-        return stream_recv(st, buf, static_cast<size_t>(size), nonblocking(file, 0));
-    return dgram_recvfrom(st, buf, static_cast<size_t>(size), nonblocking(file, 0), nullptr, nullptr);
+        return stream_recv(st, buf, static_cast<size_t>(size), nonblocking_inet(file, 0));
+    return dgram_recvfrom(st, buf, static_cast<size_t>(size), nonblocking_inet(file, 0), nullptr, nullptr);
 }
 
 int64_t socket_write(VNode *node, const void *buf, uint64_t size, uint64_t, File *file)
 {
     SocketState *st = state_of(node);
+    if (st->domain == AF_UNIX)
+        return unix_sendmsg(st, buf, static_cast<size_t>(size), nonblocking_inet(file, 0) ? MSG_DONTWAIT : 0, nullptr,
+                            0, nullptr, 0);
     if (st->type == SOCK_STREAM)
-        return stream_send(st, buf, static_cast<size_t>(size), nonblocking(file, 0), false);
+        return stream_send(st, buf, static_cast<size_t>(size), nonblocking_inet(file, 0), false);
     return dgram_sendto(st, buf, static_cast<size_t>(size), nullptr, 0);
 }
 
 int socket_poll(VNode *node, File *, uint32_t events, uint32_t *revents)
 {
     SocketState *st = state_of(node);
+    if (st->domain == AF_UNIX)
+        return unix_poll(st, events, revents);
     uint32_t ready = 0;
 
     if (st->type == SOCK_DGRAM) {
@@ -404,16 +390,20 @@ void socket_close(VNode *node)
     if (!st)
         return;
     node->fs_data = nullptr;
-    if (st->type == SOCK_STREAM)
+    if (st->domain == AF_UNIX)
+        unix_socket_close(st->unix);
+    else if (st->type == SOCK_STREAM)
         tcp_close(st->index);
     else
         udp_close(st->index);
     free(st);
 }
 
-static void release_slot(int type, int index)
+static void release_backend(int domain, int type, int index, UnixSocket *unix)
 {
-    if (type == SOCK_STREAM)
+    if (domain == AF_UNIX)
+        unix_socket_close(unix);
+    else if (type == SOCK_STREAM)
         tcp_close(index);
     else
         udp_close(index);
@@ -423,17 +413,20 @@ static void release_slot(int type, int index)
 // friends for the open file; *state_out receives the new socket's state
 // (already installed, so nothing else can see it first). Returns the
 // descriptor or -errno, leaving the slot released.
-[[nodiscard]] static int64_t open_socket(int type, int index, uint32_t file_flags, bool cloexec,
-                                         SocketState **state_out)
+[[nodiscard]] static int64_t install_socket(int domain, int type, int index, UnixSocket *unix, uint32_t file_flags,
+                                            bool cloexec, SocketState **state_out)
 {
     auto *st = static_cast<SocketState *>(malloc(sizeof(SocketState)));
     if (!st) {
-        release_slot(type, index);
+        release_backend(domain, type, index, unix);
         return -ENOMEM;
     }
     kstring::zero_memory(st, sizeof(*st));
+    st->domain = domain;
     st->type = type;
+    st->protocol = domain == AF_UNIX ? 0 : (type == SOCK_STREAM ? IPPROTO_TCP : IPPROTO_UDP);
     st->index = index;
+    st->unix = unix;
 
     VNode *node = vfs_create_vnode(vfs_next_device_id(), 0, false, &socket_ops, st);
     if (node) {
@@ -449,7 +442,7 @@ static void release_slot(int type, int index)
         return -ENOMEM;
     }
     free(st);
-    release_slot(type, index);
+    release_backend(domain, type, index, unix);
     return -ENOMEM;
 }
 
@@ -466,17 +459,48 @@ static void release_slot(int type, int index)
 
 } // namespace
 
+[[nodiscard]] bool socket_file_is_unix(File *file)
+{
+    return file && file->vnode && file->vnode->ops == &socket_ops && state_of(file->vnode)->domain == AF_UNIX;
+}
+
+[[nodiscard]] SocketState *socket_lookup(int fd, File **file_out, int *err)
+{
+    return lookup_inet(fd, file_out, err);
+}
+
+[[nodiscard]] bool socket_nonblocking(const File *file, int flags)
+{
+    return nonblocking_inet(file, flags);
+}
+
+[[nodiscard]] int64_t socket_install(int domain, int type, int index, UnixSocket *unix, uint32_t file_flags,
+                                     bool cloexec, SocketState **state_out)
+{
+    return install_socket(domain, type, index, unix, file_flags, cloexec, state_out);
+}
+
 // ---- Socket calls ---------------------------------------------------------------
 
 [[nodiscard]] int64_t sockfd_create(int domain, int type, int protocol)
 {
     const int base = type & ~(SOCK_NONBLOCK | SOCK_CLOEXEC);
-    if (domain != AF_INET)
+    if (domain != AF_INET && domain != AF_UNIX)
         return -EAFNOSUPPORT;
     if (base != SOCK_STREAM && base != SOCK_DGRAM)
         return -ESOCKTNOSUPPORT;
-    if (protocol != 0 && protocol != (base == SOCK_STREAM ? IPPROTO_TCP : IPPROTO_UDP))
+    if (protocol != 0 && (domain == AF_UNIX || protocol != (base == SOCK_STREAM ? IPPROTO_TCP : IPPROTO_UDP)))
         return -EPROTONOSUPPORT;
+
+    const uint32_t file_flags = (type & SOCK_NONBLOCK) != 0 ? O_NONBLOCK : 0u;
+    const bool cloexec = (type & SOCK_CLOEXEC) != 0;
+    if (domain == AF_UNIX) {
+        UnixSocket *unix = unix_socket_create(base);
+        if (!unix)
+            return -ENOMEM;
+        SocketState *st = nullptr;
+        return socket_install(AF_UNIX, base, -1, unix, file_flags, cloexec, &st);
+    }
 
     const int index = base == SOCK_STREAM ? tcp_socket() : udp_socket();
     if (index < 0)
@@ -485,18 +509,21 @@ static void release_slot(int type, int index)
         tcp_own(index);
 
     SocketState *st = nullptr;
-    const int64_t fd =
-        open_socket(base, index, (type & SOCK_NONBLOCK) != 0 ? O_NONBLOCK : 0u, (type & SOCK_CLOEXEC) != 0, &st);
-    return fd;
+    return install_socket(AF_INET, base, index, nullptr, file_flags, cloexec, &st);
 }
 
 [[nodiscard]] int64_t sockfd_bind(int fd, const struct sockaddr *addr, socklen_t len)
 {
     File *file = nullptr;
     int err = 0;
-    SocketState *st = lookup(fd, &file, &err);
+    SocketState *st = lookup_inet(fd, &file, &err);
     if (!st)
         return err;
+    if (st->domain == AF_UNIX) {
+        const int64_t result = unix_bind(st, addr, len);
+        file_release(file);
+        return result;
+    }
 
     uint32_t ip = 0;
     uint16_t port = 0;
@@ -521,9 +548,14 @@ static void release_slot(int type, int index)
 {
     File *file = nullptr;
     int err = 0;
-    SocketState *st = lookup(fd, &file, &err);
+    SocketState *st = lookup_inet(fd, &file, &err);
     if (!st)
         return err;
+    if (st->domain == AF_UNIX) {
+        const int64_t result = unix_connect(st, addr, len, nonblocking_inet(file, 0));
+        file_release(file);
+        return result;
+    }
 
     uint32_t ip = 0;
     uint16_t port = 0;
@@ -545,7 +577,7 @@ static void release_slot(int type, int index)
             st->connecting = true;
             st->error = 0;
             st->at_eof = false;
-            if (nonblocking(file, 0)) {
+            if (nonblocking_inet(file, 0)) {
                 result = -EINPROGRESS; // poll reports EPOLLOUT, or EPOLLERR and SO_ERROR
             } else {
                 bool refused = false; // the peer reset the handshake: nothing listens there
@@ -569,9 +601,14 @@ static void release_slot(int type, int index)
     (void)backlog; // the listener takes every connection the table can hold
     File *file = nullptr;
     int err = 0;
-    SocketState *st = lookup(fd, &file, &err);
+    SocketState *st = lookup_inet(fd, &file, &err);
     if (!st)
         return err;
+    if (st->domain == AF_UNIX) {
+        const int64_t result = unix_listen(st, backlog);
+        file_release(file);
+        return result;
+    }
     if (st->type != SOCK_STREAM) {
         file_release(file);
         return -EOPNOTSUPP;
@@ -588,9 +625,14 @@ static void release_slot(int type, int index)
         return -EINVAL;
     File *file = nullptr;
     int err = 0;
-    SocketState *st = lookup(fd, &file, &err);
+    SocketState *st = lookup_inet(fd, &file, &err);
     if (!st)
         return err;
+    if (st->domain == AF_UNIX) {
+        const int64_t result = unix_accept(st, addr, len, flags, nonblocking_inet(file, 0));
+        file_release(file);
+        return result;
+    }
     if (st->type != SOCK_STREAM || !st->listening) {
         file_release(file);
         return -EINVAL;
@@ -612,8 +654,9 @@ static void release_slot(int type, int index)
                 tcp_get_peer(child, &ip, &port);
                 fill_inet(addr, len, ip, port);
                 SocketState *accepted = nullptr;
-                result = open_socket(SOCK_STREAM, child, (flags & SOCK_NONBLOCK) != 0 ? O_NONBLOCK : 0u,
-                                     (flags & SOCK_CLOEXEC) != 0, &accepted);
+                result =
+                    install_socket(AF_INET, SOCK_STREAM, child, nullptr, (flags & SOCK_NONBLOCK) != 0 ? O_NONBLOCK : 0u,
+                                   (flags & SOCK_CLOEXEC) != 0, &accepted);
                 if (result >= 0)
                     accepted->connected = true;
                 break;
@@ -621,7 +664,7 @@ static void release_slot(int type, int index)
             continue; // the peer reset it just as it was taken
         }
         result = wait_until([](SocketState *s) { return tcp_accept(s->index) >= 0 || !tcp_slot_in_use(s->index); }, st,
-                            nonblocking(file, 0), deadline);
+                            nonblocking_inet(file, 0), deadline);
         if (result != 0)
             break;
         if (!tcp_slot_in_use(st->index)) {
@@ -638,17 +681,20 @@ static void release_slot(int type, int index)
 {
     File *file = nullptr;
     int err = 0;
-    SocketState *st = lookup(fd, &file, &err);
+    SocketState *st = lookup_inet(fd, &file, &err);
     if (!st)
         return err;
 
     int64_t result;
-    if (st->type != SOCK_STREAM) {
+    if (st->domain == AF_UNIX) {
+        result = unix_sendmsg(st, buf, len, nonblocking_inet(file, flags) ? (flags | MSG_DONTWAIT) : flags, dest,
+                              dest_len, nullptr, 0);
+    } else if (st->type != SOCK_STREAM) {
         result = dgram_sendto(st, buf, len, dest, dest_len);
     } else if (dest) {
         result = -EISCONN; // already connected: a destination makes no sense
     } else {
-        result = stream_send(st, buf, len, nonblocking(file, flags), (flags & MSG_NOSIGNAL) != 0);
+        result = stream_send(st, buf, len, nonblocking_inet(file, flags), (flags & MSG_NOSIGNAL) != 0);
     }
     file_release(file);
     return result;
@@ -659,13 +705,66 @@ static void release_slot(int type, int index)
 {
     File *file = nullptr;
     int err = 0;
-    SocketState *st = lookup(fd, &file, &err);
+    SocketState *st = lookup_inet(fd, &file, &err);
     if (!st)
         return err;
 
-    const int64_t result = st->type == SOCK_STREAM
-                               ? stream_recv(st, buf, len, nonblocking(file, flags))
-                               : dgram_recvfrom(st, buf, len, nonblocking(file, flags), source, source_len);
+    const int64_t result =
+        st->domain == AF_UNIX
+            ? unix_recvmsg(st, buf, len, nonblocking_inet(file, flags) ? (flags | MSG_DONTWAIT) : flags, source,
+                           source_len, nullptr, nullptr, nullptr)
+            : (st->type == SOCK_STREAM
+                   ? stream_recv(st, buf, len, nonblocking_inet(file, flags))
+                   : dgram_recvfrom(st, buf, len, nonblocking_inet(file, flags), source, source_len));
+    file_release(file);
+    return result;
+}
+
+[[nodiscard]] int64_t sockfd_sendmsg(int fd, const void *buf, size_t len, int flags, const struct sockaddr *dest,
+                                     socklen_t dest_len, const void *control, size_t control_len)
+{
+    File *file = nullptr;
+    int err = 0;
+    SocketState *st = lookup_inet(fd, &file, &err);
+    if (!st)
+        return err;
+    int64_t result;
+    if (st->domain == AF_UNIX)
+        result = unix_sendmsg(st, buf, len, nonblocking_inet(file, flags) ? (flags | MSG_DONTWAIT) : flags, dest,
+                              dest_len, control, control_len);
+    else if (control_len != 0)
+        result = -EOPNOTSUPP;
+    else if (st->type != SOCK_STREAM)
+        result = dgram_sendto(st, buf, len, dest, dest_len);
+    else if (dest)
+        result = -EISCONN;
+    else
+        result = stream_send(st, buf, len, nonblocking_inet(file, flags), (flags & MSG_NOSIGNAL) != 0);
+    file_release(file);
+    return result;
+}
+
+[[nodiscard]] int64_t sockfd_recvmsg(int fd, void *buf, size_t len, int flags, struct sockaddr *source,
+                                     socklen_t *source_len, void *control, size_t *control_len, int *message_flags)
+{
+    File *file = nullptr;
+    int err = 0;
+    SocketState *st = lookup_inet(fd, &file, &err);
+    if (!st)
+        return err;
+    int64_t result;
+    if (st->domain == AF_UNIX) {
+        result = unix_recvmsg(st, buf, len, nonblocking_inet(file, flags) ? (flags | MSG_DONTWAIT) : flags, source,
+                              source_len, control, control_len, message_flags);
+    } else {
+        if (control_len)
+            *control_len = 0;
+        if (message_flags)
+            *message_flags = 0;
+        result = st->type == SOCK_STREAM
+                     ? stream_recv(st, buf, len, nonblocking_inet(file, flags))
+                     : dgram_recvfrom(st, buf, len, nonblocking_inet(file, flags), source, source_len);
+    }
     file_release(file);
     return result;
 }
@@ -676,12 +775,14 @@ static void release_slot(int type, int index)
         return -EINVAL;
     File *file = nullptr;
     int err = 0;
-    SocketState *st = lookup(fd, &file, &err);
+    SocketState *st = lookup_inet(fd, &file, &err);
     if (!st)
         return err;
 
     int64_t result = 0;
-    if (st->type == SOCK_STREAM) {
+    if (st->domain == AF_UNIX) {
+        result = unix_shutdown(st, how);
+    } else if (st->type == SOCK_STREAM) {
         stream_sync(st);
         if (!st->connected)
             result = -ENOTCONN;
@@ -689,7 +790,7 @@ static void release_slot(int type, int index)
     if (result == 0) {
         if (how != SHUT_RD) {
             st->shut_write = true;
-            if (st->type == SOCK_STREAM)
+            if (st->domain == AF_INET && st->type == SOCK_STREAM)
                 tcp_shutdown_send(st->index); // the FIN follows the buffered data
         }
         if (how != SHUT_WR)
@@ -703,9 +804,14 @@ static void release_slot(int type, int index)
 {
     File *file = nullptr;
     int err = 0;
-    SocketState *st = lookup(fd, &file, &err);
+    SocketState *st = lookup_inet(fd, &file, &err);
     if (!st)
         return err;
+    if (st->domain == AF_UNIX) {
+        unix_getsockname(st, addr, len);
+        file_release(file);
+        return 0;
+    }
     const uint16_t port = st->type == SOCK_STREAM ? tcp_local_port(st->index) : udp_local_port(st->index);
     fill_inet(addr, len, net_get_ip(), port);
     file_release(file);
@@ -716,9 +822,14 @@ static void release_slot(int type, int index)
 {
     File *file = nullptr;
     int err = 0;
-    SocketState *st = lookup(fd, &file, &err);
+    SocketState *st = lookup_inet(fd, &file, &err);
     if (!st)
         return err;
+    if (st->domain == AF_UNIX) {
+        const int64_t result = unix_getpeername(st, addr, len);
+        file_release(file);
+        return result;
+    }
 
     int64_t result = 0;
     uint32_t ip = 0;
@@ -747,7 +858,7 @@ static void release_slot(int type, int index)
 {
     File *file = nullptr;
     int err = 0;
-    SocketState *st = lookup(fd, &file, &err);
+    SocketState *st = lookup_inet(fd, &file, &err);
     if (!st)
         return err;
     if (level != SOL_SOCKET) {
@@ -780,7 +891,7 @@ static void release_slot(int type, int index)
 {
     File *file = nullptr;
     int err = 0;
-    SocketState *st = lookup(fd, &file, &err);
+    SocketState *st = lookup_inet(fd, &file, &err);
     if (!st)
         return err;
     if (level != SOL_SOCKET) {
@@ -791,7 +902,7 @@ static void release_slot(int type, int index)
         file_release(file);
         return -EINVAL;
     }
-    if (st->type == SOCK_STREAM)
+    if (st->domain == AF_INET && st->type == SOCK_STREAM)
         stream_sync(st);
 
     // Every option answers an int, except SO_RCVTIMEO, which answers the
@@ -813,10 +924,10 @@ static void release_slot(int type, int index)
             answer = st->listening ? 1 : 0;
             break;
         case SO_DOMAIN:
-            answer = AF_INET;
+            answer = st->domain;
             break;
         case SO_PROTOCOL:
-            answer = st->type == SOCK_STREAM ? IPPROTO_TCP : IPPROTO_UDP;
+            answer = st->protocol;
             break;
         case SO_RCVTIMEO:
             tv.tv_sec = static_cast<int64_t>(st->rcv_timeout_ms / 1000);

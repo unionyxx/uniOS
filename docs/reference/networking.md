@@ -1,6 +1,6 @@
 # Networking
 
-The network stack (`src/net/`) is a freestanding, fully polled IPv4 stack in the kernel. Userspace reaches it through thirteen dedicated syscalls — sockets are not file descriptors — and consumes it today through the shell: `resolve`, `ifconfig`, `ping`, `fetch`, and `dhcp`.
+The network stack (`src/net/`) is a freestanding, fully polled IPv4 stack in the kernel. Userspace reaches it through descriptor-based socket syscalls and consumes it through the shell (`resolve`, `ifconfig`, `ping`, `fetch`, and `dhcp`) and native socket APIs. Local AF_UNIX sockets live in the same descriptor backend but need no NIC.
 
 ## NIC Selection and Polling
 
@@ -57,14 +57,13 @@ There is no mbuf abstraction: each layer owns static 1600-byte staging buffers u
 
 ## Socket API
 
-Syscalls 220-235 (see [System calls](syscalls.md)): `SOCKET`, `BIND`, `SENDTO/RECVFROM` (UDP), `CONNECT/SEND/RECV` (TCP), `CLOSESOCKET`, `RESOLVE`. Handles encode `kind << 12 | index`; small raw handles decode as UDP for backward compatibility. libc (`src/usr/libc/socket.c`) provides the POSIX-shaped wrappers with `sockaddr_in`.
+Linux-numbered socket syscalls 41-55 (see [System calls](syscalls.md)) operate on real file descriptors. `read`, `write`, `close`, `dup`, fork inheritance, `fcntl(O_NONBLOCK)`, `poll`, and epoll therefore share the normal VFS lifetime rules. libc provides `sockaddr_in`, `sockaddr_un`, `sendmsg`, and `recvmsg`.
 
-Consequences of sockets not being fds:
+AF_INET supports TCP and UDP, including bind, connect, listen/accept for TCP, shutdown, names, socket options, and `SO_RCVTIMEO`. TCP connect blocks up to 5 seconds; send blocks while the send ring is full, and receive distinguishes EOF from a temporarily empty nonblocking socket.
 
-- `read/write/close/dup2` do not apply; sockets cannot be epoll-monitored.
-- `connect` blocks up to 5 s; TCP `send` blocks while the send ring is full; TCP `recv` and UDP `recvfrom` are nonblocking (return 0 when empty).
-- `recv` returning 0 means "ring empty", not EOF: `SYS_SOCKET_STATE` distinguishes a live connection from a closed one (`NET_TCP_CLOSE_WAIT` family with an empty ring is the remote-close signal).
-- No listen/accept syscalls: TCP is client-only from userspace (see [TCP](tcp.md)).
+AF_UNIX currently supports abstract stream and datagram sockets; pathname binding returns `EOPNOTSUPP` until the socket filesystem is mounted. Abstract names compare their exact length and bytes, including embedded NULs. Stream connections have bounded directional queues, backlog-limited pending accepts, send-before-accept, EOF after drain, `EPIPE`/`SIGPIPE`, and shutdown. Datagrams preserve record and source-address boundaries, auto-bind unbound senders, and support connected default destinations, zero-length records, `MSG_PEEK`, and `MSG_TRUNC`.
+
+`sendmsg`/`recvmsg` deep-copy iovecs and control buffers. `SCM_RIGHTS` passes up to 16 references to the same open file descriptions, with atomic receiver installation, `MSG_CMSG_CLOEXEC`, `MSG_CTRUNC`, and `EMFILE` leaving the message queued. AF_UNIX socket descriptors themselves are rejected with `EOPNOTSUPP` until in-flight-reference garbage collection exists; memfds, regular files, pipes, devices, and INET sockets do not form Unix-queue cycles.
 
 ## NTP
 

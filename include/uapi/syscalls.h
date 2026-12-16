@@ -31,6 +31,8 @@
 #define SYS_ACCEPT 43
 #define SYS_SENDTO 44
 #define SYS_RECVFROM 45
+#define SYS_SENDMSG 46
+#define SYS_RECVMSG 47
 #define SYS_SHUTDOWN 48
 #define SYS_BIND 49
 #define SYS_LISTEN 50

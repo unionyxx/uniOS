@@ -26,6 +26,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/time.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 #include <termios.h>
 #include <time.h>
@@ -2460,6 +2461,133 @@ static bool scenario_libc(void)
     return pthread_attr_destroy(&attr) == 0;
 }
 
+/* ---- Unix sockets: abstract names, datagrams, streams and SCM_RIGHTS. --- */
+
+static socklen_t unix_abstract_address(struct sockaddr_un *address, const char *name)
+{
+    memset(address, 0, sizeof(*address));
+    address->sun_family = AF_UNIX;
+    const size_t len = strlen(name);
+    memcpy(address->sun_path + 1, name, len);
+    return (socklen_t)(sizeof(address->sun_family) + len + 1);
+}
+
+static bool scenario_unix(void)
+{
+    int server = -1, client = -1, accepted = -1, memfd = -1, received = -1;
+    bool ok = false;
+    struct sockaddr_un address;
+    socklen_t address_len = unix_abstract_address(&address, "threadtest-dgram");
+    server = socket(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK, 0);
+    client = socket(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK, 0);
+    if (server < 0 || client < 0 || bind(server, (struct sockaddr *)&address, address_len) != 0 ||
+        connect(client, (struct sockaddr *)&address, address_len) != 0)
+        goto out;
+
+    memfd = memfd_create("unix-rights", 0);
+    if (memfd < 0 || write(memfd, "rights", 6) != 6 || lseek(memfd, 0, SEEK_SET) != 0)
+        goto out;
+    struct iovec send_parts[] = {{"ab", 2}, {"cd", 2}};
+    uint64_t send_control[(CMSG_SPACE(sizeof(int)) + sizeof(uint64_t) - 1) / sizeof(uint64_t)];
+    memset(send_control, 0, sizeof(send_control));
+    struct cmsghdr *cmsg = (struct cmsghdr *)send_control;
+    cmsg->cmsg_len = CMSG_LEN(sizeof(int));
+    cmsg->cmsg_level = SOL_SOCKET;
+    cmsg->cmsg_type = SCM_RIGHTS;
+    memcpy(CMSG_DATA(cmsg), &memfd, sizeof(memfd));
+    struct msghdr message = {0};
+    message.msg_name = &address;
+    message.msg_namelen = address_len;
+    message.msg_iov = send_parts;
+    message.msg_iovlen = 2;
+    message.msg_control = send_control;
+    message.msg_controllen = sizeof(send_control);
+    if (sendmsg(client, &message, 0) != 4)
+        goto out;
+
+    char payload[4] = {0};
+    struct iovec receive_parts[] = {{payload, 1}, {payload + 1, 3}};
+    uint64_t receive_control[(CMSG_SPACE(sizeof(int)) + sizeof(uint64_t) - 1) / sizeof(uint64_t)];
+    memset(receive_control, 0, sizeof(receive_control));
+    memset(&message, 0, sizeof(message));
+    message.msg_name = &address;
+    message.msg_namelen = sizeof(address);
+    message.msg_iov = receive_parts;
+    message.msg_iovlen = 2;
+    message.msg_control = receive_control;
+    message.msg_controllen = sizeof(receive_control);
+    if (recvmsg(server, &message, MSG_CMSG_CLOEXEC) != 4 || memcmp(payload, "abcd", 4) != 0 || message.msg_flags != 0 ||
+        message.msg_namelen <= sizeof(address.sun_family))
+        goto out;
+    cmsg = CMSG_FIRSTHDR(&message);
+    if (!cmsg || cmsg->cmsg_level != SOL_SOCKET || cmsg->cmsg_type != SCM_RIGHTS ||
+        cmsg->cmsg_len != CMSG_LEN(sizeof(int)))
+        goto out;
+    memcpy(&received, CMSG_DATA(cmsg), sizeof(received));
+    char rights_data[6] = {0};
+    if (received < 0 || (fcntl(received, F_GETFD) & FD_CLOEXEC) == 0 || read(received, rights_data, 6) != 6 ||
+        memcmp(rights_data, "rights", 6) != 0 || lseek(memfd, 0, SEEK_CUR) != 6)
+        goto out;
+    close(received);
+    received = -1;
+    close(memfd);
+    memfd = -1;
+
+    if (send(client, "xyz", 3, 0) != 3)
+        goto out;
+    memset(&message, 0, sizeof(message));
+    struct iovec short_part = {payload, 2};
+    message.msg_iov = &short_part;
+    message.msg_iovlen = 1;
+    if (recvmsg(server, &message, MSG_TRUNC) != 3 || message.msg_flags != MSG_TRUNC)
+        goto out;
+    if (send(client, "pq", 2, 0) != 2)
+        goto out;
+    memset(&message, 0, sizeof(message));
+    message.msg_iov = &short_part;
+    message.msg_iovlen = 1;
+    if (recvmsg(server, &message, MSG_PEEK) != 2 || memcmp(payload, "pq", 2) != 0 || recv(server, payload, 2, 0) != 2)
+        goto out;
+    close(client);
+    client = -1;
+    close(server);
+    server = -1;
+
+    address_len = unix_abstract_address(&address, "threadtest-stream");
+    server = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0);
+    client = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0);
+    if (server < 0 || client < 0 || bind(server, (struct sockaddr *)&address, address_len) != 0 ||
+        listen(server, 1) != 0 || accept(server, NULL, NULL) >= 0 || errno != EAGAIN ||
+        connect(client, (struct sockaddr *)&address, address_len) != 0 || send(client, "hello", 5, 0) != 5)
+        goto out;
+    accepted = accept(server, NULL, NULL);
+    if (accepted < 0 || recv(accepted, payload, sizeof(payload), 0) != 4)
+        goto out;
+    if (recv(accepted, payload, 1, 0) != 1 || payload[0] != 'o' || send(accepted, "ok", 2, 0) != 2 ||
+        recv(client, payload, 2, 0) != 2 || memcmp(payload, "ok", 2) != 0)
+        goto out;
+    if (shutdown(client, SHUT_WR) != 0 || recv(accepted, payload, 1, 0) != 0)
+        goto out;
+    int domain = 0;
+    socklen_t option_len = sizeof(domain);
+    if (getsockopt(client, SOL_SOCKET, SO_DOMAIN, &domain, &option_len) != 0 || domain != AF_UNIX)
+        goto out;
+    ok = true;
+
+out:
+    if (received >= 0)
+        close(received);
+    if (memfd >= 0)
+        close(memfd);
+    if (accepted >= 0)
+        close(accepted);
+    if (client >= 0)
+        close(client);
+    if (server >= 0)
+        close(server);
+    return ok;
+}
+
 /* ---- terminal: a real shell on its controlling PTY. -------------------- */
 
 static bool scenario_terminal(void)
@@ -2573,20 +2701,21 @@ int main(int argc, char **argv)
     const bool time_ok = scenario_time();
     const bool pty_ok = scenario_pty();
     const bool libc_ok = scenario_libc();
+    const bool unix_ok = scenario_unix();
     const bool term_ok = scenario_terminal();
 
     LOG_INFO(LOG_SCOPE,
              "thread self-test summary: create=%s mutex=%s cond=%s join=%s detach=%s tls=%s wavprobe=%s exec=%s "
-             "net=%s sig=%s fault=%s child=%s jobs=%s time=%s pty=%s libc=%s term=%s",
+             "net=%s sig=%s fault=%s child=%s jobs=%s time=%s pty=%s libc=%s unix=%s term=%s",
              create_ok ? "PASS" : "FAIL", mutex_ok ? "PASS" : "FAIL", cond_ok ? "PASS" : "FAIL",
              join_ok ? "PASS" : "FAIL", detach_ok ? "PASS" : "FAIL", tls_ok ? "PASS" : "FAIL",
              wavprobe_ok ? "PASS" : "FAIL", exec_ok ? "PASS" : "FAIL",
              net_ok ? (g_net_skipped ? "SKIP" : "PASS") : "FAIL", sig_ok ? "PASS" : "FAIL", fault_ok ? "PASS" : "FAIL",
              child_ok ? "PASS" : "FAIL", jobs_ok ? "PASS" : "FAIL", time_ok ? "PASS" : "FAIL", pty_ok ? "PASS" : "FAIL",
-             libc_ok ? "PASS" : "FAIL", term_ok ? "PASS" : "FAIL");
+             libc_ok ? "PASS" : "FAIL", unix_ok ? "PASS" : "FAIL", term_ok ? "PASS" : "FAIL");
 
     return (create_ok && mutex_ok && cond_ok && join_ok && detach_ok && tls_ok && wavprobe_ok && exec_ok && net_ok &&
-            sig_ok && fault_ok && child_ok && jobs_ok && time_ok && pty_ok && libc_ok && term_ok)
+            sig_ok && fault_ok && child_ok && jobs_ok && time_ok && pty_ok && libc_ok && unix_ok && term_ok)
                ? 0
                : 1;
 }

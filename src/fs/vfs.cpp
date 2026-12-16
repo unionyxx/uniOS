@@ -998,6 +998,45 @@ int fd_install_in(Process *p, File *f, int min_fd, bool cloexec)
     return -EMFILE;
 }
 
+int fd_install_files(File *const *files, size_t count, int min_fd, bool cloexec, int *out)
+{
+    Process *p = process_get_current();
+    if (!p || !p->fdtab || (!files && count != 0) || (!out && count != 0))
+        return -EBADF;
+    if (min_fd < 0)
+        min_fd = 0;
+    if (count > static_cast<size_t>(MAX_OPEN_FILES - min_fd))
+        return -EMFILE;
+
+    uint64_t flags = spinlock_acquire_irqsave(&p->fdtab->lock);
+    for (size_t i = 0; i < count; i++) {
+        if (!files[i]) {
+            spinlock_release_irqrestore(&p->fdtab->lock, flags);
+            return -EBADF;
+        }
+    }
+    size_t free_slots = 0;
+    for (int i = min_fd; i < MAX_OPEN_FILES; i++)
+        free_slots += p->fdtab->fds[i].file ? 0u : 1u;
+    if (free_slots < count) {
+        spinlock_release_irqrestore(&p->fdtab->lock, flags);
+        return -EMFILE;
+    }
+
+    size_t placed = 0;
+    for (int i = min_fd; placed < count && i < MAX_OPEN_FILES; i++) {
+        if (p->fdtab->fds[i].file)
+            continue;
+        File *file = files[placed];
+        p->fdtab->fds[i].file = file;
+        p->fdtab->fds[i].flags = cloexec ? FD_CLOEXEC : 0u;
+        file_ref(file);
+        out[placed++] = i;
+    }
+    spinlock_release_irqrestore(&p->fdtab->lock, flags);
+    return 0;
+}
+
 int fd_install(File *f, int min_fd, bool cloexec)
 {
     return fd_install_in(process_get_current(), f, min_fd, cloexec);

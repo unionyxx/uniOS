@@ -219,8 +219,9 @@ static int64_t copy_sockaddr_out(uint64_t user_addr, uint64_t user_len_ptr, cons
                         user_source ? reinterpret_cast<struct sockaddr *>(source.bytes) : nullptr,
                         user_source ? &room : nullptr);
     if (r > 0) {
+        const size_t copied = static_cast<uint64_t>(r) < len ? static_cast<size_t>(r) : static_cast<size_t>(len);
         KSTAC();
-        const bool ok = safe_copy_to_user(reinterpret_cast<void *>(user_buf), bounce, static_cast<size_t>(r));
+        const bool ok = safe_copy_to_user(reinterpret_cast<void *>(user_buf), bounce, copied);
         KCLAC();
         if (!ok)
             r = -EFAULT;
@@ -234,6 +235,201 @@ static int64_t copy_sockaddr_out(uint64_t user_addr, uint64_t user_len_ptr, cons
             return copied_out;
     }
     return r; // bytes received
+}
+
+struct SocketMessageStorage
+{
+    msghdr msg;
+    iovec *iov;
+    uint8_t *payload;
+    uint8_t *control;
+    size_t payload_size;
+};
+
+static void socket_message_free(SocketMessageStorage *storage)
+{
+    free(storage->iov);
+    free(storage->payload);
+    free(storage->control);
+}
+
+// Deep-copy a message and every buffer the backend can reach. Payloads are
+// bounded like sendto/recvfrom; ancillary data has a small independent cap.
+[[nodiscard]] static int64_t socket_message_load(uint64_t user_msg, bool sending, SocketMessageStorage *storage)
+{
+    kstring::zero_memory(storage, sizeof(*storage));
+    if (!validate_user_ptr(reinterpret_cast<void *>(user_msg), sizeof(msghdr), !sending))
+        return -EFAULT;
+    KSTAC();
+    const bool copied = safe_copy_from_user(&storage->msg, reinterpret_cast<const void *>(user_msg), sizeof(msghdr));
+    KCLAC();
+    if (!copied)
+        return -EFAULT;
+    if (storage->msg.msg_iovlen > 1024 || storage->msg.msg_controllen > 4096)
+        return -EINVAL;
+    if ((storage->msg.msg_iovlen != 0 && !storage->msg.msg_iov) ||
+        (storage->msg.msg_controllen != 0 && !storage->msg.msg_control))
+        return -EFAULT;
+
+    if (storage->msg.msg_iovlen != 0) {
+        const size_t bytes = storage->msg.msg_iovlen * sizeof(iovec);
+        storage->iov = static_cast<iovec *>(malloc(bytes));
+        if (!storage->iov)
+            return -ENOMEM;
+        if (!validate_user_ptr(storage->msg.msg_iov, bytes, false)) {
+            socket_message_free(storage);
+            return -EFAULT;
+        }
+        KSTAC();
+        const bool iov_copied = safe_copy_from_user(storage->iov, storage->msg.msg_iov, bytes);
+        KCLAC();
+        if (!iov_copied) {
+            socket_message_free(storage);
+            return -EFAULT;
+        }
+    }
+
+    size_t total = 0;
+    for (size_t i = 0; i < storage->msg.msg_iovlen; i++) {
+        const size_t len = storage->iov[i].iov_len;
+        if (total <= 65535) {
+            const size_t used = len < 65535 - total ? len : 65535 - total;
+            if (used != 0 && !validate_user_ptr(storage->iov[i].iov_base, used, !sending)) {
+                socket_message_free(storage);
+                return -EFAULT;
+            }
+        }
+        total = len > 65535 - total ? 65535 : total + len;
+    }
+    storage->payload_size = total;
+    storage->payload = static_cast<uint8_t *>(malloc(total != 0 ? total : 1));
+    if (!storage->payload) {
+        socket_message_free(storage);
+        return -ENOMEM;
+    }
+
+    if (sending) {
+        size_t done = 0;
+        for (size_t i = 0; i < storage->msg.msg_iovlen && done < total; i++) {
+            const size_t chunk = storage->iov[i].iov_len < total - done ? storage->iov[i].iov_len : total - done;
+            KSTAC();
+            const bool ok = safe_copy_from_user(storage->payload + done, storage->iov[i].iov_base, chunk);
+            KCLAC();
+            if (!ok) {
+                socket_message_free(storage);
+                return -EFAULT;
+            }
+            done += chunk;
+        }
+    }
+
+    if (storage->msg.msg_controllen != 0) {
+        storage->control = static_cast<uint8_t *>(malloc(storage->msg.msg_controllen));
+        if (!storage->control) {
+            socket_message_free(storage);
+            return -ENOMEM;
+        }
+        if (!validate_user_ptr(storage->msg.msg_control, storage->msg.msg_controllen, !sending)) {
+            socket_message_free(storage);
+            return -EFAULT;
+        }
+        if (sending) {
+            KSTAC();
+            const bool ok =
+                safe_copy_from_user(storage->control, storage->msg.msg_control, storage->msg.msg_controllen);
+            KCLAC();
+            if (!ok) {
+                socket_message_free(storage);
+                return -EFAULT;
+            }
+        }
+    }
+    return 0;
+}
+
+[[nodiscard]] static int64_t socket_sendmsg(int fd, uint64_t user_msg, int flags)
+{
+    SocketMessageStorage storage;
+    const int64_t loaded = socket_message_load(user_msg, true, &storage);
+    if (loaded < 0)
+        return loaded;
+
+    SockAddrBuffer address = {};
+    const struct sockaddr *dest = nullptr;
+    socklen_t dest_len = 0;
+    if (storage.msg.msg_name) {
+        const int64_t copied =
+            copy_sockaddr_in(reinterpret_cast<uint64_t>(storage.msg.msg_name), storage.msg.msg_namelen, &address);
+        if (copied < 0) {
+            socket_message_free(&storage);
+            return copied;
+        }
+        dest = reinterpret_cast<const struct sockaddr *>(address.bytes);
+        dest_len = static_cast<socklen_t>(copied);
+    }
+    const int64_t result = sockfd_sendmsg(fd, storage.payload, storage.payload_size, flags, dest, dest_len,
+                                          storage.control, storage.msg.msg_controllen);
+    socket_message_free(&storage);
+    return result;
+}
+
+[[nodiscard]] static int64_t socket_recvmsg(int fd, uint64_t user_msg, int flags)
+{
+    SocketMessageStorage storage;
+    const int64_t loaded = socket_message_load(user_msg, false, &storage);
+    if (loaded < 0)
+        return loaded;
+
+    SockAddrBuffer source = {};
+    socklen_t source_len = storage.msg.msg_namelen;
+    const socklen_t caller_room = source_len;
+    size_t control_len = storage.msg.msg_controllen;
+    int message_flags = 0;
+    int64_t result =
+        sockfd_recvmsg(fd, storage.payload, storage.payload_size, flags,
+                       storage.msg.msg_name ? reinterpret_cast<struct sockaddr *>(source.bytes) : nullptr,
+                       storage.msg.msg_name ? &source_len : nullptr, storage.control, &control_len, &message_flags);
+    if (result >= 0) {
+        const size_t copied =
+            static_cast<uint64_t>(result) < storage.payload_size ? static_cast<size_t>(result) : storage.payload_size;
+        size_t done = 0;
+        for (size_t i = 0; i < storage.msg.msg_iovlen && done < copied; i++) {
+            const size_t chunk = storage.iov[i].iov_len < copied - done ? storage.iov[i].iov_len : copied - done;
+            KSTAC();
+            const bool ok = safe_copy_to_user(storage.iov[i].iov_base, storage.payload + done, chunk);
+            KCLAC();
+            if (!ok) {
+                result = -EFAULT;
+                break;
+            }
+            done += chunk;
+        }
+        if (result >= 0 && control_len != 0) {
+            KSTAC();
+            const bool ok = safe_copy_to_user(storage.msg.msg_control, storage.control, control_len);
+            KCLAC();
+            if (!ok)
+                result = -EFAULT;
+        }
+        if (result >= 0 && storage.msg.msg_name) {
+            const int64_t copied_out = copy_sockaddr_out(reinterpret_cast<uint64_t>(storage.msg.msg_name), 0, &source,
+                                                         caller_room, source_len);
+            if (copied_out < 0)
+                result = copied_out;
+        }
+        if (result >= 0) {
+            storage.msg.msg_namelen = source_len;
+            storage.msg.msg_controllen = control_len;
+            storage.msg.msg_flags = static_cast<unsigned int>(message_flags);
+            KSTAC();
+            const bool ok = safe_copy_to_user(reinterpret_cast<void *>(user_msg), &storage.msg, sizeof(msghdr));
+            KCLAC();
+            if (!ok)
+                result = -EFAULT;
+        }
+    }
+    socket_message_free(&storage);
+    return result;
 }
 
 static uint64_t g_random_state = 0x7F4A7C15D39E2B41ULL;
@@ -2328,7 +2524,8 @@ extern "C" uint64_t syscall_handler(uint64_t syscall_num, uint64_t arg1, uint64_
             return static_cast<uint64_t>(
                 sys_clock_gettime(static_cast<int>(arg1), reinterpret_cast<struct timespec *>(arg2)));
         case SYS_GETITIMER:
-            return static_cast<uint64_t>(sys_getitimer(static_cast<int>(arg1), reinterpret_cast<struct itimerval *>(arg2)));
+            return static_cast<uint64_t>(
+                sys_getitimer(static_cast<int>(arg1), reinterpret_cast<struct itimerval *>(arg2)));
         case SYS_SETITIMER:
             return static_cast<uint64_t>(sys_setitimer(static_cast<int>(arg1),
                                                        reinterpret_cast<const struct itimerval *>(arg2),
@@ -3207,6 +3404,10 @@ extern "C" uint64_t syscall_handler(uint64_t syscall_num, uint64_t arg1, uint64_
         case SYS_RECVFROM:
             return static_cast<uint64_t>(socket_recvfrom(static_cast<int>(arg1), arg2, arg3,
                                                          static_cast<int>(frame->arg4), frame->arg5, frame->arg6));
+        case SYS_SENDMSG:
+            return static_cast<uint64_t>(socket_sendmsg(static_cast<int>(arg1), arg2, static_cast<int>(arg3)));
+        case SYS_RECVMSG:
+            return static_cast<uint64_t>(socket_recvmsg(static_cast<int>(arg1), arg2, static_cast<int>(arg3)));
         case SYS_SHUTDOWN:
             return static_cast<uint64_t>(sockfd_shutdown(static_cast<int>(arg1), static_cast<int>(arg2)));
         case SYS_SETSOCKOPT: {

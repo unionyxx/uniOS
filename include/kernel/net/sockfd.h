@@ -22,6 +22,10 @@ struct sockaddr;
                                     socklen_t dest_len);
 [[nodiscard]] int64_t sockfd_recvfrom(int fd, void *buf, size_t len, int flags, struct sockaddr *source,
                                       socklen_t *source_len);
+[[nodiscard]] int64_t sockfd_sendmsg(int fd, const void *buf, size_t len, int flags, const struct sockaddr *dest,
+                                     socklen_t dest_len, const void *control, size_t control_len);
+[[nodiscard]] int64_t sockfd_recvmsg(int fd, void *buf, size_t len, int flags, struct sockaddr *source,
+                                     socklen_t *source_len, void *control, size_t *control_len, int *message_flags);
 [[nodiscard]] int64_t sockfd_shutdown(int fd, int how);
 [[nodiscard]] int64_t sockfd_getsockname(int fd, struct sockaddr *addr, socklen_t *len);
 [[nodiscard]] int64_t sockfd_getpeername(int fd, struct sockaddr *addr, socklen_t *len);

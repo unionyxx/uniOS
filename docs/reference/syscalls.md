@@ -73,6 +73,18 @@ Thread syscalls: `SYS_THREAD_CREATE(entry, arg, stack_top, flags, stack_lo, stac
 
 Futex: `FUTEX_WAIT(uaddr, expected, timeout_ms)` takes a relative timeout in milliseconds (arg4; 0 = infinite, sub-tick timeouts round up to one timer tick) and returns `-11` when the word holds a different value, `-110` on expiry, `-12` when the timed-wait registration cannot be allocated, and `-4` when a fatal signal interrupts the wait (both the timed and untimed waits recheck fatal signals right before parking). `FUTEX_WAKE(uaddr, count)` wakes up to `count` waiters parked on that exact word — the count is literal, POSIX-style, so 0 wakes none — and returns how many it woke; the word is keyed by physical address, so the same shared frame mapped at different virtual addresses — cross-process shared memfd pages — still matches.
 
+## Sockets
+
+| # | Name | Purpose |
+| --- | --- | --- |
+| 41-43 | `SYS_SOCKET/CONNECT/ACCEPT` | Create an AF_INET/AF_UNIX descriptor, connect it, or accept a stream child |
+| 44-45 | `SYS_SENDTO/RECVFROM` | Flat-buffer socket I/O with optional addresses |
+| 46-47 | `SYS_SENDMSG/RECVMSG` | Iovec messages and bounded ancillary data |
+| 48-52 | `SYS_SHUTDOWN/BIND/LISTEN/GETSOCKNAME/GETPEERNAME` | Connection and address management |
+| 54-55 | `SYS_SETSOCKOPT/GETSOCKOPT` | Socket options, including `SO_DOMAIN`, `SO_PROTOCOL`, and `SO_RCVTIMEO` |
+
+Message payloads are capped at 65535 bytes and ancillary buffers at 4096 bytes. The syscall layer deep-copies the message, iovec array, each referenced segment, address, and control buffer before socket dispatch. AF_UNIX `SCM_RIGHTS` accepts at most 16 descriptors per message; receiver installation is atomic and leaves the record queued on `EMFILE`. Passing AF_UNIX socket descriptors is rejected until cyclic in-flight references have a collector. See [Networking — Socket API](networking.md#socket-api).
+
 ## Display, GUI, Input, Sound
 
 | # | Name | Purpose |

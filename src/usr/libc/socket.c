@@ -65,6 +65,16 @@ ssize_t recvfrom(int sockfd, void *buf, size_t len, int flags, struct sockaddr *
                                      (uint64_t)src_addr, (uint64_t)addrlen));
 }
 
+ssize_t sendmsg(int sockfd, const struct msghdr *msg, int flags)
+{
+    return ret_i64((int64_t)syscall3(SYS_SENDMSG, (uint64_t)sockfd, (uint64_t)msg, (uint64_t)flags));
+}
+
+ssize_t recvmsg(int sockfd, struct msghdr *msg, int flags)
+{
+    return ret_i64((int64_t)syscall3(SYS_RECVMSG, (uint64_t)sockfd, (uint64_t)msg, (uint64_t)flags));
+}
+
 ssize_t send(int sockfd, const void *buf, size_t len, int flags)
 {
     return sendto(sockfd, buf, len, flags, NULL, 0);

@@ -110,6 +110,9 @@ void file_release(File *f); // last reference closes the vnode
 // Install a reference to `f` into a process at the lowest free slot >=
 // min_fd. Returns the descriptor or -EMFILE. Takes a reference on f.
 int fd_install_in(Process *p, File *f, int min_fd, bool cloexec);
+// Atomically install `count` references in the current process. On success
+// `out` receives each new descriptor; on EMFILE the table is unchanged.
+int fd_install_files(File *const *files, size_t count, int min_fd, bool cloexec, int *out);
 int fd_install(File *f, int min_fd, bool cloexec); // current process
 // Returns a referenced File for `fd`, or null. Caller calls file_release().
 [[nodiscard]] File *fd_get(int fd);
