@@ -22,6 +22,8 @@ Error conventions: a failing call returns a negative errno value (`-4` EINTR, `-
 | 2 | `SYS_OPEN` | Open with O_CREAT/O_TRUNC/O_APPEND |
 | 3 | `SYS_CLOSE` | Close fd |
 | 4 | `SYS_STAT` | Stat a path |
+| 17 | `SYS_PREAD64` | Positioned read without changing the descriptor offset |
+| 18 | `SYS_PWRITE64` | Positioned write without changing the descriptor offset |
 | 22 | `SYS_PIPE` | Create a pipe (two fds) |
 | 33 | `SYS_DUP2` | Duplicate fd |
 | 78 | `SYS_GETDENTS` | Stateful readdir: one entry per call |
@@ -29,7 +31,7 @@ Error conventions: a failing call returns a negative errno value (`-4` EINTR, `-
 | 87 | `SYS_UNLINK` | Delete file |
 | 224 | `SYS_RENAME` | Rename file or directory |
 | 225 | `SYS_RMDIR` | Remove empty directory |
-| 277 | `SYS_FTRUNCATE` | Truncate open file (FAT32: to 0 only) |
+| 277 | `SYS_FTRUNCATE` | Resize an open file; active mappings return `EBUSY` |
 | 279 | `SYS_FSIZE` | Size of an open file (used to validate memfd buffers) |
 | 280 | `SYS_SYNC` | Flush page cache and filesystem state |
 | 281 | `SYS_LSEEK` | Reposition fd offset (`SEEK_SET/CUR/END` from `uapi/fs.h`) |
@@ -65,12 +67,14 @@ Thread syscalls: `SYS_THREAD_CREATE(entry, arg, stack_top, flags, stack_lo, stac
 
 | # | Name | Purpose |
 | --- | --- | --- |
-| 9 | `SYS_MMAP` | Anonymous or memfd-backed mapping |
+| 9 | `SYS_MMAP` | Anonymous, memfd, or demand-paged regular-file mapping |
 | 10 | `SYS_MUNMAP` | Unmap a range |
 | 270 | `SYS_FUTEX` | FUTEX_WAIT / FUTEX_WAKE (WAIT takes a relative timeout in arg4; wakes are matched by the physical address of the 32-bit word) |
 | 272-274 | `SYS_EPOLL_CREATE/CTL/WAIT` | Epoll instances over fds |
 | 275 | `SYS_MPROTECT` | Change protections on mapped pages |
 | 276 | `SYS_MEMFD_CREATE` | Anonymous memory-file fd (max 16 MiB) |
+
+Regular-file mappings support uniFS and FAT32 with page-aligned offsets. `MAP_PRIVATE` starts read-only and uses COW on writes; `MAP_SHARED` shares cache pages and marks them dirty before granting writes. Writable shared mappings require a writable descriptor and storage access, `O_WRONLY` is rejected for every mapping, unsupported file types return `ENODEV`, and invalid alignment or arithmetic returns `EINVAL`. Closing the descriptor does not invalidate the VMA. `SYS_MPROTECT` accepts nonpresent pages and rejects adding write access to a shared mapping that was not authorized for it.
 
 Futex: `FUTEX_WAIT(uaddr, expected, timeout_ms)` takes a relative timeout in milliseconds (arg4; 0 = infinite, sub-tick timeouts round up to one timer tick) and returns `-11` when the word holds a different value, `-110` on expiry, `-12` when the timed-wait registration cannot be allocated, and `-4` when a fatal signal interrupts the wait (both the timed and untimed waits recheck fatal signals right before parking). `FUTEX_WAKE(uaddr, count)` wakes up to `count` waiters parked on that exact word — the count is literal, POSIX-style, so 0 wakes none — and returns how many it woke; the word is keyed by physical address, so the same shared frame mapped at different virtual addresses — cross-process shared memfd pages — still matches.
 

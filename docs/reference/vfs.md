@@ -17,11 +17,11 @@ Uid-only model: uid 0 bypasses checks; otherwise owner bits apply when the uid m
 ## Open Semantics
 
 - `O_CREAT` creates through the parent directory's `create` op, then looks up.
-- `O_TRUNC`, `ftruncate`, and path truncation refuse to resize a file while the same file is open through another vnode. They share the same cache barrier: dirty pages are written back and cached pages are invalidated before the filesystem changes its storage layout; a pinned page returns `EBUSY`, and an unflushable dirty page returns `EIO` without discarding it.
+- `O_TRUNC`, `ftruncate`, and path truncation refuse to resize a file while the same file is open through another vnode or has any live file mapping. The mapped-file registry covers never-faulted, clean-populated, and private-COW mappings. Truncation shares the same cache barrier: dirty pages are written back and cached pages are invalidated before the filesystem changes its storage layout; a pinned or mapped page returns `EBUSY`, and an unflushable dirty page returns `EIO` without discarding it.
 - `O_APPEND` anchors every write at the current EOF.
 - Descriptors: 128 per process, allocation starts at fd 3.
 
-Reads and writes snapshot the descriptor and pin the vnode under the fd lock. Regular files on uniFS and FAT32 go through the page cache; pipes and memfds call their ops directly. Growing writes update the vnode size and propagate it to other open vnodes of the same file. Cross-process scans hold the scheduler lock to keep process/fd-table pointers stable and each fd-table lock while reading a `File` or taking a vnode reference. Process exit detaches its table under the scheduler lock and releases it only afterward, so close/reopen activity on another CPU cannot turn these scans into use-after-free.
+Reads and writes snapshot the descriptor and pin the vnode under the fd lock. Regular files on uniFS and FAT32 go through the page cache; pipes and memfds call their ops directly. Growing writes update the canonical file size and propagate it to open, cached, and mapping-registry vnodes. Reopen and `stat` adopt that EOF, so mapping-only ownership cannot make a reopened file look empty or stale. Cross-process scans hold the scheduler lock to keep process/fd-table pointers stable and each fd-table lock while reading a `File` or taking a vnode reference. Process exit detaches its table under the scheduler lock and releases it only afterward, so close/reopen activity on another CPU cannot turn these scans into use-after-free.
 
 ## procfs
 
@@ -51,16 +51,17 @@ Current limits: there is no per-process `stat`, memory-map/RSS, I/O, fd, namespa
 
 A fixed table of 512 entries, one 4 KiB page each, with last-access accounting for eviction:
 
-- Cache entries hold vnode references; the dirty flag clears only on a full writeback (a short write — e.g. disk full — keeps the page dirty for a retry instead of dropping data a previously acknowledged write() left in the cache).
+- Cache entries hold vnode references and PMM-owned data pages. The cache owns the base frame reference; each mapped PTE owns another. Mapped entries cannot be evicted or purged. A file fault takes its PTE reference and drops its cache pin in one cache-lock hold.
+- The dirty flag clears only after a full writeback whose snapshot is known to cover all later stores. Each entry has a write generation for `pwrite` and shared dirty faults, and writeback records whether the page was mapped at snapshot time. If the generation changed, or a mapping existed at either side of the I/O, the page stays dirty for a later flush. A short write also keeps it dirty.
 - Entries in active use (reader/writer memcpy, writeback) are pinned: a pinned entry cannot be evicted or repurposed, so its (file, page) identity and data are stable across the copy. Writebacks pin across the device I/O; purges skip pinned entries and let the next pass retire them.
-- Eviction is bounded: unflushable victims are aged rather than livelocked; pinned entries are never selected.
-- `is_file_open` (the unlink/O_TRUNC guard) also treats a file with pinned or dirty cache entries as open, so storage is never freed under data the cache still owes the device.
+- Eviction is bounded: unflushable victims are aged rather than livelocked; pinned or mapped entries are never selected.
+- `is_file_open` (the unlink/rename guard) also treats a file with pinned, dirty, or mapped cache entries, or any canonical mapping registration, as open. Never-faulted mappings are included even when they own no cache-page reference.
 - Closing the last fd of a file purges its entries — repointing them to a still-open vnode of the same file, or flushing and dropping them — and then flushes the backing block device's write cache once, so a saved-and-closed file is durable without a global sync.
 - `SYS_SYNC` runs each mounted filesystem's sync op (with mount roots snapshotted outside the mount lock, since fs syncs issue device I/O), flushes all dirty pages, and then commits every block device's volatile write cache via `block_dev_flush_all()`.
 
 ## Links, Deletes, Renames
 
-- `unlink` refuses regular files that are currently open (identity compared by file, not pointer). Socket names use independent listener state and can be unlinked while open.
+- `unlink` and `rename` refuse regular files that are currently open or mapped (identity compared by file, not pointer). Socket names use independent listener state and can be unlinked while open.
 - `rmdir` requires an empty directory.
 - `rename` requires both parents on the same filesystem ops table and write permission.
 

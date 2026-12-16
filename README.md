@@ -22,7 +22,7 @@ uniOS is a Unix-like, freestanding x86-64 operating system written in C++20. It 
 ## Overview
 
 - **Boot**: Meridian, an in-tree UEFI loader, hands off a `BootInfo` structure to the kernel.
-- **Kernel**: Paging, heap, preemptive SMP scheduling with per-core idle contexts, RESCHED IPIs, sequence-acknowledged TLB shootdowns, syscalls, and a VFS.
+- **Kernel**: Paging with unified file-backed VM and demand-loaded ELF execution, heap, preemptive SMP scheduling with per-core idle contexts, RESCHED IPIs, sequence-acknowledged TLB shootdowns, syscalls, and a VFS.
 - **Userspace**: Native ELF programs under `src/usr/` — libc subset, GUI library, shell, terminal, and desktop apps launched by `/bin/init.elf`.
 - **Filesystems**: Boot content from `unifs.img`; persistent data from a FAT32 `UNI_DATA` volume mounted at `/data`, with the user home exposed at `/Users/root`.
 - **Drivers**: PCI, ACPI/APIC, PS/2, USB (xHCI, HID, mass storage), e1000, RTL8139, AC97, HDA, framebuffer display.
