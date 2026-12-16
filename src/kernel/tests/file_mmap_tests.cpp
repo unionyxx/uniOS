@@ -88,6 +88,15 @@ void filevm_late_pwrite()
         ktest_record_failure("late pwrite completed during writeback", __FILE__, __LINE__);
 }
 
+bool g_protection_hook_write = false;
+
+void filevm_change_protection(uint64_t addr)
+{
+    const int prot = PROT_READ | (g_protection_hook_write ? PROT_WRITE : 0);
+    if (sys_mprotect(reinterpret_cast<void *>(addr), 4096, prot) != 0)
+        ktest_record_failure("protection hook changed mapping permissions", __FILE__, __LINE__);
+}
+
 } // namespace
 
 KTEST(file_mmap_shared_private_and_lifetime)
@@ -351,6 +360,73 @@ cleanup:
     g_writeback_process = nullptr;
     g_writeback_fd = -1;
     g_writeback_hook_ran = false;
+    vfs_sync();
+    (void)vfs_unlink(path);
+}
+
+KTEST(file_mmap_fault_revalidates_protection)
+{
+    constexpr const char *path = "/file-mmap-protection.bin";
+    Process *p = process_get_current();
+    if (!p) {
+        ktest_record_failure("p != nullptr", __FILE__, __LINE__);
+        return;
+    }
+    if (!p->page_table)
+        p->page_table = vmm_get_kernel_pml4();
+
+    int fd = -1;
+    uint64_t mapping = 0;
+    bool populate_armed = false;
+    bool dirty_armed = false;
+    uint8_t initial[4096] = {};
+
+    (void)vfs_unlink(path);
+    fd = vfs_open(path, O_CREAT | O_RDWR);
+    FILE_VM_CHECK(fd >= 0);
+    FILE_VM_CHECK(vfs_write(fd, initial, sizeof(initial)) == static_cast<int64_t>(sizeof(initial)));
+    mapping = sys_mmap_impl(4096, PROT_READ, MAP_SHARED, fd, 0);
+    FILE_VM_CHECK(static_cast<int64_t>(mapping) > 0);
+
+    // The read fault started read-only. A concurrent mprotect adds write
+    // permission while I/O is outstanding; installation uses that new VMA
+    // state and leaves the initial shared PTE read-only for its dirty fault.
+    g_protection_hook_write = true;
+    vmm_debug_set_populate_hook(filevm_change_protection);
+    populate_armed = true;
+    FILE_VM_CHECK(vmm_handle_page_fault(mapping, 0));
+    populate_armed = false;
+    FILE_VM_CHECK(vmm_virt_to_phys_in(p->page_table, mapping) != 0);
+    FILE_VM_CHECK((vmm_get_page_flags_in(p->page_table, mapping) & PTE_WRITABLE) == 0);
+    FILE_VM_CHECK((vma_find(p->vmalist->head, mapping)->flags & PTE_WRITABLE) != 0);
+    FILE_VM_CHECK(vmm_handle_page_fault(mapping, 0x3));
+    FILE_VM_CHECK((vmm_get_page_flags_in(p->page_table, mapping) & PTE_WRITABLE) != 0);
+
+    // Re-arm the shared dirty fault, then remove write permission after the
+    // cache is marked dirty. The old fault must not grant it back.
+    FILE_VM_CHECK(sys_mprotect(reinterpret_cast<void *>(mapping), 4096, PROT_READ | PROT_WRITE) == 0);
+    FILE_VM_CHECK((vmm_get_page_flags_in(p->page_table, mapping) & PTE_WRITABLE) == 0);
+    g_protection_hook_write = false;
+    vmm_debug_set_dirty_hook(filevm_change_protection);
+    dirty_armed = true;
+    FILE_VM_CHECK(!vmm_handle_page_fault(mapping, 0x3));
+    dirty_armed = false;
+    FILE_VM_CHECK((vmm_get_page_flags_in(p->page_table, mapping) & PTE_WRITABLE) == 0);
+    FILE_VM_CHECK((vma_find(p->vmalist->head, mapping)->flags & PTE_WRITABLE) == 0);
+
+    FILE_VM_CHECK(sys_mprotect(reinterpret_cast<void *>(mapping), 4096, PROT_READ | PROT_WRITE) == 0);
+    FILE_VM_CHECK(vmm_handle_page_fault(mapping, 0x3));
+    FILE_VM_CHECK((vmm_get_page_flags_in(p->page_table, mapping) & PTE_WRITABLE) != 0);
+
+cleanup:
+    if (populate_armed)
+        vmm_debug_set_populate_hook(nullptr);
+    if (dirty_armed)
+        vmm_debug_set_dirty_hook(nullptr);
+    if (static_cast<int64_t>(mapping) > 0)
+        (void)munmap_process_range(p, mapping, 4096);
+    if (fd >= 0)
+        (void)vfs_close(fd);
     vfs_sync();
     (void)vfs_unlink(path);
 }

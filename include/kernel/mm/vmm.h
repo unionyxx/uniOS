@@ -149,6 +149,10 @@ constexpr uint64_t VMM_DMA_32BIT = (1ULL << 62);
 void vmm_free_dma(const DMAAllocation &alloc);
 
 bool vmm_handle_page_fault(uint64_t fault_addr, uint64_t error_code);
+#ifdef DEBUG
+void vmm_debug_set_populate_hook(void (*hook)(uint64_t));
+void vmm_debug_set_dirty_hook(void (*hook)(uint64_t));
+#endif
 void vmm_invalidate_tlb(uint64_t virt);
 void vmm_invalidate_tlb_range(uint64_t virt_start, size_t pages);
 

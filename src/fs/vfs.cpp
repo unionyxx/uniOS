@@ -1104,12 +1104,15 @@ uint64_t vfs_mmap_page(VNode *node, uint64_t file_offset)
     return phys;
 }
 
-bool vfs_mmap_mark_dirty(uint64_t phys)
+bool vfs_mmap_mark_dirty(VNode *node, uint64_t file_offset, uint64_t phys)
 {
+    if ((file_offset & 0xFFFULL) != 0)
+        return false;
     const uint64_t flags = spinlock_acquire_irqsave(&g_pc_lock);
     for (size_t i = 0; i < MAX_CACHE_PAGES; i++) {
         PageCacheEntry &entry = g_page_cache[i];
-        if (!entry.valid || pc_data_phys(entry) != phys)
+        if (!entry.valid || entry.page_index != file_offset / 4096 || pc_data_phys(entry) != phys ||
+            !pc_match(entry, node))
             continue;
         entry.dirty = true;
         entry.write_generation++;

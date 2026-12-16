@@ -1255,52 +1255,81 @@ uint64_t vmm_get_pte_in(const uint64_t *pml4, uint64_t virt)
     return pt[(virt >> 12) & 0x1FF];
 }
 
+#ifdef DEBUG
+static void (*g_file_populate_test_hook)(uint64_t) = nullptr;
+static void (*g_file_dirty_test_hook)(uint64_t) = nullptr;
+
+void vmm_debug_set_populate_hook(void (*hook)(uint64_t))
+{
+    g_file_populate_test_hook = hook;
+}
+
+void vmm_debug_set_dirty_hook(void (*hook)(uint64_t))
+{
+    g_file_dirty_test_hook = hook;
+}
+#endif
+
+static bool vmm_vma_allows_access(const VMA *vma, bool write_access, bool execute_access)
+{
+    return vma && (!write_access || (vma->flags & PTE_WRITABLE)) && (!execute_access || !(vma->flags & PTE_NX));
+}
+
 // Populate one file-backed page without holding the VMA lock across VFS I/O.
 // The caller has already validated the VMA and dropped fault_depth so this
 // thread may wait and another task may fault on the same CPU in the meantime.
-static bool vmm_map_file_fault(Process *curr, VMA *vma, uint64_t page_vaddr, uint64_t map_flags, uint64_t sl_flags)
+static bool vmm_map_file_fault(Process *curr, VMA *vma, uint64_t page_vaddr, uint64_t sl_flags, bool write_access,
+                               bool execute_access)
 {
     VNode *node = vma->backing_node;
     const uint64_t file_offset = vma->backing_offset + (page_vaddr - vma->start);
-    const VMAType mapping_type = vma->type;
-    const uint64_t original_vma_flags = vma->flags;
-    __sync_fetch_and_add(&node->ref_count, 1);
+    const bool shared = vma->backing_shared;
+    vfs_mapping_ref(node);
     spinlock_release_irqrestore(curr->vma_lock_ptr, sl_flags);
 
     const uint64_t new_phys = vfs_mmap_page(node, file_offset);
     if (!new_phys) {
-        vfs_close_vnode(node);
+        vfs_mapping_close(node);
         return false;
     }
 
-    // Private mappings need a write fault for COW. Shared mappings need one
-    // to mark the cache dirty before any user store is allowed.
-    map_flags &= ~PTE_WRITABLE;
+#ifdef DEBUG
+    if (g_file_populate_test_hook) {
+        void (*hook)(uint64_t) = g_file_populate_test_hook;
+        g_file_populate_test_hook = nullptr;
+        hook(page_vaddr);
+    }
+#endif
 
     const uint64_t install_flags = spinlock_acquire_irqsave(curr->vma_lock_ptr);
     VMA *current = vma_find(curr->vmalist->head, page_vaddr);
-    const bool same_mapping = current && current->backing_node == node && current->type == mapping_type &&
-                              current->flags == original_vma_flags &&
+    const bool same_mapping = current && current->type == VMAType::File && current->backing_node == node &&
+                              current->backing_shared == shared &&
                               current->backing_offset + (page_vaddr - current->start) == file_offset;
     bool installed = false;
-    bool success = false;
-    if (same_mapping) {
+    bool success = vmm_vma_allows_access(current, write_access, execute_access);
+    if (success && same_mapping) {
         const uint64_t existing = vmm_virt_to_phys_in(curr->page_table, page_vaddr);
-        if (existing != 0) {
-            // A sibling populated it while this fault was outside the lock.
-            success = true;
-        } else {
-            installed = vmm_map_page_in(curr->page_table, page_vaddr, new_phys, map_flags).ok();
-            success = installed;
+        if (existing == 0) {
+            // Private mappings need a write fault for COW. Shared mappings
+            // need one to mark the cache dirty before any user store.
+            uint64_t current_flags = current->flags | PTE_PRESENT | PTE_USER;
+            current_flags &= ~PTE_WRITABLE;
+            installed = vmm_map_page_in(curr->page_table, page_vaddr, new_phys, current_flags).ok();
+            // A sibling may have installed the same page between the PTE
+            // check and the atomic map. Its installation already invalidated.
+            success = installed || vmm_virt_to_phys_in(curr->page_table, page_vaddr) != 0;
         }
     }
     spinlock_release_irqrestore(curr->vma_lock_ptr, install_flags);
 
-    if (success)
+    // Protection or mapping changes that still permit the access retry with
+    // current metadata instead of reporting a spurious SIGSEGV.
+    if (installed)
         vmm_invalidate_tlb(page_vaddr);
     if (!installed)
         pmm_free_frame(reinterpret_cast<void *>(new_phys));
-    vfs_close_vnode(node);
+    vfs_mapping_close(node);
     return success;
 }
 
@@ -1381,7 +1410,7 @@ bool vmm_handle_page_fault(uint64_t fault_addr, uint64_t error_code)
 
     if (phys == 0 && file_backed) {
         fault_cpu->fault_depth--;
-        return vmm_map_file_fault(curr, vma, page_vaddr, map_flags, sl_flags);
+        return vmm_map_file_fault(curr, vma, page_vaddr, sl_flags, write_fault, (error_code & 0x10) != 0);
     }
 
     if (phys == 0) {
@@ -1412,20 +1441,44 @@ bool vmm_handle_page_fault(uint64_t fault_addr, uint64_t error_code)
     }
 
     if (vma_type == VMAType::Shared || (vma_type == VMAType::File && vma->backing_shared)) {
+        VNode *node = file_backed ? vma->backing_node : nullptr;
+        const uint64_t file_offset = file_backed ? vma->backing_offset + (page_vaddr - vma->start) : 0;
+        if (file_backed)
+            vfs_mapping_ref(node);
         spinlock_release_irqrestore(curr->vma_lock_ptr, sl_flags);
+
         // Mark file data dirty before granting the first shared write. Other
         // shared objects (memfd, display, MMIO) have no VFS dirty state.
-        if (file_backed && !vfs_mmap_mark_dirty(phys)) {
-            fault_cpu->fault_depth--;
-            return false;
+        const bool dirty = !file_backed || vfs_mmap_mark_dirty(node, file_offset, phys);
+#ifdef DEBUG
+        if (file_backed && g_file_dirty_test_hook) {
+            void (*hook)(uint64_t) = g_file_dirty_test_hook;
+            g_file_dirty_test_hook = nullptr;
+            hook(page_vaddr);
         }
-        // Outside the lock: this only flips permission bits on an already
-        // present PTE (it re-checks PRESENT and never touches the frame), so
-        // it cannot race frame lifetime, and vmm_set_page_flags invalidates
-        // internally - which must not happen under the vma lock.
-        vmm_set_page_flags(page_vaddr, map_flags);
+#endif
+        const uint64_t upgrade_flags = spinlock_acquire_irqsave(curr->vma_lock_ptr);
+        VMA *current = vma_find(curr->vmalist->head, page_vaddr);
+        const bool same_mapping =
+            current &&
+            ((file_backed && current->type == VMAType::File && current->backing_node == node &&
+              current->backing_shared && current->backing_offset + (page_vaddr - current->start) == file_offset) ||
+             (!file_backed && current->type == vma_type));
+        bool installed = false;
+        bool success = vmm_vma_allows_access(current, true, false) && (!same_mapping || dirty);
+        if (success && same_mapping && vmm_virt_to_phys_in(curr->page_table, page_vaddr) == phys) {
+            const uint64_t current_flags = current->flags | PTE_PRESENT | PTE_USER;
+            installed = vmm_replace_page_in(curr->page_table, page_vaddr, phys, current_flags).ok();
+            success = installed;
+        }
+        spinlock_release_irqrestore(curr->vma_lock_ptr, upgrade_flags);
+
+        if (file_backed)
+            vfs_mapping_close(node);
+        if (installed)
+            vmm_invalidate_tlb(page_vaddr);
         fault_cpu->fault_depth--;
-        return true;
+        return success;
     }
 
     uint16_t refcount = pmm_get_refcount(reinterpret_cast<void *>(phys));

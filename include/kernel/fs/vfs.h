@@ -164,7 +164,7 @@ void vfs_mapping_close(VNode *canonical);
 [[nodiscard]] bool vfs_file_has_mappings(const VNode *node);
 bool vfs_mmap_supported(const VNode *node);
 uint64_t vfs_mmap_page(VNode *node, uint64_t file_offset);
-bool vfs_mmap_mark_dirty(uint64_t phys);
+bool vfs_mmap_mark_dirty(VNode *node, uint64_t file_offset, uint64_t phys);
 
 int vfs_file_poll(File *file, uint32_t events, uint32_t *revents);
 
