@@ -210,14 +210,14 @@ static bool port_wait_idle(volatile HbaPortRegs *port, uint64_t timeout_ms)
     return true;
 }
 
-static bool port_stop_engine(volatile HbaPortRegs *port)
+static bool port_stop_engine_with_timeout(volatile HbaPortRegs *port, uint64_t timeout_ms)
 {
     // AHCI 10.3.2: stop command processing first and wait for CR to clear.
     // Only then may software disable FIS receive and wait for FR to clear.
     port->cmd &= ~HBA_PxCMD_ST;
     uint64_t waited_ms = 0;
     while ((port->cmd & HBA_PxCMD_CR) != 0) {
-        if (waited_ms >= 500)
+        if (waited_ms >= timeout_ms)
             return false;
         ahci_delay_ms(1);
         waited_ms++;
@@ -226,12 +226,17 @@ static bool port_stop_engine(volatile HbaPortRegs *port)
     port->cmd &= ~HBA_PxCMD_FRE;
     waited_ms = 0;
     while ((port->cmd & HBA_PxCMD_FR) != 0) {
-        if (waited_ms >= 500)
+        if (waited_ms >= timeout_ms)
             return false;
         ahci_delay_ms(1);
         waited_ms++;
     }
     return true;
+}
+
+static bool port_stop_engine(volatile HbaPortRegs *port)
+{
+    return port_stop_engine_with_timeout(port, 500);
 }
 
 static bool port_start_engine(volatile HbaPortRegs *port)
@@ -901,6 +906,19 @@ bool ahci_signature_requires_immediate_skip(uint32_t signature)
 {
     return signature == 0xEB140101u || signature == 0xC33C0101u || signature == 0x96690101u;
 }
+
+#ifdef DEBUG
+bool ahci_test_stop_engine(uint32_t *cmd)
+{
+    if (!cmd)
+        return false;
+    HbaPortRegs fake = {};
+    fake.cmd = *cmd;
+    const bool stopped = port_stop_engine_with_timeout(&fake, 0);
+    *cmd = fake.cmd;
+    return stopped;
+}
+#endif
 
 void ahci_init()
 {
