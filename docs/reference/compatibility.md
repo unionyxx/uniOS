@@ -60,4 +60,6 @@ The normal debug result is therefore 9 PASS, 0 FAIL, 0 XFAIL, and 0 XPASS.
 
 There are currently no XFAIL entries in this initial baseline. Unknown syscalls report `ENOSYS`, and fork preserves caught handlers while exec resets them. These are required regression assertions, not claims of broader conformance.
 
+The wider `threadtest` suite separately verifies process-group wait selectors, `SA_NOCLDWAIT` and explicit `SIGCHLD = SIG_IGN` auto-reaping, background PTY `SIGTTIN`/`SIGTTOU` behavior, drain-aware `TCSADRAIN`, stopped-process `SIGKILL` reaping, and shell `&`, `jobs`, `fg`, and `bg` behavior. Those scenarios are linked from [Testing](testing.md), but are not yet individual `posixtest` cases.
+
 No compatibility status should be inferred beyond this table. In particular, passing process-group, session, or signal cases does not imply coverage of every terminal, job-control, threading, realtime-signal, or wait-option rule. Broader userspace stress coverage remains in [Testing](testing.md); the underlying interfaces are described in [Processes](processes.md), [System Calls](syscalls.md), and [Userspace Runtime](userspace.md).

@@ -307,13 +307,15 @@ bool pty_group_orphaned(const Process *current)
 
 // A controlling terminal's background-job rules. SIGTTIN cannot be ignored
 // into a usable read, while a blocked/ignored SIGTTOU lets output proceed.
-int64_t pty_background_result(Pty *p, Process *current, int sig)
+int64_t pty_background_result(Pty *p, Process *current, int sig, bool jobctl_ioctl = false)
 {
     if (!current || p->session == 0 || p->foreground == 0 || current->sid != p->session ||
         current->pgid == p->foreground) {
         return 0;
     }
-    if (pty_group_orphaned(current))
+    // A session leader must be able to restore foreground ownership after a
+    // job completes, even though its own group has no parent in the session.
+    if (pty_group_orphaned(current) && !(jobctl_ioctl && current->sid == current->pid))
         return -EIO;
     const bool suppressed = signal_explicitly_ignored(current, sig) ||
                             (__atomic_load_n(&current->signals.blocked, __ATOMIC_ACQUIRE) & (1ULL << sig)) != 0;
@@ -593,7 +595,7 @@ int pty_ioctl(VNode *node, File *file, uint64_t cmd, uint64_t arg)
         case TCSETS:
         case TCSETSW:
         case TCSETSF: {
-            const int64_t background = pty_background_result(p, process_get_current(), SIGTTOU);
+            const int64_t background = pty_background_result(p, process_get_current(), SIGTTOU, true);
             if (background != 0) {
                 result = background;
                 break;
@@ -631,7 +633,7 @@ int pty_ioctl(VNode *node, File *file, uint64_t cmd, uint64_t arg)
             result = write_user(reinterpret_cast<winsize *>(arg), p->win) ? 0 : -EFAULT;
             break;
         case TIOCSWINSZ: {
-            const int64_t background = pty_background_result(p, process_get_current(), SIGTTOU);
+            const int64_t background = pty_background_result(p, process_get_current(), SIGTTOU, true);
             if (background != 0) {
                 result = background;
                 break;
@@ -660,7 +662,7 @@ int pty_ioctl(VNode *node, File *file, uint64_t cmd, uint64_t arg)
                 break;
             }
             Process *current = process_get_current();
-            const int64_t background = pty_background_result(p, current, SIGTTOU);
+            const int64_t background = pty_background_result(p, current, SIGTTOU, true);
             if (background != 0) {
                 result = background;
                 break;

@@ -2744,6 +2744,33 @@ static bool pty_write_exact(int fd, const void *data, size_t size)
     return true;
 }
 
+static bool pty_send_line(int fd, const char *line, uint32_t settle_ms, char *transcript, size_t *transcript_len,
+                          bool *output)
+{
+    const size_t length = strlen(line);
+    if (!pty_write_exact(fd, line, length)) {
+        LOG_ERROR(LOG_SCOPE, "terminal write failed for '%s': errno %d", line, errno);
+        return false;
+    }
+    sleep_ms(settle_ms);
+    for (;;) {
+        char buf[256];
+        const int got = read(fd, buf, sizeof(buf));
+        if (got > 0) {
+            *output = true;
+            if (*transcript_len + (size_t)got < 262144) {
+                memcpy(transcript + *transcript_len, buf, (size_t)got);
+                *transcript_len += (size_t)got;
+            }
+            continue;
+        }
+        if (got < 0 && errno == EINTR)
+            continue;
+        break;
+    }
+    return true;
+}
+
 static void record_pty_sigint(int sig)
 {
     (void)sig;
@@ -3936,6 +3963,9 @@ static bool scenario_terminal(void)
     g_sigchld_count = 0;
     int master = -1, slave = -1, pid = -1, status = 0;
     bool output = false, hung_up = false, reaped = false, ok = false;
+    int terminal_read_error = 0;
+    static char transcript[262144];
+    size_t transcript_len = 0;
     struct winsize ws = {25, 80, 0, 0};
     if (openpty(&master, &slave, NULL, NULL, &ws) != 0)
         return false;
@@ -3966,14 +3996,24 @@ static bool scenario_terminal(void)
     }
     close(slave);
     slave = -1;
-    if (!pty_write_exact(master, "exit\n", 5))
+#define SEND_LINE(line, delay) pty_send_line(master, line, delay, transcript, &transcript_len, &output)
+    if (!SEND_LINE("/bin/jobtest.elf sleep 500 &\n", 50) || !SEND_LINE("/bin/jobtest.elf stop 0 &\n", 50) ||
+        !SEND_LINE("jobs\n", 20) || !SEND_LINE("bg %2\n", 50) || !SEND_LINE("/bin/jobtest.elf stop 0 &\n", 50) ||
+        !SEND_LINE("jobs\n", 20) || !SEND_LINE("fg %3\n", 100) ||
+        !SEND_LINE("/bin/jobtest.elf sleep 50 | cat &\n", 50) || !SEND_LINE("sleep 700\n", 750) ||
+        !SEND_LINE("jobs\n", 50) || !SEND_LINE("exit\n", 0))
         goto out;
+#undef SEND_LINE
 
-    for (int attempt = 0; attempt < 1000 && !hung_up; attempt++) {
+    for (int attempt = 0; attempt < 4000 && !hung_up; attempt++) {
         char buf[256];
         const int got = read(master, buf, sizeof(buf));
         if (got > 0) {
             output = true;
+            if (transcript_len + (size_t)got < sizeof(transcript)) {
+                memcpy(transcript + transcript_len, buf, (size_t)got);
+                transcript_len += (size_t)got;
+            }
             continue;
         }
         if (got < 0 && errno == EINTR)
@@ -3986,10 +4026,11 @@ static bool scenario_terminal(void)
             hung_up = true;
             break;
         }
+        terminal_read_error = got == 0 ? -999 : errno;
         break;
     }
 
-    for (int attempt = 0; attempt < 100 && !reaped; attempt++) {
+    for (int attempt = 0; attempt < 500 && !reaped; attempt++) {
         const pid_t got = waitpid(pid, &status, WNOHANG);
         if (got == pid) {
             reaped = true;
@@ -3999,7 +4040,12 @@ static bool scenario_terminal(void)
             break;
         sleep_ms(2);
     }
-    ok = hung_up && output && reaped && WIFEXITED(status) && WEXITSTATUS(status) == 0;
+    transcript[transcript_len] = '\0';
+    const bool jobs_ok = strstr(transcript, "Running") != NULL && strstr(transcript, "Stopped") != NULL &&
+                         strstr(transcript, "Done(0) /bin/jobtest.elf sleep 500") != NULL &&
+                         strstr(transcript, "Done(0) /bin/jobtest.elf sleep 50 | cat") != NULL &&
+                         strstr(transcript, "Done(126)") == NULL;
+    ok = hung_up && output && jobs_ok && reaped && WIFEXITED(status) && WEXITSTATUS(status) == 0;
 
 out:
     if (slave >= 0)
@@ -4010,9 +4056,12 @@ out:
         (void)kill(-pid, SIGKILL);
         (void)waitpid(pid, NULL, 0);
     }
-    if (!ok)
-        LOG_ERROR(LOG_SCOPE, "scenario terminal: output=%d hangup=%d reaped=%d status=%x errno=%d", output, hung_up,
-                  reaped, status, errno);
+    if (!ok) {
+        LOG_ERROR(LOG_SCOPE, "scenario terminal: output=%d hangup=%d reaped=%d status=%x read_error=%d bytes=%u",
+                  output, hung_up, reaped, status, terminal_read_error, (unsigned int)transcript_len);
+        const char *tail = transcript_len > 1500 ? transcript + transcript_len - 1500 : transcript;
+        LOG_ERROR(LOG_SCOPE, "scenario terminal transcript tail: %s", tail);
+    }
 
     int recycle_master = -1, recycle_slave = -1;
     if (openpty(&recycle_master, &recycle_slave, NULL, NULL, NULL) != 0)

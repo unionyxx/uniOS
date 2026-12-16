@@ -415,6 +415,7 @@ app_sources = {
   'timesync' : ['src/usr/timesync'],
   'threadtest' : ['src/usr/threadtest'],
   'posixtest' : ['src/usr/posixtest'],
+  'jobtest' : ['src/usr/jobtest'],
 }
 
 user_apps = {}
@@ -436,7 +437,7 @@ foreach app_name, search_roots : app_sources
   app_files = files(source_paths)
   app_link_with = [crt0, libc]
   # Boot self-tests, the shell, and headless services use only crt0 + libc.
-  libc_only_apps = ['shell', 'init', 'threadtest', 'timesync', 'posixtest']
+  libc_only_apps = ['shell', 'init', 'threadtest', 'timesync', 'posixtest', 'jobtest']
   if not libc_only_apps.contains(app_name)
     app_link_with += [libapp, libgui]
   endif

@@ -3,6 +3,7 @@
 #include <path.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <termios.h>
 
 #include "shell_internal.h"
 
@@ -32,27 +33,6 @@ bool shell_sigint_take()
         return false;
     shell_sigint_pending = 0;
     return true;
-}
-
-// Exit status for a child's wait status: the exit code, or 128 plus the
-// signal for a death by signal (the usual shell convention).
-static int shell_exit_status(int status)
-{
-    return WIFSIGNALED(status) ? 128 + WTERMSIG(status) : WEXITSTATUS(status);
-}
-
-// Waits for a foreground child, retrying after EINTR so the SIGINT handler
-// can kill the child and the wait still reaps it. *status receives the
-// child's exit status.
-static int shell_wait_foreground(int pid, int *status)
-{
-    int rc;
-    do {
-        rc = waitpid(pid, status, 0);
-    } while (rc < 0 && errno == EINTR); // a handler ran: retry the wait
-    if (rc >= 0 && status)
-        *status = shell_exit_status(*status);
-    return rc;
 }
 
 void shell_write(const char *str)
@@ -161,6 +141,9 @@ static const CommandEntry commands[] = {
     {"mem", "mem", "show memory usage", CMD_NONE, cmd_mem, nullptr, nullptr},
     {"kheap", "kheap", "show kernel heap usage", CMD_NONE, cmd_kheap, nullptr, nullptr},
     {"ps", "ps", "list processes", CMD_NONE, cmd_ps, nullptr, nullptr},
+    {"jobs", "jobs", "list background jobs", CMD_ARGS, nullptr, cmd_jobs, nullptr},
+    {"fg", "fg [%job]", "resume a job in the foreground", CMD_ARGS, nullptr, cmd_fg, nullptr},
+    {"bg", "bg [%job]", "resume a job in the background", CMD_ARGS, nullptr, cmd_bg, nullptr},
     {"kill", "kill <pid> [sig]", "send a signal", CMD_ARGS, nullptr, cmd_kill, nullptr},
     {"date", "date [-u]", "show local time (-u for UTC)", CMD_ARGS, nullptr, cmd_date, nullptr},
     {"uptime", "uptime", "show uptime", CMD_NONE, cmd_uptime, nullptr, nullptr},
@@ -228,7 +211,18 @@ static void shell_set_status(int status)
 #define MAX_EXEC_ARGS 64
 #define EXEC_ARG_STORE 2048
 
-static bool try_exec_external(const char *trimmed_cmd)
+static bool g_pipeline_child = false;
+
+static void shell_restore_job_signals()
+{
+    struct sigaction reset = {};
+    (void)sigaction(SIGINT, &reset, nullptr);
+    (void)sigaction(SIGTSTP, &reset, nullptr);
+    (void)sigaction(SIGTTIN, &reset, nullptr);
+    (void)sigaction(SIGTTOU, &reset, nullptr);
+}
+
+static bool try_exec_external(const char *trimmed_cmd, bool background)
 {
     // The first argument names the program; together they are its argv.
     static char *argv[MAX_EXEC_ARGS];
@@ -253,8 +247,19 @@ static bool try_exec_external(const char *trimmed_cmd)
     if (!shell_path_exists(resolved, &is_dir) || is_dir)
         return false;
 
-    int pid = fork();
+    // Pipeline stages are already children in the job's process group. Exec
+    // directly instead of creating a second child with a different group.
+    if (g_pipeline_child) {
+        shell_restore_job_signals();
+        execv(resolved, argv);
+        printf("%s: %s\n", resolved, strerror(errno));
+        exit(errno == ENOENT ? 127 : 126);
+    }
+
+    const pid_t pid = fork();
     if (pid == 0) {
+        (void)setpgid(0, 0);
+        shell_restore_job_signals();
         execv(resolved, argv);
         printf("%s: %s\n", resolved, strerror(errno));
         exit(errno == ENOENT ? 127 : 126);
@@ -264,10 +269,8 @@ static bool try_exec_external(const char *trimmed_cmd)
         shell_set_status(1);
         return true;
     }
-
-    int status = 0;
-    shell_wait_foreground(pid, &status);
-    shell_set_status(status);
+    (void)setpgid(pid, pid);
+    (void)shell_job_track(trimmed_cmd, &pid, 1, pid, background);
     return true;
 }
 
@@ -346,7 +349,7 @@ static char *extract_redir_filename(char *start)
     return start;
 }
 
-bool execute_single_command(const char *cmd, const char *piped_input)
+static bool execute_single_command_ex(const char *cmd, const char *piped_input, bool background)
 {
     while (*cmd == ' ')
         cmd++;
@@ -499,7 +502,7 @@ bool execute_single_command(const char *cmd, const char *piped_input)
     }
 
     if (!cmd_found && len > 0) {
-        cmd_found = try_exec_external(trimmed_cmd);
+        cmd_found = try_exec_external(trimmed_cmd, background);
         if (!cmd_found) {
             printf("Unknown command: %s\n", trimmed_cmd);
             shell_set_status(127);
@@ -516,6 +519,11 @@ bool execute_single_command(const char *cmd, const char *piped_input)
     }
 
     return cmd_found;
+}
+
+bool execute_single_command(const char *cmd, const char *piped_input)
+{
+    return execute_single_command_ex(cmd, piped_input, false);
 }
 
 static bool starts_with(const char *s, const char *prefix)
@@ -901,9 +909,21 @@ void shell_get_line(char *buf, int max_len)
 
 bool execute_pipeline(char *line)
 {
+    bool background = false;
+    size_t line_len = strlen(line);
+    while (line_len > 0 && (line[line_len - 1] == ' ' || line[line_len - 1] == '\t'))
+        line[--line_len] = '\0';
+    if (line_len > 0 && line[line_len - 1] == '&' && (line_len == 1 || line[line_len - 2] != '&')) {
+        background = true;
+        line[--line_len] = '\0';
+        while (line_len > 0 && (line[line_len - 1] == ' ' || line[line_len - 1] == '\t'))
+            line[--line_len] = '\0';
+    }
+
+    char description[256];
+    snprintf(description, sizeof(description), "%s", line);
     char *cmds[10];
     int num_cmds = 0;
-
     char *token = strtok(line, "|");
     while (token && num_cmds < 10) {
         while (*token == ' ')
@@ -921,50 +941,55 @@ bool execute_pipeline(char *line)
     if (num_cmds == 0)
         return true;
     if (num_cmds == 1)
-        return execute_single_command(cmds[0], nullptr);
+        return execute_single_command_ex(cmds[0], nullptr, background);
 
     int pipefds[18]; // 2 * (10 - 1)
+    int created = 0;
     for (int i = 0; i < num_cmds - 1; i++) {
         if (pipe(pipefds + i * 2) < 0) {
             printf("pipe failed\n");
+            for (int j = 0; j < created * 2; j++)
+                close(pipefds[j]);
             return false;
         }
+        created++;
     }
 
-    int pids[10];
+    pid_t pids[10];
+    int pid_count = 0;
+    pid_t pgid = 0;
     for (int i = 0; i < num_cmds; i++) {
-        pids[i] = fork();
-        if (pids[i] == 0) {
+        const pid_t pid = fork();
+        if (pid == 0) {
+            const pid_t child_pgid = pgid == 0 ? 0 : pgid;
+            if (setpgid(0, child_pgid) != 0)
+                _exit(126);
+            shell_restore_job_signals();
             if (i > 0)
                 dup2(pipefds[(i - 1) * 2], 0);
             if (i < num_cmds - 1)
                 dup2(pipefds[i * 2 + 1], 1);
-
-            for (int j = 0; j < 2 * (num_cmds - 1); j++)
+            for (int j = 0; j < created * 2; j++)
                 close(pipefds[j]);
-
+            g_pipeline_child = true;
             execute_single_command(cmds[i], nullptr);
-            exit(0);
+            exit(g_current_shell ? g_current_shell->last_exit_status : 0);
         }
-        if (pids[i] < 0) {
-            // The stages already started keep the pipeline's input end
-            // open, so they see EOF once every write end below is closed.
+        if (pid < 0) {
             printf("shell: fork failed\n");
-            pids[i] = -1;
+            break;
         }
+        if (pgid == 0)
+            pgid = pid;
+        (void)setpgid(pid, pgid);
+        pids[pid_count++] = pid;
     }
 
-    for (int i = 0; i < 2 * (num_cmds - 1); i++)
+    for (int i = 0; i < created * 2; i++)
         close(pipefds[i]);
-    int status = 0;
-    for (int i = 0; i < num_cmds; i++) {
-        if (pids[i] > 0)
-            shell_wait_foreground(pids[i], &status);
-    }
-    // The pipeline's status is its last stage's.
-    shell_set_status(status);
-
-    return true;
+    if (pid_count == 0)
+        return false;
+    return shell_job_track(description, pids, pid_count, pgid, background);
 }
 
 extern "C" int main(int argc, char **argv)
@@ -973,6 +998,12 @@ extern "C" int main(int argc, char **argv)
     (void)argv;
     shell_init_state(&g_shell_state);
     textedit_init(&cmd_edit, cmd_buffer, sizeof(cmd_buffer));
+
+    struct sigaction ignore = {};
+    ignore.sa_handler = SIG_IGN;
+    (void)sigaction(SIGTTOU, &ignore, nullptr);
+    (void)sigaction(SIGTTIN, &ignore, nullptr);
+    (void)sigaction(SIGTSTP, &ignore, nullptr);
 
     struct sigaction sa = {};
     sa.sa_handler = shell_sigint_handler;
@@ -986,6 +1017,7 @@ extern "C" int main(int argc, char **argv)
     }
 
     while (true) {
+        shell_job_reap();
         if (shell_sigint_take())
             printf("^C\n");
         print_prompt();

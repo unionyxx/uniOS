@@ -20,13 +20,26 @@ External programs are resolved as `/bin/<name>.elf` (falling back to `/bin/<name
 
 ## Pipelines and Redirection
 
-- Pipelines: up to 10 stages joined with `|`, each junction a real kernel pipe (4 KiB); stages run as forked children with `dup2`'d ends, waited in order.
+- Pipelines: up to 10 stages joined with `|`, each junction a real kernel pipe (4 KiB). Stages run as forked children with `dup2`'d ends in one process group; external stages exec directly in that child, and the parent waits through the process-group selector.
 - Pipeable builtins include `cat`, `wc`, `head`, `tail`, `grep`, `sort`, `uniq`, `rev`, `tac`, `nl`, `tr`.
 - Redirection: `<`, `>`, `>>` via `dup2` with backup descriptors.
 - Exit codes: builtin failure 1, unknown command 127, failed external launch 126, otherwise the child's status. `$?` exposes the last status and the prompt marker reflects it.
 
 ```sh
 cat /etc/shell.rc | grep set | wc
+```
+
+## Job Control
+
+A trailing single `&` runs external commands and pipelines in the background. Each job has its own process group, and the shell retains terminal ownership. `jobs` lists running, stopped, and completed jobs with their statuses. `bg [%job]` sends `SIGCONT` and leaves the job in the background; `fg [%job]` continues it, transfers the terminal to its process group, waits for completion or another stop, then restores the shell's foreground group. Omitting the job selects the newest unfinished job. The table holds 16 jobs and up to 10 stages per pipeline; completed foreground jobs are removed, while completed background jobs remain visible for inspection and slot reuse. Builtins other than external pipeline stages remain synchronous.
+
+The shell ignores `SIGTTOU`, `SIGTTIN`, and `SIGTSTP` while performing terminal handoffs, and resets those dispositions plus `SIGINT` before executing a job. Background terminal reads stop with `SIGTTIN`; `TOSTOP` writes follow `SIGTTOU`. Session leaders can restore foreground ownership even when their own process group has no parent in the session.
+
+```sh
+/bin/posixtest.elf --case process.signal_wait &
+jobs
+bg %1
+fg %1
 ```
 
 ## Line Editing

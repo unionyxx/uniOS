@@ -77,9 +77,9 @@ struct ControlBlock
 extern char cmd_buffer[256];
 extern TextEdit cmd_edit;
 
-// Ctrl+C job control (see shell.cpp): the SIGINT handler either forwards the
-// signal to the foreground child or sets shell_sigint_pending so the input
-// readers cancel the current line.
+// Ctrl+C job control (see shell.cpp): the PTY signals the foreground process
+// group directly. The shell's handler only records cancellation for its input
+// readers; it never forwards a duplicate signal to the job.
 extern volatile int shell_sigint_pending;
 extern volatile int shell_foreground_pid;
 bool shell_sigint_take();
@@ -115,6 +115,11 @@ void expand_variables(const char *input, char *output, int output_size);
 bool evaluate_condition(const char *expr);
 bool execute_script_line(const char *line);
 bool execute_single_command(const char *cmd, const char *piped_input);
+bool shell_job_track(const char *command, const pid_t *pids, int count, pid_t pgid, bool background);
+void shell_job_reap();
+void cmd_jobs(const char *args);
+void cmd_fg(const char *args);
+void cmd_bg(const char *args);
 void execute_command();
 int str_to_int(const char *s);
 
