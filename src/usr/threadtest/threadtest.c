@@ -1892,8 +1892,8 @@ static bool scenario_jobctl(void)
     if (kill(child, SIGKILL) != 0 || wait_for_child(child, &status) != child || !WIFSIGNALED(status) ||
         WTERMSIG(status) != SIGKILL || g_sigchld_count != 3 || g_sigchld_codes[0] != CLD_STOPPED ||
         g_sigchld_codes[1] != CLD_CONTINUED || g_sigchld_codes[2] != CLD_KILLED) {
-        LOG_ERROR(LOG_SCOPE, "scenario jobs: final status %x, SIGCHLD count/codes %d %d/%d/%d", status,
-                  g_sigchld_count, g_sigchld_codes[0], g_sigchld_codes[1], g_sigchld_codes[2]);
+        LOG_ERROR(LOG_SCOPE, "scenario jobs: final status %x, SIGCHLD count/codes %d %d/%d/%d", status, g_sigchld_count,
+                  g_sigchld_codes[0], g_sigchld_codes[1], g_sigchld_codes[2]);
         return false;
     }
 
@@ -2329,8 +2329,7 @@ static bool scenario_pty(void)
     stage = "full canonical line delimiter";
     memset(g_pty_io, 'b', 4096);
     if (!pty_write_exact(master, g_pty_io, 4096) || !pty_write_exact(master, "\n", 1) ||
-        !pty_read_exact(slave, g_pty_io, 4097) || g_pty_io[0] != 'b' || g_pty_io[4095] != 'b' ||
-        g_pty_io[4096] != '\n')
+        !pty_read_exact(slave, g_pty_io, 4097) || g_pty_io[0] != 'b' || g_pty_io[4095] != 'b' || g_pty_io[4096] != '\n')
         goto out;
 
     stage = "master cannot acquire controlling tty";
@@ -2395,6 +2394,70 @@ out:
     if (master >= 0)
         close(master);
     return ok;
+}
+
+/* ---- libc: numeric conversions and pthread attributes. ----------------- */
+
+static void *libc_worker(void *arg)
+{
+    return arg;
+}
+
+static bool scenario_libc(void)
+{
+    char *end = NULL;
+    errno = 0;
+    if (strtol("-9223372036854775808", &end, 10) != INT64_MIN || *end != '\0' || errno != 0)
+        return false;
+    if (strtol("9223372036854775808", &end, 10) != INT64_MAX || errno != ERANGE ||
+        strtol("-9223372036854775809", &end, 10) != INT64_MIN || errno != ERANGE)
+        return false;
+    errno = 0;
+    if (strtoul("18446744073709551615", &end, 10) != UINT64_MAX || errno != 0 ||
+        strtoul("18446744073709551616", &end, 10) != UINT64_MAX || errno != ERANGE)
+        return false;
+    if (strtoull("z", &end, 36) != 35 || *end != '\0')
+        return false;
+
+    const char octal[] = "09";
+    errno = 0;
+    if (strtoul(octal, &end, 0) != 0 || end != octal + 1)
+        return false;
+    const char hex[] = "0x";
+    if (strtoul(hex, &end, 0) != 0 || end != hex + 1)
+        return false;
+    const char invalid[] = "1";
+    errno = 0;
+    if (strtol(invalid, &end, 1) != 0 || end != invalid || errno != EINVAL)
+        return false;
+    if (atoi("2147483648") != 2147483647 || atoi("-2147483649") != (-2147483647 - 1))
+        return false;
+
+    pthread_attr_t attr;
+    if (pthread_attr_init(&attr) != 0)
+        return false;
+    int detach = -1;
+    size_t stack = 0;
+    if (pthread_attr_getdetachstate(&attr, &detach) != 0 || detach != PTHREAD_CREATE_JOINABLE ||
+        pthread_attr_getstacksize(&attr, &stack) != 0 || stack != PTHREAD_STACK_DEFAULT ||
+        pthread_attr_setdetachstate(&attr, 99) != EINVAL || pthread_attr_setstacksize(&attr, 1) != EINVAL ||
+        pthread_attr_setstacksize(&attr, 32768) != 0 || pthread_attr_getstacksize(&attr, &stack) != 0 || stack != 32768)
+        return false;
+
+    pthread_t worker;
+    if (pthread_create(&worker, &attr, libc_worker, (void *)0x66) != 0)
+        return false;
+    void *result = NULL;
+    if (pthread_join(worker, &result) != 0 || result != (void *)0x66)
+        return false;
+
+    if (pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED) != 0 ||
+        pthread_attr_getdetachstate(&attr, &detach) != 0 || detach != PTHREAD_CREATE_DETACHED ||
+        pthread_create(&worker, &attr, libc_worker, (void *)0x77) != 0)
+        return false;
+    if (pthread_join(worker, NULL) == 0)
+        return false;
+    return pthread_attr_destroy(&attr) == 0;
 }
 
 /* ---- terminal: a real shell on its controlling PTY. -------------------- */
@@ -2509,20 +2572,21 @@ int main(int argc, char **argv)
     const bool jobs_ok = scenario_jobctl();
     const bool time_ok = scenario_time();
     const bool pty_ok = scenario_pty();
+    const bool libc_ok = scenario_libc();
     const bool term_ok = scenario_terminal();
 
     LOG_INFO(LOG_SCOPE,
              "thread self-test summary: create=%s mutex=%s cond=%s join=%s detach=%s tls=%s wavprobe=%s exec=%s "
-             "net=%s sig=%s fault=%s child=%s jobs=%s time=%s pty=%s term=%s",
+             "net=%s sig=%s fault=%s child=%s jobs=%s time=%s pty=%s libc=%s term=%s",
              create_ok ? "PASS" : "FAIL", mutex_ok ? "PASS" : "FAIL", cond_ok ? "PASS" : "FAIL",
              join_ok ? "PASS" : "FAIL", detach_ok ? "PASS" : "FAIL", tls_ok ? "PASS" : "FAIL",
              wavprobe_ok ? "PASS" : "FAIL", exec_ok ? "PASS" : "FAIL",
              net_ok ? (g_net_skipped ? "SKIP" : "PASS") : "FAIL", sig_ok ? "PASS" : "FAIL", fault_ok ? "PASS" : "FAIL",
-             child_ok ? "PASS" : "FAIL", jobs_ok ? "PASS" : "FAIL", time_ok ? "PASS" : "FAIL",
-             pty_ok ? "PASS" : "FAIL", term_ok ? "PASS" : "FAIL");
+             child_ok ? "PASS" : "FAIL", jobs_ok ? "PASS" : "FAIL", time_ok ? "PASS" : "FAIL", pty_ok ? "PASS" : "FAIL",
+             libc_ok ? "PASS" : "FAIL", term_ok ? "PASS" : "FAIL");
 
     return (create_ok && mutex_ok && cond_ok && join_ok && detach_ok && tls_ok && wavprobe_ok && exec_ok && net_ok &&
-            sig_ok && fault_ok && child_ok && jobs_ok && time_ok && pty_ok && term_ok)
+            sig_ok && fault_ok && child_ok && jobs_ok && time_ok && pty_ok && libc_ok && term_ok)
                ? 0
                : 1;
 }

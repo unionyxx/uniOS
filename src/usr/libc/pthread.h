@@ -1,6 +1,7 @@
 #pragma once
 
 #include <signal.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #ifdef __cplusplus
@@ -10,12 +11,30 @@ extern "C" {
 /* pthread_t is the kernel pid of the thread. */
 typedef uint64_t pthread_t;
 
+#define PTHREAD_CREATE_JOINABLE 0
+#define PTHREAD_CREATE_DETACHED 1
+#define PTHREAD_STACK_MIN 16384UL
+#define PTHREAD_STACK_DEFAULT 0x20000UL
+
+typedef struct
+{
+    uint64_t stack_size;
+    int detach_state;
+} pthread_attr_t;
+
+int pthread_attr_init(pthread_attr_t *attr);
+int pthread_attr_destroy(pthread_attr_t *attr);
+int pthread_attr_setdetachstate(pthread_attr_t *attr, int detachstate);
+int pthread_attr_getdetachstate(const pthread_attr_t *attr, int *detachstate);
+int pthread_attr_setstacksize(pthread_attr_t *attr, size_t stacksize);
+int pthread_attr_getstacksize(const pthread_attr_t *attr, size_t *stacksize);
+
 /* Error convention: 0 on success, a positive errno value on failure. */
 
-/* Create a thread running fn(arg) on a library-owned stack: 128 KiB usable
- * plus a PROT_NONE guard page, unmapped by the kernel when the thread exits.
- * attr is ignored in this sprint. */
-int pthread_create(pthread_t *thread, const void *attr, void *(*fn)(void *), void *arg);
+/* Create a thread running fn(arg) on a library-owned stack with a PROT_NONE
+ * guard page. attr selects PTHREAD_CREATE_* and a stack of at least
+ * PTHREAD_STACK_MIN; NULL uses PTHREAD_STACK_DEFAULT and joinable mode. */
+int pthread_create(pthread_t *thread, const pthread_attr_t *attr, void *(*fn)(void *), void *arg);
 
 /* Wait for a joinable thread and collect its exit status. The status travels
  * through the 32-bit exit channel, so only values that fit in int32_t

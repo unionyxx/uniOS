@@ -4,21 +4,65 @@
 #include <stdint.h>
 #include <sys/mman.h>
 #include <uapi/syscalls.h>
+#include <uapi/syscalls_ext.h>
 #include <uapi/tcb.h>
 
 #include "syscall.h"
 #include "unistd.h"
 
 /* Stack geometry: one anonymous RW mapping per thread with a PROT_NONE guard
- * page below 128 KiB of usable stack. SYS_THREAD_EXIT unmaps the recorded
- * range, so the whole mapping belongs to the thread and is reclaimed without
- * a join. */
+ * page below the requested stack. SYS_THREAD_EXIT unmaps the recorded range,
+ * so the whole mapping belongs to the thread and is reclaimed without a join. */
 #define PTHREAD_GUARD_SIZE 0x1000ULL
-#define PTHREAD_STACK_SIZE 0x20000ULL
-#define PTHREAD_MAP_SIZE (PTHREAD_GUARD_SIZE + PTHREAD_STACK_SIZE)
+#define PTHREAD_PAGE_SIZE 0x1000ULL
 
-_Static_assert((PTHREAD_MAP_SIZE & 0xFFFULL) == 0, "thread stack map must be page aligned");
-_Static_assert(PTHREAD_GUARD_SIZE == 0x1000ULL, "the guard is exactly one page");
+_Static_assert(PTHREAD_GUARD_SIZE == PTHREAD_PAGE_SIZE, "the guard is exactly one page");
+
+int pthread_attr_init(pthread_attr_t *attr)
+{
+    if (!attr)
+        return EINVAL;
+    attr->stack_size = PTHREAD_STACK_DEFAULT;
+    attr->detach_state = PTHREAD_CREATE_JOINABLE;
+    return 0;
+}
+
+int pthread_attr_destroy(pthread_attr_t *attr)
+{
+    return attr ? 0 : EINVAL;
+}
+
+int pthread_attr_setdetachstate(pthread_attr_t *attr, int detachstate)
+{
+    if (!attr || (detachstate != PTHREAD_CREATE_JOINABLE && detachstate != PTHREAD_CREATE_DETACHED))
+        return EINVAL;
+    attr->detach_state = detachstate;
+    return 0;
+}
+
+int pthread_attr_getdetachstate(const pthread_attr_t *attr, int *detachstate)
+{
+    if (!attr || !detachstate)
+        return EINVAL;
+    *detachstate = attr->detach_state;
+    return 0;
+}
+
+int pthread_attr_setstacksize(pthread_attr_t *attr, size_t stacksize)
+{
+    if (!attr || stacksize < PTHREAD_STACK_MIN)
+        return EINVAL;
+    attr->stack_size = stacksize;
+    return 0;
+}
+
+int pthread_attr_getstacksize(const pthread_attr_t *attr, size_t *stacksize)
+{
+    if (!attr || !stacksize)
+        return EINVAL;
+    *stacksize = attr->stack_size;
+    return 0;
+}
 
 /* The kernel builds the entry frame from the caller's live syscall frame, so
  * the thread starts with the caller's real segments (CS 0x23, SS 0x1B,
@@ -26,35 +70,43 @@ _Static_assert(PTHREAD_GUARD_SIZE == 0x1000ULL, "the guard is exactly one page")
  * address at the entry rsp bounces its return value into pthread_exit. */
 extern void __thread_exit_shim(void);
 
-int pthread_create(pthread_t *thread, const void *attr, void *(*fn)(void *), void *arg)
+int pthread_create(pthread_t *thread, const pthread_attr_t *attr, void *(*fn)(void *), void *arg)
 {
-    (void)attr;
-
     if (!thread || !fn)
         return EINVAL;
 
-    uint8_t *base = mmap(NULL, (size_t)PTHREAD_MAP_SIZE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    const pthread_attr_t *attributes = attr;
+    const int detach_state = attributes ? attributes->detach_state : PTHREAD_CREATE_JOINABLE;
+    if (detach_state != PTHREAD_CREATE_JOINABLE && detach_state != PTHREAD_CREATE_DETACHED)
+        return EINVAL;
+    size_t stack_size = attributes && attributes->stack_size != 0 ? attributes->stack_size : PTHREAD_STACK_DEFAULT;
+    if (stack_size < PTHREAD_STACK_MIN || stack_size > SIZE_MAX - PTHREAD_GUARD_SIZE - (PTHREAD_PAGE_SIZE - 1))
+        return EINVAL;
+    stack_size = (stack_size + PTHREAD_PAGE_SIZE - 1) & ~(PTHREAD_PAGE_SIZE - 1);
+    const size_t map_size = stack_size + PTHREAD_GUARD_SIZE;
+
+    uint8_t *base = mmap(NULL, (size_t)map_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (base == MAP_FAILED)
         return errno;
 
     if (mprotect(base, (size_t)PTHREAD_GUARD_SIZE, PROT_NONE) != 0) {
         const int err = errno;
-        munmap(base, (size_t)PTHREAD_MAP_SIZE);
+        munmap(base, (size_t)map_size);
         return err;
     }
 
-    uint64_t top = (uint64_t)(uintptr_t)base + PTHREAD_MAP_SIZE;
+    const uint64_t top = (uint64_t)(uintptr_t)base + map_size;
     /* fn's return address: entering with rsp = top - 8 keeps the SysV entry
      * alignment (rsp % 16 == 8) and makes a plain return fall into the shim. */
     *(uint64_t *)(uintptr_t)(top - 8) = (uint64_t)(uintptr_t)__thread_exit_shim;
 
-    /* arg4 is the create-flags word: 0 = joinable, THREAD_DETACHED would
-     * create the thread detached. arg5/arg6 record the stack range for
+    /* arg4 is the create-flags word; arg5/arg6 record the stack range for
      * the exit-time self-unmap. */
-    int64_t tid = (int64_t)syscall6(SYS_THREAD_CREATE, (uint64_t)(uintptr_t)fn, (uint64_t)(uintptr_t)arg, top - 8, 0,
-                                    (uint64_t)(uintptr_t)base, PTHREAD_MAP_SIZE);
+    const uint64_t create_flags = detach_state == PTHREAD_CREATE_DETACHED ? THREAD_DETACHED : 0;
+    int64_t tid = (int64_t)syscall6(SYS_THREAD_CREATE, (uint64_t)(uintptr_t)fn, (uint64_t)(uintptr_t)arg, top - 8,
+                                    create_flags, (uint64_t)(uintptr_t)base, map_size);
     if (tid < 0) {
-        munmap(base, (size_t)PTHREAD_MAP_SIZE);
+        munmap(base, (size_t)map_size);
         return (int)-tid; // the raw call answers -errno
     }
 

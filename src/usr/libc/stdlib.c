@@ -307,87 +307,148 @@ void *realloc(void *ptr, size_t size)
     return new_ptr;
 }
 
+typedef struct NumScan
+{
+    const char *end;
+    uint64_t value;
+    bool negative;
+    bool any;
+    bool overflow;
+} NumScan;
+
+static int num_space(char c)
+{
+    return c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '\v';
+}
+
+static int num_digit(char c)
+{
+    if (c >= '0' && c <= '9')
+        return c - '0';
+    if (c >= 'a' && c <= 'z')
+        return c - 'a' + 10;
+    if (c >= 'A' && c <= 'Z')
+        return c - 'A' + 10;
+    return -1;
+}
+
+static NumScan num_scan(const char *nptr, int base, uint64_t limit)
+{
+    NumScan out = {.end = nptr, .value = 0, .negative = false, .any = false, .overflow = false};
+    if (!nptr)
+        return out;
+    const char *s = nptr;
+    while (num_space(*s))
+        s++;
+    if (*s == '+' || *s == '-') {
+        out.negative = *s == '-';
+        s++;
+    }
+    if ((base == 0 || base == 16) && s[0] == '0' && (s[1] == 'x' || s[1] == 'X') && num_digit(s[2]) >= 0 &&
+        num_digit(s[2]) < 16) {
+        base = 16;
+        s += 2;
+    } else if (base == 0) {
+        base = s[0] == '0' ? 8 : 10;
+    }
+
+    uint64_t acc = 0;
+    for (;; s++) {
+        const int digit = num_digit(*s);
+        if (digit < 0 || digit >= base)
+            break;
+        out.any = true;
+        const uint64_t ubase = (uint64_t)base;
+        const uint64_t udigit = (uint64_t)digit;
+        if (acc > limit / ubase || acc * ubase > limit - udigit)
+            out.overflow = true;
+        else
+            acc = acc * ubase + udigit;
+    }
+    out.end = out.any ? s : nptr;
+    out.value = out.overflow ? limit : acc;
+    return out;
+}
+
+static bool num_base_valid(int base, const char *nptr, char **endptr)
+{
+    if (base == 0 || (base >= 2 && base <= 36))
+        return true;
+    if (endptr)
+        *endptr = (char *)nptr;
+    errno = EINVAL;
+    return false;
+}
+
 unsigned long strtoul(const char *nptr, char **endptr, int base)
 {
-    const char *s = nptr ? nptr : "";
-    while (*s == ' ' || *s == '\t')
-        s++;
-    int sign = 1;
-    if (*s == '-') {
-        sign = -1;
-        s++;
-    } else if (*s == '+') {
-        s++;
-    }
-    if (base == 0) {
-        if (*s == '0') {
-            if (s[1] == 'x' || s[1] == 'X') {
-                base = 16;
-                s += 2;
-            } else {
-                base = 8;
-                s++;
-            }
-        } else {
-            base = 10;
-        }
-    } else if (base == 16 && *s == '0' && (s[1] == 'x' || s[1] == 'X')) {
-        s += 2;
-    }
-    if (base < 2 || base > 36)
-        base = 10;
-
-    const unsigned long ul_max = (unsigned long)-1;
-    const unsigned long cutoff = ul_max / (unsigned long)base;
-    unsigned long acc = 0;
-    int any = 0;
-    for (; *s; s++) {
-        int d;
-        if (*s >= '0' && *s <= '9')
-            d = *s - '0';
-        else if (*s >= 'a' && *s <= 'z')
-            d = *s - 'a' + 10;
-        else if (*s >= 'A' && *s <= 'Z')
-            d = *s - 'A' + 10;
-        else
-            break;
-        if (d >= base)
-            break;
-        // Saturate instead of wrapping on overflow.
-        if (acc > cutoff || acc * (unsigned long)base > ul_max - (unsigned long)d)
-            acc = ul_max;
-        else
-            acc = acc * (unsigned long)base + (unsigned long)d;
-        any = 1;
-    }
+    if (!num_base_valid(base, nptr, endptr))
+        return 0;
+    const NumScan scan = num_scan(nptr, base, UINT64_MAX);
     if (endptr)
-        *endptr = (char *)(any ? s : (nptr ? nptr : ""));
-    return sign < 0 ? (unsigned long)(-(long)acc) : acc;
+        *endptr = (char *)scan.end;
+    if (scan.overflow) {
+        errno = ERANGE;
+        return (unsigned long)-1;
+    }
+    return scan.negative ? (unsigned long)(0 - scan.value) : (unsigned long)scan.value;
+}
+
+static bool num_is_negative(const char *nptr)
+{
+    if (!nptr)
+        return false;
+    while (num_space(*nptr))
+        nptr++;
+    return *nptr == '-';
+}
+
+long strtol(const char *nptr, char **endptr, int base)
+{
+    if (!num_base_valid(base, nptr, endptr))
+        return 0;
+    const bool negative = num_is_negative(nptr);
+    const uint64_t limit = negative ? (uint64_t)INT64_MAX + 1ULL : (uint64_t)INT64_MAX;
+    const NumScan scan = num_scan(nptr, base, limit);
+    if (endptr)
+        *endptr = (char *)scan.end;
+    if (scan.overflow) {
+        errno = ERANGE;
+        return negative ? INT64_MIN : INT64_MAX;
+    }
+    if (negative)
+        return scan.value == (uint64_t)INT64_MAX + 1ULL ? INT64_MIN : -(int64_t)scan.value;
+    return (long)scan.value;
+}
+
+long long strtoll(const char *nptr, char **endptr, int base)
+{
+    return (long long)strtol(nptr, endptr, base);
+}
+
+unsigned long long strtoull(const char *nptr, char **endptr, int base)
+{
+    return (unsigned long long)strtoul(nptr, endptr, base);
+}
+
+long atol(const char *str)
+{
+    return strtol(str, NULL, 10);
+}
+
+long long atoll(const char *str)
+{
+    return strtoll(str, NULL, 10);
 }
 
 int atoi(const char *str)
 {
-    const char *s = str ? str : "";
-    while (*s == ' ' || *s == '\t')
-        s++;
-    int sign = 1;
-    if (*s == '-') {
-        sign = -1;
-        s++;
-    } else if (*s == '+') {
-        s++;
-    }
-    long res = 0;
-    for (; *s >= '0' && *s <= '9'; s++) {
-        res = res * 10 + (*s - '0');
-        // Clamp to the int range; res stays within long because it is clamped
-        // every iteration (the multiply cannot overflow a 64-bit long).
-        if (res > 2147483647L) {
-            res = 2147483647L;
-            break;
-        }
-    }
-    return sign < 0 ? (int)-res : (int)res;
+    const long value = strtol(str, NULL, 10);
+    if (value > 2147483647L)
+        return 2147483647;
+    if (value < (-2147483647L - 1L))
+        return (-2147483647 - 1);
+    return (int)value;
 }
 
 void srand(unsigned int seed)
