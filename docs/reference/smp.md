@@ -49,7 +49,9 @@ Panic and reset paths send a lock-free STOP IPI to the other online CPUs (All-Ex
 meson test -C build/debug --suite smoke        # single core
 meson test -C build/debug --suite smoke-smp    # 2 cores
 meson test -C build/debug --suite smoke-smp4   # 4 cores (also requires the 4-CPU scheduler marker)
+meson test -C build/debug --suite smoke-smp8   # 8 cores (also requires the 8-CPU scheduler marker)
 meson compile -C build/debug smp-soak          # repeated 4-core boots, held briefly
+meson compile -C build/debug smp8-soak         # repeated 8-core boots with full smoke checks
 ```
 
 The SMP suites require the debug ktest marker and the desktop-frame marker. Default run/smoke targets remain single-core; `run-smp`, `run-smp4`, and their serial/headless variants are explicit multi-core paths.

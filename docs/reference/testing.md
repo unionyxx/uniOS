@@ -52,7 +52,9 @@ SMP suites are opt-in and heavier:
 ```sh
 meson test -C build/debug --suite smoke-smp     # 2 cores
 meson test -C build/debug --suite smoke-smp4    # 4 cores; also requires "smp: scheduler ready on 4 CPUs"
+meson test -C build/debug --suite smoke-smp8    # 8 cores; also requires "smp: scheduler ready on 8 CPUs"
 meson compile -C build/debug smp-soak           # repeated 4-core boots, sessions held briefly
+meson compile -C build/debug smp8-soak          # repeated 8-core boots with the full smoke checks
 ```
 
 The USB suite boots the ISO with an xHCI controller, USB keyboard, and USB mouse. In addition to real controller enumeration, the debug ktest suite reconstructs and frees a two-page raw DMA allocation, checking virtual/physical field order, byte units, unmapping, and PMM refcounts used by xHCI slot cleanup:

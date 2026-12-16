@@ -684,6 +684,8 @@ if qemu.found() and ovmf_code != '' and fs.exists(ovmf_code)
   smoke_smp_test_timeout = 60
   smoke_smp4_qemu_timeout = '180'
   smoke_smp4_test_timeout = 195
+  smoke_smp8_qemu_timeout = '240'
+  smoke_smp8_test_timeout = 255
   if build_machine.system() == 'linux' and not qemu_kvm
     smoke_qemu_timeout = '240'
     smoke_qemu_test_timeout = 270
@@ -691,6 +693,8 @@ if qemu.found() and ovmf_code != '' and fs.exists(ovmf_code)
     smoke_smp_test_timeout = 150
     smoke_smp4_qemu_timeout = '480'
     smoke_smp4_test_timeout = 510
+    smoke_smp8_qemu_timeout = '600'
+    smoke_smp8_test_timeout = 630
   endif
 
   qemu_disk_boot_command = [
@@ -763,6 +767,7 @@ if qemu.found() and ovmf_code != '' and fs.exists(ovmf_code)
   # SMP variants: default run/smoke targets remain single-core.
   qemu_smp2 = ['-smp', '2']
   qemu_smp4 = ['-smp', '4']
+  qemu_smp8 = ['-smp', '8']
 
   run_target(
     'run-qemu',
@@ -1147,6 +1152,23 @@ if qemu.found() and ovmf_code != '' and fs.exists(ovmf_code)
     timeout : smoke_smp4_test_timeout,
   )
 
+  test(
+    'qemu-smoke-smp8',
+    py,
+    args : [
+      qemu_smoke,
+      '--timeout',
+      smoke_smp8_qemu_timeout,
+      '--success',
+      'smp: scheduler ready on 8 CPUs',
+    ] + qemu_smoke_success_args + qemu_smoke_fail_args + [
+      '--',
+    ] + qemu_base_command + qemu_smp8 + qemu_disk_boot_command + qemu_headless + qemu_no_reboot + qemu_test_hermetic,
+    depends : [boot_disk],
+    suite : 'smoke-smp8',
+    timeout : smoke_smp8_test_timeout,
+  )
+
   run_target(
     'smp-soak',
     depends : [boot_disk],
@@ -1154,6 +1176,14 @@ if qemu.found() and ovmf_code != '' and fs.exists(ovmf_code)
                '--success', 'smp: scheduler ready on 4 CPUs', '--success', 'ktest suite passed',
                '--fail', 'ktest suite failed', '--fail', 'KERNEL PANIC', '--'] +
               qemu_base_command + qemu_audio_silent + qemu_smp4 + qemu_disk_boot_command + qemu_headless + qemu_no_reboot + qemu_test_hermetic,
+  )
+
+  run_target(
+    'smp8-soak',
+    depends : [boot_disk],
+    command : [py, qemu_smoke, '--timeout', smoke_smp8_qemu_timeout, '--hold', '5', '--repeat', '4',
+               '--success', 'smp: scheduler ready on 8 CPUs'] + qemu_smoke_success_args + qemu_smoke_fail_args + ['--'] +
+              qemu_base_command + qemu_audio_silent + qemu_smp8 + qemu_disk_boot_command + qemu_headless + qemu_no_reboot + qemu_test_hermetic,
   )
 endif
 

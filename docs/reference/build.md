@@ -84,7 +84,9 @@ SMP suites are opt-in:
 ```sh
 meson test -C build/debug --suite smoke-smp     # 2 cores
 meson test -C build/debug --suite smoke-smp4    # 4 cores (slow)
+meson test -C build/debug --suite smoke-smp8    # 8 cores (slow)
 meson compile -C build/debug smp-soak           # repeated 4-core boots
+meson compile -C build/debug smp8-soak          # repeated 8-core boots with full smoke checks
 ```
 
 See [Testing](testing.md) for the test framework and validation guidance.

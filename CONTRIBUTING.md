@@ -89,7 +89,7 @@ Before opening a pull request:
 3. Run the smoke test when the change touches boot, kernel startup, display, userspace init, or the desktop session.
 4. Test both serial and graphical paths when changing boot, display, panic, or logging code.
 5. Test persistent `/data` behavior when changing storage, FAT32, USB mass storage, rootfs staging, or image generation.
-6. Run the SMP suites (`--suite smoke-smp`, or `--suite smoke-smp4` / `smp-soak` for scheduler changes) when touching scheduling, boot, or locking.
+6. Run the SMP suites (`--suite smoke-smp`, `--suite smoke-smp4`, or `--suite smoke-smp8`; use `smp-soak` / `smp8-soak` for repeated scheduler stress) when touching scheduling, boot, or locking.
 7. Include the exact commands you ran in the pull request.
 
 ## Pull Request Notes
