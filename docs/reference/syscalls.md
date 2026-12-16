@@ -55,11 +55,13 @@ Error conventions: a failing call returns a negative errno value (`-4` EINTR, `-
 | 60 | `SYS_EXIT` | Exit with status; kills the other live threads in the group |
 | 61 | `SYS_WAIT4` | Wait for exit, stop, or continued events (`WNOHANG` = 1, `WUNTRACED` = 2, `WCONTINUED` = 8) |
 | 62 | `SYS_GETPROCS` | Snapshot the process list |
-| 102 | `SYS_GETUID` | Current uid |
-| 105 | `SYS_SETUID` | Set uid (root only) |
+| 102 | `SYS_GETUID` | Current thread-group uid |
+| 105 | `SYS_SETUID` | Set the whole thread group's uid; root only, otherwise `-EPERM` |
 | 271 | `SYS_THREAD_CREATE` | Create a thread sharing the address space and fd table |
 | 297 | `SYS_THREAD_EXIT` | Terminate only the calling thread (never returns) |
 | 298 | `SYS_THREAD_DETACH` | Mark a child thread detached (self-reap, no join) |
+
+`SYS_SETUID` applies to every thread in the caller's group under the scheduler lock. Root may select any 32-bit uid; after the group becomes nonzero, all later `SYS_SETUID` calls fail with `-EPERM`, so it cannot restore UID 0. Fork inherits the uid into a separate group and exec preserves it.
 
 Thread syscalls: `SYS_THREAD_CREATE(entry, arg, stack_top, flags, stack_lo, stack_size)` builds the entry frame from the caller's live syscall frame (user segments and rflags carry over; `arg` reaches the entry in `rdi`) and returns the new thread's pid, or `-22` for a null entry/stack_top/frame, `-12` when the thread's TLS block cannot be allocated or installed, `-14` when the recorded TLS template VAs are not readable (a bad template, not a memory shortage), and `-11` while an exec is tearing the caller's thread group down (the group is being replaced; retry after the exec resolves). `flags` (arg4) honors `THREAD_DETACHED` (`uapi/syscalls_ext.h`) — the thread is created detached, never waitable — and ignores unknown bits; `stack_lo`/`stack_size` (arg5/arg6) record a range that `SYS_THREAD_EXIT` unmaps, with 0/0 keeping the caller-managed stack of the original form. `SYS_THREAD_EXIT(status)` ends only the calling thread after unmapping its recorded range and TLS mapping; `SYS_THREAD_DETACH(tid)` returns `-10` when `tid` is not a live child thread (forked children lead their own group). Threads are processes with their own pids: `SYS_GETPID` in a thread returns the thread pid, and a joinable thread is reaped by `SYS_WAIT4` from its creator. See [Processes — Threads](processes.md#threads) and [Processes — Thread-Local Storage](processes.md#thread-local-storage).
 
@@ -109,21 +111,21 @@ Message payloads are capped at 65535 bytes and ancillary buffers at 4096 bytes. 
 | 212 | `SYS_FB_BLIT` | Full-frame blit from a user buffer |
 | 214 | `SYS_FB_BLIT_RECT` | Rect blit |
 | 244 | `SYS_POST_EVENT` | Push an event into another process's queue |
-| 245 | `SYS_GUI_REGISTER_WM` | Caller becomes the window manager |
+| 245 | `SYS_GUI_REGISTER_WM` | Caller becomes the window manager; root only, otherwise `-EPERM` |
 | 246 | `SYS_GUI_SET_FOCUS` | WM-only: set the focused pid |
 | 247-262 | `SYS_DISPLAY_*` | KMS-style display API (see below) |
 | 289 | `SYS_INPUT_ENUM_DEVICES` | Fill `InputDeviceInfo[]` (`uapi/input.h`); returns total count |
-| 290 | `SYS_INPUT_SET_POINTER_SPEED` | Q8 multiplier (256 = 1.0x, clamped 16-1024) applied to mouse deltas |
-| 291 | `SYS_INPUT_SET_REPEAT_RATE` | USB HID key-repeat delay_ms and rate_ms |
-| 292 | `SYS_INPUT_SET_DEVICE_ENABLED` | Enable/disable an input source by stable id (PS/2 sentinel or USB slot) |
+| 290 | `SYS_INPUT_SET_POINTER_SPEED` | Q8 multiplier (256 = 1.0x, clamped 16-1024) applied to mouse deltas; root only |
+| 291 | `SYS_INPUT_SET_REPEAT_RATE` | USB HID key-repeat delay_ms and rate_ms; root only |
+| 292 | `SYS_INPUT_SET_DEVICE_ENABLED` | Enable/disable an input source by stable id (PS/2 sentinel or USB slot); root only |
 | 293 | `SYS_NET_STATUS` | Fill `NetStatus` (`uapi/syscalls_ext.h`): ip/netmask/gateway/dns (host order), link_up, configured, nic |
 | 294 | `SYS_SOCKET_STATE` | Socket state: `NET_TCP_*` (mirrors kernel TcpState) for TCP handles, `NET_SOCK_UDP_OPEN` for UDP; `-9` EBADF for unused/invalid handles |
 | 295 | `SYS_PING` | One blocking ICMP echo probe `(ip, timeout_ms, *rtt_ms)`: 0 + rtt, `-110` ETIMEDOUT, `-19` ENODEV, `-16` EBUSY (probe ring full), `-14` EFAULT |
-| 296 | `SYS_NET_RENEW` | Force a full DHCP exchange: 0 on ACK, `-11` EAGAIN before net_init, `-19` ENODEV, `-16` EBUSY (renew in flight), `-100` ENETDOWN |
+| 296 | `SYS_NET_RENEW` | Force a full DHCP exchange; root only. Returns 0 on ACK, `-11` EAGAIN before net_init, `-19` ENODEV, `-16` EBUSY (renew in flight), `-100` ENETDOWN |
 
 Display syscalls: `GET_CAPS` 247, `PRESENT` 248, `WAIT` 249, `GET_STATUS` 250, `QUERY_CONNECTORS` 252, `GET_MODES` 253, `SET_MODE` 254, `BUFFER_CREATE` 255, `BUFFER_MAP` 256, `BUFFER_DESTROY` 257, `COMPOSE_SUBMIT` 258, `EVENT_WAIT` 259, `ATOMIC_COMMIT` 260, `BUFFER_SET_WM_ACCESS` 261, `SURFACE_IMPORT` 262. Present requests carry up to 128 damage rects; compose requests up to 32 layers and 32 damage rects. See [Display](display.md).
 
-Input syscalls: `ENUM_DEVICES` 289 fills an array of `InputDeviceInfo` (PS/2 mouse/keyboard plus one entry per USB HID mouse/keyboard stream) and returns the total count (entries beyond the caller's buffer are truncated). `SET_POINTER_SPEED` scales raw mouse deltas before accumulation (orthogonal to the PS/2 acceleration curve); `SET_REPEAT_RATE` tunes the USB HID software repeat; `SET_DEVICE_ENABLED` freezes a source at the driver (its state is preserved, not zeroed). See [Input](input.md).
+Input syscalls: `ENUM_DEVICES` 289 fills an array of `InputDeviceInfo` (PS/2 mouse/keyboard plus one entry per USB HID mouse/keyboard stream) and returns the total count (entries beyond the caller's buffer are truncated). `SET_POINTER_SPEED` scales raw mouse deltas before accumulation (orthogonal to the PS/2 acceleration curve); `SET_REPEAT_RATE` tunes the USB HID software repeat; `SET_DEVICE_ENABLED` freezes a source at the driver (its state is preserved, not zeroed). All three setters return `-EPERM` for non-root callers; enumeration remains ungated. See [Input](input.md).
 
 ## Shared Memory
 
@@ -150,8 +152,8 @@ Sockets use the descriptor-based calls 41-55 listed above. See [Networking](netw
 
 | # | Name | Purpose |
 | --- | --- | --- |
-| 169 | `SYS_REBOOT` | Reboot |
-| 231 | `SYS_POWEROFF` | ACPI poweroff |
+| 169 | `SYS_REBOOT` | Reboot; root only, otherwise `-EPERM` |
+| 231 | `SYS_POWEROFF` | ACPI poweroff; root only, otherwise `-EPERM` |
 | 34 | `SYS_PAUSE` | Sleep until a deliverable signal; always `-EINTR` |
 | 35 | `SYS_NANOSLEEP` | Sleep for a timespec; `-EINTR` with the remaining time, never restarted by `SA_RESTART` |
 | 96 | `SYS_GETTIMEOFDAY` | UTC timeval; obsolete timezone output is zero |
@@ -159,8 +161,8 @@ Sockets use the descriptor-based calls 41-55 listed above. See [Networking](netw
 | 305 | `SYS_GETITIMER` | Read the thread group's `ITIMER_REAL` remaining time and interval |
 | 306 | `SYS_SETITIMER` | Arm, reprogram, or cancel `ITIMER_REAL`, returning the previous timer |
 | 201 | `SYS_GETTIME` | Local wall clock: RTC + NTP offset + display zone (see [Time](time.md)) |
-| 299 | `SYS_SET_TIME` | Discipline UTC from an NTP epoch (seconds since 1970; accepted range 2000..2100, else `-22` EINVAL) |
-| 300 | `SYS_SET_TIMEZONE` | Display zone offset in minutes (-840..840, else `-22` EINVAL) |
+| 299 | `SYS_SET_TIME` | Discipline UTC from an NTP epoch; root only. Seconds since 1970, accepted range 2000..2100, else `-22` EINVAL |
+| 300 | `SYS_SET_TIMEZONE` | Display zone offset in minutes; root only. Range -840..840, else `-22` EINVAL |
 | 301 | `SYS_GET_UTC_EPOCH` | Current UTC epoch seconds (RTC + NTP offset, no display zone) |
 | 202 | `SYS_GETUPTIME` | Seconds since boot |
 | 203 | `SYS_GETMEMINFO` | Total/free/used memory |
