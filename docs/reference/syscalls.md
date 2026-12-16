@@ -11,7 +11,7 @@ Userspace invokes syscalls with the `syscall` instruction via inline wrappers (`
 - The entry path (`src/arch/x86_64/boot/usermode.asm`) swaps to the kernel stack via per-CPU GS data, builds a `SyscallFrame` holding every general register plus the saved `rip/cs/rflags/rsp/ss`, and enables interrupts — syscalls run with interrupts on.
 - On return, pending signals are delivered, then one `iretq` restores the frame exactly as it was saved. Nothing user-controlled reaches that `iretq` unchecked: handler addresses, `sigreturn` contexts and thread entry points are validated where they enter the kernel, because a fault there would land in ring 0.
 
-Error conventions: a failing call returns a negative errno value (`-4` EINTR, `-9` EBADF, `-11` EAGAIN, `-12` ENOMEM, `-14` EFAULT, `-16` EBUSY, `-19` ENODEV, `-22` EINVAL, `-24` EMFILE, `-28` ENOSPC, `-32` EPIPE, `-110` ETIMEDOUT); libc reports it as `-1` with `errno`. User pointers are validated against the process VMA list; string copies are bounded; data copies use SMAP-aware fixup paths.
+Error conventions: a failing call returns a negative errno value (`-4` EINTR, `-9` EBADF, `-11` EAGAIN, `-12` ENOMEM, `-14` EFAULT, `-16` EBUSY, `-19` ENODEV, `-22` EINVAL, `-24` EMFILE, `-28` ENOSPC, `-32` EPIPE, `-110` ETIMEDOUT); libc reports it as `-1` with `errno`. User pointers are validated against the process VMA list; string copies are bounded; data copies use SMAP-aware fixup paths. Unknown syscall numbers currently return raw `-1` instead of `-ENOSYS`; this confirmed deviation is tracked by the [compatibility baseline](compatibility.md).
 
 ## Files and Descriptors
 

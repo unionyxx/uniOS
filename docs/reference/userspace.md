@@ -57,7 +57,7 @@ The kernel maps one region per thread (see [Processes — Thread-Local Storage](
 - A *present but malformed* `PT_TLS` (p_filesz over p_memsz, template bytes outside the image, a vaddr leaving the user half, or a non-power-of-two p_align) refuses the exec with a serial line naming the field — absence degrades to the TCB-only install, malformation is a broken image and never silently strips the app's `__thread` storage.
 - `pthread_self` loads `fs:0` and returns the TCB `tid` field — no syscall — valid in every thread by the always-TCB invariant.
 
-Limits: no `pthread_key_*` (thread-specific data) and no per-thread `errno` — both deliberately absent until a consumer exists; the raw-negative-error convention covers callers today.
+Limits: no `pthread_key_*` (thread-specific data). `errno` is per-thread, backed by static TLS in `src/usr/libc/errno.c`; failed libc calls return `-1` and store the positive error there, while raw syscalls retain the negative-error convention.
 
 ## libgui
 
@@ -110,7 +110,7 @@ Per `meson.build`:
 
 - `crt0` is assembled from `crt0.asm` (NASM elf64).
 - `libc`, `libgui`, `libapp`, and `libmedia` are static libraries built freestanding (`-fno-exceptions -fno-rtti -mno-red-zone`, no stack protector, no PIE).
-- The `app_sources` map lists each app directory; sources are globbed at setup time. Apps link `crt0 + libc` (`shell`, `init`, `threadtest`) or `crt0 + libc + libapp + libgui` (everything else) with `--whole-archive` through `ld.lld` and `user.ld`. `libmedia` is linked after `--no-whole-archive` for apps that need it (currently `files`, `imageviewer`, `shell`, and `threadtest`), so only referenced codec objects are pulled in.
+- The `app_sources` map lists each app directory; sources are globbed at setup time. Apps link `crt0 + libc` (`shell`, `init`, `threadtest`, `timesync`, `posixtest`) or `crt0 + libc + libapp + libgui` (everything else) with `--whole-archive` through `ld.lld` and `user.ld`. `libmedia` is linked after `--no-whole-archive` for apps that need it (currently `files`, `imageviewer`, `shell`, `threadtest`, and `musicplayer`), so only referenced codec objects are pulled in.
 - Each app ELF is staged as `/bin/<name>.elf` and packed into `unifs.img`.
 
-Current apps: shell, init, wm, menubar, dock, files, terminal, latitude, preferences, clock, calendar, calculator, imageviewer, threadtest (a debug boot self-test; see [Testing](testing.md)). Adding an app requires a map entry (see [Building and running](build.md)).
+Current apps: shell, init, wm, menubar, dock, files, terminal, latitude, preferences, clock, calendar, calculator, imageviewer, musicplayer, timesync, threadtest (a debug boot self-test), and posixtest (the named [POSIX compatibility baseline](compatibility.md)); see [Testing](testing.md) for both boot self-tests. Adding an app requires a map entry (see [Building and running](build.md)).

@@ -72,6 +72,7 @@ NAV = [
     ]),
     ("Reference", [
         ("Runtime Configuration", "config.md", False),
+        ("POSIX Compatibility", "compatibility.md", False),
         ("Testing", "testing.md", False),
         ("Asset Formats", "formats/README.md", False),
         ("UOIC Icons", "formats/uoic.md", True),

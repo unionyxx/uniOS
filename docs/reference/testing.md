@@ -85,6 +85,12 @@ meson test -C build/debug --suite smoke-net
 
 Timeouts scale with the machine: Linux without KVM access runs under TCG with much larger budgets (CI grants the runner KVM access and falls back to TCG when `/dev/kvm` is unusable). Test boots pass QEMU `-snapshot`, so every suite's writes land in a throwaway overlay and no test boot leaks state into `boot.img`. Disk variants can run concurrently without fighting over the image's write lock; CD/xHCI variants are serialized to avoid starving the guest's wall-clock-sensitive scenarios on small CI hosts.
 
+## POSIX Compatibility Baseline
+
+The same debug boots also launch `/bin/posixtest.elf`, a libc-only app with stable named cases for the first POSIX compatibility matrix. It supports `--list` and `--case <name>` from the shell. Each selected case reports `PASS`, `FAIL`, `XFAIL`, or `XPASS`; a summary and `posixtest baseline=PASS` are required smoke markers. An unexpected case failure or `posixtest baseline=FAIL` fails smoke. XFAILs are limited to confirmed deviations, while an XPASS is fatal so a behavior fix must also promote the stale expected-failure entry. Child waits are bounded and failure paths kill and reap their children.
+
+The current matrix covers errno translation, native system information, process IDs, fork/exec/wait, signal wait status, process groups and sessions, and signal masks, pending signals, and dispositions. It records the confirmed unknown-syscall `ENOSYS` and fork caught-disposition deviations as XFAIL. A baseline pass is not a POSIX completeness claim. See [POSIX Compatibility Baseline](compatibility.md) for the exact cases, current results, and command-line contract.
+
 ## What to Run When
 
 - **Boot / kernel start / display / init changes**: must boot in QEMU (serial + graphical) and pass the smoke suite.

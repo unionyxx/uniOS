@@ -56,6 +56,7 @@ Its process, file, signal, socket, and virtual-memory interfaces run through nat
 
 - [Runtime configuration](config.md) — settings files and keys.
 - [Asset formats](formats/README.md) — `.uoic`, `.uocu`, `.uof`, `.uowp`.
+- [POSIX compatibility baseline](compatibility.md) — named userspace cases and confirmed deviations.
 - [Testing](testing.md) — ktest, smoke suites, SMP validation.
 
 ## Repository Layout

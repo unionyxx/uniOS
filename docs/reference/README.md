@@ -34,6 +34,7 @@ The same markdown files are generated into a styled site by `tools/docs_site.py`
 - [Shell scripting](scripting.md)
 - [Desktop services and apps](apps.md)
 - [Runtime configuration](config.md)
+- [POSIX compatibility baseline](compatibility.md)
 - [Testing](testing.md)
 
 ## Asset Formats

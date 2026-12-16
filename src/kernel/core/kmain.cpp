@@ -590,14 +590,19 @@ static void deferred_boot_services_task()
         net_test->priority = 4;
         scheduler_enqueue_task(net_test);
     }
-    // Debug-only, like the ktest suite: boot the userspace pthread self-test
-    // so every debug run exercises the libc thread stack end to end. Its
-    // serial summary line is the smoke suite's assertion surface.
+    // Debug-only, like the ktest suite: boot the userspace self-tests so every
+    // debug run exercises libc end to end. Their serial summaries are smoke
+    // assertion surfaces; posixtest also documents known POSIX deviations.
     const int64_t threadtest_pid = kernel_exec("/bin/threadtest.elf");
     if (threadtest_pid < 0)
         BOOT_WARN("failed to launch /bin/threadtest.elf");
     else
         BOOT_LOG("/bin/threadtest.elf queued as pid %lu", static_cast<uint64_t>(threadtest_pid));
+    const int64_t posixtest_pid = kernel_exec("/bin/posixtest.elf");
+    if (posixtest_pid < 0)
+        BOOT_WARN("failed to launch /bin/posixtest.elf");
+    else
+        BOOT_LOG("/bin/posixtest.elf queued as pid %lu", static_cast<uint64_t>(posixtest_pid));
 #endif
     mount_removable_volumes();
     boot_timing_log("deferred services ready");

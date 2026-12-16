@@ -121,6 +121,7 @@ Full documentation lives at [unionyxx.github.io/uniOS/wiki](https://unionyxx.git
 - [Architecture](docs/reference/architecture.md)
 - [SMP](docs/reference/smp.md)
 - [Shell scripting](docs/reference/scripting.md)
+- [POSIX compatibility baseline](docs/reference/compatibility.md)
 - [Asset formats](docs/reference/formats/)
 
 ## License

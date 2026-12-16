@@ -1,0 +1,66 @@
+# POSIX Compatibility Baseline
+
+uniOS provides native ELF processes, a freestanding libc subset, and native kernel syscalls. It does not contain a POSIX translation layer and is not POSIX-complete. The compatibility baseline is a small, named set of real-userspace assertions, not a certification suite or a claim that unlisted interfaces work.
+
+The matrix also covers a few native ABI contracts where they underpin the POSIX-shaped interfaces, such as raw syscall errors and `SystemProfile`.
+
+## Running the Baseline
+
+The app is staged as `/bin/posixtest.elf` in every build. Debug boots launch it alongside `/bin/threadtest.elf` from the existing deferred-services path, so the normal QEMU smoke boots include it without another boot. Release users can run it from the shell.
+
+```sh
+/bin/posixtest.elf
+/bin/posixtest.elf --list
+/bin/posixtest.elf --case process.ids
+```
+
+With no arguments, the runner executes every registered case in the stable order shown below. `--list` prints only the case names, one per line. `--case` executes exactly one named case and rejects unknown names with exit status 2.
+
+Every selected case produces one line in this form:
+
+```text
+posixtest case=<name> result=<PASS|FAIL|XFAIL|XPASS> [detail=<reason>] [expectation=<known deviation>]
+```
+
+A summary follows, then one final baseline marker:
+
+```text
+posixtest summary total=<n> pass=<n> fail=<n> xfail=<n> xpass=<n>
+posixtest baseline=PASS
+```
+
+The baseline marker is `FAIL`, and the process exit status is 1, if any unexpected `FAIL` or any `XPASS` occurs. Otherwise the marker is `PASS` and the exit status is 0. A baseline pass therefore means that the recorded matrix is unchanged, not that uniOS is POSIX-conformant.
+
+- **PASS**: a required assertion passed.
+- **FAIL**: a required assertion failed. This is fatal to the baseline.
+- **XFAIL**: an assertion failed in a specifically documented, confirmed deviation. It is visible in the summary but is not fatal.
+- **XPASS**: an XFAIL assertion now passes. This is fatal so a fixed kernel or libc behavior cannot leave a stale expected-failure entry unnoticed. Promote the case to a normal PASS assertion and update this page in the change that fixes the behavior.
+
+All child waits use bounded `WNOHANG` polling. Failure paths kill and reap their children, and the idle child used by the signal-wait case also has its own bounded lifetime.
+
+## Compatibility Matrix
+
+These are the current verified outcomes for this baseline.
+
+| Case | Result | Assertion scope |
+| --- | --- | --- |
+| `abi.errno` | PASS | Failed `read` and `close` calls return `-1` with `EBADF`; opening a missing path reports `ENOENT`. |
+| `abi.native_sysinfo` | PASS | `get_sysinfo` returns terminated strings, the build commit and Meridian identity, nonzero timer and CPU counts, the correct debug flag, and zeroed reserved bytes. |
+| `abi.unknown_syscall_enosys` | XFAIL | An unknown raw syscall number must return `-ENOSYS`. The dispatcher currently returns raw `-1`, which libc would interpret as `EPERM`. |
+| `process.ids` | PASS | The leader has a positive PID with matching PID/TID, a nonnegative distinct parent ID, working signal-0 self lookup, and `ESRCH` for a missing PID. |
+| `process.fork_exec_wait` | PASS | Fork plus exec preserves the parent relationship and supplied argv, and `waitpid` reports the exec'd child's exit status 42. |
+| `process.signal_wait` | PASS | A child killed by `SIGKILL` reports `WIFSIGNALED` and `WTERMSIG == SIGKILL`; a second wait reports `ECHILD`. |
+| `process.groups_sessions` | PASS | Process-group and session IDs survive fork; a non-leader child can create its own session and group, a second `setsid` reports `EPERM`, and missing IDs report `ESRCH`. |
+| `signal.mask_pending_action` | PASS | A blocked `SIGUSR1` stays pending without running its handler, unblocking delivers it once, public `sigaction` queries preserve caught and ignored dispositions, and an ignored `SIGUSR2` is discarded. |
+| `signal.fork_caught_disposition` | XFAIL | Fork must preserve both caught and ignored dispositions. The child currently inherits `SIG_IGN` but sees a caught `SIGUSR1` reset to `SIG_DFL`. |
+
+The normal debug result is therefore 7 PASS, 0 FAIL, 2 XFAIL, and 0 XPASS.
+
+## Confirmed Deviations
+
+The XFAIL entries correspond to observed behavior, not placeholders for unimplemented tests:
+
+1. `src/kernel/core/syscall.cpp` logs an unknown syscall and returns `-1` rather than `-ENOSYS` (`-38`). The assertion continues to require `-ENOSYS`.
+2. `signal_inherit(..., true)` in `src/kernel/sched/signal.cpp` clears caught dispositions during fork. POSIX fork preserves them; only exec resets caught handlers while preserving ignored ones. The assertion checks both sides of that distinction.
+
+No compatibility status should be inferred beyond this table. In particular, passing process-group, session, or signal cases does not imply coverage of every terminal, job-control, threading, realtime-signal, or wait-option rule. Broader userspace stress coverage remains in [Testing](testing.md); the underlying interfaces are described in [Processes](processes.md), [System Calls](syscalls.md), and [Userspace Runtime](userspace.md).

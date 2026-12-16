@@ -367,6 +367,7 @@ app_sources = {
   'musicplayer' : ['src/usr/apps/musicplayer'],
   'timesync' : ['src/usr/timesync'],
   'threadtest' : ['src/usr/threadtest'],
+  'posixtest' : ['src/usr/posixtest'],
 }
 
 user_apps = {}
@@ -387,9 +388,9 @@ foreach app_name, search_roots : app_sources
   endif
   app_files = files(source_paths)
   app_link_with = [crt0, libc]
-  # threadtest is a plain-C boot self-test like the shell; timesync is a
-  # headless libc-only daemon: no GUI stack.
-  if app_name != 'shell' and app_name != 'init' and app_name != 'threadtest' and app_name != 'timesync'
+  # Boot self-tests, the shell, and headless services use only crt0 + libc.
+  libc_only_apps = ['shell', 'init', 'threadtest', 'timesync', 'posixtest']
+  if not libc_only_apps.contains(app_name)
     app_link_with += [libapp, libgui]
   endif
   # Heavy libraries linked without --whole-archive: only translation units
@@ -859,6 +860,9 @@ if qemu.found() and ovmf_code != '' and fs.exists(ovmf_code)
     qemu_smoke_success_args += [
       '--success',
       'ktest suite passed',
+      # XFAILs are recorded baseline deviations; FAIL and XPASS are fatal.
+      '--success',
+      'posixtest baseline=PASS',
     ]
     # The boot-launched /bin/threadtest.elf prints one summary line; its
     # field tokens appear only there (per-scenario log lines use spaces,
@@ -922,6 +926,15 @@ if qemu.found() and ovmf_code != '' and fs.exists(ovmf_code)
   ]
   if build_is_debug
     qemu_smoke_fail_args += [
+      '--fail', 'posixtest baseline=FAIL',
+      '--fail', 'posixtest case=abi.errno result=FAIL',
+      '--fail', 'posixtest case=abi.native_sysinfo result=FAIL',
+      '--fail', 'posixtest case=process.ids result=FAIL',
+      '--fail', 'posixtest case=process.fork_exec_wait result=FAIL',
+      '--fail', 'posixtest case=process.signal_wait result=FAIL',
+      '--fail', 'posixtest case=process.groups_sessions result=FAIL',
+      '--fail', 'posixtest case=signal.mask_pending_action result=FAIL',
+      '--fail', 'result=XPASS',
       '--fail', 'create=FAIL',
       '--fail', 'mutex=FAIL',
       '--fail', 'cond=FAIL',
