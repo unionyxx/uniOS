@@ -70,9 +70,11 @@ static bool vfs_is_same_file(const VNode *a, const VNode *b)
 }
 
 // Scans every fd table for another open vnode naming the same file. The
-// process list and the fd tables are only stable under the scheduler lock:
-// an unlocked walk raced process teardown and followed freed memory.
-static VNode *vfs_find_open_vnode_for(const VNode *like_node)
+// scheduler lock keeps the process and fd-table pointers stable; each table's
+// own lock keeps its File and VNode alive across the identity check. Boolean
+// callers need no reference. A caller keeping the returned alternate asks for
+// a reference here, while the table lock still guarantees its lifetime.
+static VNode *vfs_find_open_vnode_for(const VNode *like_node, bool take_ref = false)
 {
     const uint64_t sched_flags = scheduler_big_lock_irqsave();
     Process *start = scheduler_get_process_list();
@@ -80,22 +82,23 @@ static VNode *vfs_find_open_vnode_for(const VNode *like_node)
     if (start) {
         Process *curr = start;
         do {
-            // Exited-but-unreaped zombies sit on the list with fdtab already
-            // released (process_release_private_fds nulls it); they hold no
-            // descriptors, so skip them instead of dereferencing null.
-            if (!curr->fdtab) {
+            FdTable *table = curr->fdtab;
+            if (!table) {
                 curr = curr->next;
                 continue;
             }
+            const uint64_t fd_flags = spinlock_acquire_irqsave(&table->lock);
             for (int i = 0; i < MAX_OPEN_FILES; i++) {
-                if (curr->fdtab->fds[i].file && curr->fdtab->fds[i].file->vnode) {
-                    VNode *other = curr->fdtab->fds[i].file->vnode;
-                    if (other != like_node && other->ref_count > 0 && vfs_is_same_file(other, like_node)) {
-                        result = other;
-                        break;
-                    }
+                File *file = table->fds[i].file;
+                VNode *other = file ? file->vnode : nullptr;
+                if (other && other != like_node && other->ref_count > 0 && vfs_is_same_file(other, like_node)) {
+                    if (take_ref)
+                        __sync_fetch_and_add(&other->ref_count, 1);
+                    result = other;
+                    break;
                 }
             }
+            spinlock_release_irqrestore(&table->lock, fd_flags);
             if (result)
                 break;
             curr = curr->next;
@@ -357,10 +360,7 @@ void pc_purge_vnode(VNode *node)
     if (!node || (node->ops != &fat32_file_ops && node->ops != &unifs_file_ops))
         return;
 
-    VNode *alternate = vfs_find_open_vnode_for(node);
-    if (alternate) {
-        __sync_fetch_and_add(&alternate->ref_count, 1);
-    }
+    VNode *alternate = vfs_find_open_vnode_for(node, true);
 
     VNode *dropped[MAX_CACHE_PAGES];
     size_t dropped_count = 0;
@@ -1111,20 +1111,20 @@ static void vfs_sync_file_size_locked(VNode *like_node, uint64_t new_size)
     if (start) {
         Process *curr = start;
         do {
-            // Exited-but-unreaped zombies hold no descriptors (fdtab is null).
-            if (!curr->fdtab) {
+            FdTable *table = curr->fdtab;
+            if (!table) {
                 curr = curr->next;
                 continue;
             }
+            const uint64_t fd_flags = spinlock_acquire_irqsave(&table->lock);
             for (int i = 0; i < MAX_OPEN_FILES; i++) {
-                File *other_file = curr->fdtab->fds[i].file;
-                if (!other_file || !other_file->vnode)
-                    continue;
-                VNode *other = other_file->vnode;
-                if (other != like_node && other->ref_count > 0 && vfs_is_same_file(other, like_node)) {
+                File *other_file = table->fds[i].file;
+                VNode *other = other_file ? other_file->vnode : nullptr;
+                if (other && other != like_node && other->ref_count > 0 && vfs_is_same_file(other, like_node)) {
                     other->size = new_size;
                 }
             }
+            spinlock_release_irqrestore(&table->lock, fd_flags);
             curr = curr->next;
         } while (curr != start);
     }

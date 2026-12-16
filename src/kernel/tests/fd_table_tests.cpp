@@ -4,6 +4,7 @@
 #include <kernel/mm/vmm.h>
 #include <kernel/process.h>
 #include <kernel/scheduler.h>
+#include <kernel/signal.h>
 #include <kernel/sync/futex.h>
 #include <kernel/syscall.h>
 #include <libk/kstring.h>
@@ -174,4 +175,95 @@ KTEST(fd_table_thread_create_shares_parent_table)
 
     free(stack);
     parent->page_table = orig_page_table;
+}
+
+static volatile bool g_fd_stress_done;
+static volatile int g_fd_stress_fd = -1;
+
+static void fd_close_stress_worker()
+{
+    for (int i = 0; i < 4000; i++) {
+        const int fd = vfs_open("/etc/system.conf", O_RDONLY);
+        if (fd >= 0)
+            (void)vfs_close(fd);
+        if ((i & 15) == 0)
+            scheduler_yield();
+    }
+    g_fd_stress_fd = vfs_open("/etc/system.conf", O_RDONLY);
+    g_fd_stress_done = true;
+    for (;;)
+        scheduler_yield();
+}
+
+KTEST(fd_table_concurrent_close_scan)
+{
+    Process *parent = process_get_current();
+    KTEST_EXPECT(parent != nullptr);
+    if (!parent)
+        return;
+    uint64_t *orig_page_table = parent->page_table;
+    if (!parent->page_table)
+        parent->page_table = vmm_get_kernel_pml4();
+
+    g_fd_stress_done = false;
+    g_fd_stress_fd = -1;
+    SyscallFrame frame = {};
+    frame.cs = 0x08;
+    frame.ss = 0x10;
+    frame.rflags = 0x202;
+    void *stack = malloc(KERNEL_STACK_SIZE);
+    KTEST_EXPECT(stack != nullptr);
+    if (!stack) {
+        parent->page_table = orig_page_table;
+        return;
+    }
+
+    void *stack_top = reinterpret_cast<void *>(reinterpret_cast<uintptr_t>(stack) + KERNEL_STACK_SIZE);
+    const int64_t tid = sys_thread_create(fd_close_stress_worker, nullptr, stack_top, &frame);
+    KTEST_EXPECT(tid > 0);
+    if (tid <= 0) {
+        free(stack);
+        parent->page_table = orig_page_table;
+        return;
+    }
+
+    for (int i = 0; i < 4000; i++) {
+        (void)is_file_open("/etc/system.conf");
+        if ((i & 15) == 0)
+            scheduler_yield();
+    }
+    for (int i = 0; i < 20000 && !g_fd_stress_done; i++)
+        scheduler_yield();
+
+    const bool finished = g_fd_stress_done;
+    const bool still_open = g_fd_stress_fd >= 0 && is_file_open("/etc/system.conf");
+    if (g_fd_stress_fd >= 0)
+        (void)vfs_close(g_fd_stress_fd);
+    if (!finished) {
+        Process *worker = process_find_by_pid(static_cast<uint64_t>(tid));
+        if (worker)
+            signal_send(worker, SIGKILL);
+    }
+    Process *worker = process_find_by_pid(static_cast<uint64_t>(tid));
+    const uint64_t reap_flags = interrupts_save_disable();
+    if (worker) {
+        scheduler_remove_from_ready_queue(worker);
+        worker->state = ProcessState_Zombie;
+        if (worker->tls_lo != 0) {
+            (void)munmap_process_range(worker, worker->tls_lo, worker->tls_len);
+            worker->tls_lo = 0;
+            worker->tls_len = 0;
+        }
+        worker->vmalist = nullptr;
+        worker->page_table = nullptr;
+    }
+    int32_t status = 0;
+    const int64_t reaped = process_waitpid(tid, &status, 0);
+    interrupts_restore(reap_flags);
+    free(stack);
+    parent->page_table = orig_page_table;
+
+    KTEST_EXPECT(finished);
+    KTEST_EXPECT(still_open);
+    KTEST_EXPECT_EQ(reaped, tid);
 }

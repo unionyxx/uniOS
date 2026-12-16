@@ -21,7 +21,7 @@ Uid-only model: uid 0 bypasses checks; otherwise owner bits apply when the uid m
 - `O_APPEND` anchors every write at the current EOF.
 - Descriptors: 128 per process, allocation starts at fd 3.
 
-Reads and writes snapshot the descriptor and pin the vnode under the fd lock. Regular files on uniFS and FAT32 go through the page cache; pipes and memfds call their ops directly. Growing writes update the vnode size and propagate it to other open vnodes of the same file.
+Reads and writes snapshot the descriptor and pin the vnode under the fd lock. Regular files on uniFS and FAT32 go through the page cache; pipes and memfds call their ops directly. Growing writes update the vnode size and propagate it to other open vnodes of the same file. Cross-process scans hold the scheduler lock to keep process/fd-table pointers stable and each fd-table lock while reading a `File` or taking a vnode reference. Process exit detaches its table under the scheduler lock and releases it only afterward, so close/reopen activity on another CPU cannot turn these scans into use-after-free.
 
 ## Page Cache
 

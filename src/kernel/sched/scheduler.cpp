@@ -516,8 +516,16 @@ static void process_release_private_fds(Process *proc)
 {
     if (!proc)
         return;
+    // VFS walks the process list under g_sched_lock and then pins each table
+    // under its own lock. Detach under the same outer lock so that walk can
+    // never follow a freed table; the release itself may close vnodes and must
+    // run only after the scheduler lock is dropped.
+    const uint64_t flags = interrupts_save_disable();
+    spinlock_acquire(&g_sched_lock);
     FdTable *t = proc->fdtab;
     proc->fdtab = nullptr;
+    spinlock_release(&g_sched_lock);
+    interrupts_restore(flags);
     fd_table_release(t);
 }
 
