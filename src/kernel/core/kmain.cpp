@@ -27,6 +27,7 @@
 #include <kernel/fs/fat32.h>
 #include <kernel/fs/partition.h>
 #include <kernel/fs/unifs.h>
+#include <kernel/fs/unixfs.h>
 #include <kernel/fs/vfs.h>
 #include <kernel/fs/volume.h>
 #include <kernel/ktest.h>
@@ -757,6 +758,8 @@ extern "C" [[gnu::target("no-sse")]] void _start(BootInfo *boot_info)
     }
     if (devfs_init() != 0)
         BOOT_ERROR("devfs: failed to mount /dev or /dev/pts");
+    if (unixfs_init() != 0)
+        BOOT_ERROR("unixfs: failed to mount /tmp");
 
     const bool data_mount_ready = ensure_directory("/data");
     g_vol_mount_ready = ensure_directory("/vol");

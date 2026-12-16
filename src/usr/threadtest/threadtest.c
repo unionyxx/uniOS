@@ -8,6 +8,7 @@
 // The exec scenario re-executes this binary with an argument vector; the new
 // image checks what it was started with and reports through its exit status.
 
+#include <dirent.h>
 #include <elf.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -2472,6 +2473,44 @@ static socklen_t unix_abstract_address(struct sockaddr_un *address, const char *
     return (socklen_t)(sizeof(address->sun_family) + len + 1);
 }
 
+static socklen_t unix_path_address(struct sockaddr_un *address, const char *path)
+{
+    memset(address, 0, sizeof(*address));
+    address->sun_family = AF_UNIX;
+    const size_t len = strlen(path);
+    memcpy(address->sun_path, path, len + 1);
+    return (socklen_t)(sizeof(address->sun_family) + len + 1);
+}
+
+static bool unix_directory_has_socket(const char *name, ino_t ino)
+{
+    int fd = open("/tmp", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (fd < 0)
+        return false;
+    bool found = false;
+    char buffer[4096];
+    while (!found) {
+        ssize_t bytes = getdents64(fd, buffer, sizeof(buffer));
+        if (bytes <= 0)
+            break;
+        size_t offset = 0;
+        while (offset + offsetof(struct dirent, d_name) < (size_t)bytes) {
+            struct dirent *entry = (struct dirent *)(buffer + offset);
+            if (entry->d_reclen < offsetof(struct dirent, d_name) + 1 || offset + entry->d_reclen > (size_t)bytes)
+                break;
+            if (entry->d_type == DT_SOCK && entry->d_ino == ino && strcmp(entry->d_name, name) == 0) {
+                found = true;
+                break;
+            }
+            offset += entry->d_reclen;
+        }
+    }
+    close(fd);
+    return found;
+}
+
+static bool scenario_unix_pathname(void);
+
 static bool scenario_unix(void)
 {
     int server = -1, client = -1, accepted = -1, memfd = -1, received = -1;
@@ -2572,7 +2611,13 @@ static bool scenario_unix(void)
     socklen_t option_len = sizeof(domain);
     if (getsockopt(client, SOL_SOCKET, SO_DOMAIN, &domain, &option_len) != 0 || domain != AF_UNIX)
         goto out;
-    ok = true;
+    close(accepted);
+    accepted = -1;
+    close(client);
+    client = -1;
+    close(server);
+    server = -1;
+    ok = scenario_unix_pathname();
 
 out:
     if (received >= 0)
@@ -2585,6 +2630,157 @@ out:
         close(client);
     if (server >= 0)
         close(server);
+    return ok;
+}
+
+static bool scenario_unix_pathname(void)
+{
+    static const char stream_path[] = "/tmp/threadtest-unix-stream.sock";
+    static const char dgram_path[] = "/tmp/threadtest-unix-dgram.sock";
+    int server = -1, client = -1, probe = -1, accepted = -1, rebind = -1;
+    int dgram_server = -1, dgram_client = -1, sender = -1, stale = -1;
+    bool restore_cwd = false;
+    bool ok = false;
+    char saved_cwd[256];
+    struct sockaddr_un address;
+    struct stat named_stat;
+    struct stat descriptor_stat;
+    char data[8] = {0};
+    unlink(stream_path);
+    unlink(dgram_path);
+
+    server = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0);
+    client = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0);
+    probe = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0);
+    socklen_t address_len = unix_path_address(&address, stream_path);
+    if (server < 0 || client < 0 || probe < 0 || bind(server, (struct sockaddr *)&address, address_len) != 0)
+        goto out;
+    errno = 0;
+    if (bind(client, (struct sockaddr *)&address, address_len) != -1 || errno != EADDRINUSE)
+        goto out;
+    if (stat(stream_path, &named_stat) != 0 || !S_ISSOCK(named_stat.st_mode) || fstat(server, &descriptor_stat) != 0 ||
+        named_stat.st_ino == descriptor_stat.st_ino ||
+        !unix_directory_has_socket("threadtest-unix-stream.sock", named_stat.st_ino))
+        goto out;
+    errno = 0;
+    int named_fd = open(stream_path, O_RDONLY | O_CLOEXEC);
+    if (named_fd >= 0) {
+        close(named_fd);
+        goto out;
+    }
+    if (errno != ENXIO || listen(server, 2) != 0)
+        goto out;
+
+    /* Resolve the client name relative to the process cwd, not the root. */
+    if (!getcwd(saved_cwd, sizeof(saved_cwd)) || chdir("/tmp") != 0)
+        goto out;
+    restore_cwd = true;
+    struct sockaddr_un relative;
+    socklen_t relative_len = unix_path_address(&relative, "threadtest-unix-stream.sock");
+    int connect_rc = connect(client, (struct sockaddr *)&relative, relative_len);
+    if (chdir(saved_cwd) != 0)
+        goto out;
+    restore_cwd = false;
+    if (connect_rc != 0 || send(client, "abc", 3, 0) != 3)
+        goto out;
+    accepted = accept(server, NULL, NULL);
+    if (accepted < 0 || unlink(stream_path) != 0 || recv(accepted, data, 3, 0) != 3 || memcmp(data, "abc", 3) != 0)
+        goto out;
+    errno = 0;
+    if (connect(probe, (struct sockaddr *)&address, address_len) != -1 || errno != ENOENT)
+        goto out;
+
+    /* The old listener remains open while a new socket takes the freed name. */
+    rebind = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0);
+    if (rebind < 0 || bind(rebind, (struct sockaddr *)&address, address_len) != 0)
+        goto out;
+    close(server);
+    server = -1;
+    if (send(accepted, "z", 1, 0) != 1 || recv(client, data, 1, 0) != 1 || data[0] != 'z')
+        goto out;
+    close(accepted);
+    accepted = -1;
+    close(client);
+    client = -1;
+
+    /* Closing the new bound socket leaves a stale pathname until unlink. */
+    close(rebind);
+    rebind = -1;
+    errno = 0;
+    if (stat(stream_path, &named_stat) != 0 || !S_ISSOCK(named_stat.st_mode) ||
+        connect(probe, (struct sockaddr *)&address, address_len) != -1 || errno != ECONNREFUSED)
+        goto out;
+    errno = 0;
+    if (bind(probe, (struct sockaddr *)&address, address_len) != -1 || errno != EADDRINUSE ||
+        unlink(stream_path) != 0 || bind(probe, (struct sockaddr *)&address, address_len) != 0)
+        goto out;
+    close(probe);
+    probe = -1;
+    if (unlink(stream_path) != 0)
+        goto out;
+
+    /* Datagrams use the same named vnodes for both connect and sendto. */
+    dgram_server = socket(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK, 0);
+    dgram_client = socket(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK, 0);
+    sender = socket(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK, 0);
+    address_len = unix_path_address(&address, dgram_path);
+    if (dgram_server < 0 || dgram_client < 0 || sender < 0 ||
+        bind(dgram_server, (struct sockaddr *)&address, address_len) != 0 ||
+        connect(dgram_client, (struct sockaddr *)&address, address_len) != 0 || send(dgram_client, "one", 3, 0) != 3 ||
+        sendto(sender, "x", 1, 0, (struct sockaddr *)&address, address_len) != 1 ||
+        recv(dgram_server, data, sizeof(data), 0) != 3 || memcmp(data, "one", 3) != 0 ||
+        recv(dgram_server, data, sizeof(data), 0) != 1 || data[0] != 'x')
+        goto out;
+    if (unlink(dgram_path) != 0 || send(dgram_client, "ok", 2, 0) != 2 ||
+        recv(dgram_server, data, sizeof(data), 0) != 2 || memcmp(data, "ok", 2) != 0)
+        goto out;
+    errno = 0;
+    if (sendto(sender, "m", 1, 0, (struct sockaddr *)&address, address_len) != -1 || errno != ENOENT)
+        goto out;
+
+    stale = socket(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK, 0);
+    if (stale < 0 || bind(stale, (struct sockaddr *)&address, address_len) != 0)
+        goto out;
+    close(stale);
+    stale = -1;
+    errno = 0;
+    if (sendto(sender, "s", 1, 0, (struct sockaddr *)&address, address_len) != -1 || errno != ECONNREFUSED ||
+        unlink(dgram_path) != 0)
+        goto out;
+    rebind = socket(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK, 0);
+    if (rebind < 0 || bind(rebind, (struct sockaddr *)&address, address_len) != 0)
+        goto out;
+    close(rebind);
+    rebind = -1;
+    if (unlink(dgram_path) != 0)
+        goto out;
+    ok = true;
+
+out:
+    if (restore_cwd)
+        chdir(saved_cwd);
+    if (stale >= 0)
+        close(stale);
+    if (sender >= 0)
+        close(sender);
+    if (dgram_client >= 0)
+        close(dgram_client);
+    if (dgram_server >= 0)
+        close(dgram_server);
+    if (rebind >= 0)
+        close(rebind);
+    if (accepted >= 0)
+        close(accepted);
+    if (probe >= 0)
+        close(probe);
+    if (client >= 0)
+        close(client);
+    if (server >= 0)
+        close(server);
+    unlink(stream_path);
+    unlink(dgram_path);
+    if (!ok)
+        LOG_ERROR(LOG_SCOPE, "scenario unix: pathname checks failed, errno %d", errno);
     return ok;
 }
 

@@ -39,6 +39,8 @@ struct SocketState
                                      bool cloexec, SocketState **state_out);
 
 [[nodiscard]] UnixSocket *unix_socket_create(int type);
+void unix_socket_ref(UnixSocket *socket);
+void unix_socket_unref(UnixSocket *socket);
 void unix_socket_close(UnixSocket *socket);
 [[nodiscard]] int64_t unix_bind(SocketState *state, const struct sockaddr *addr, socklen_t len);
 [[nodiscard]] int64_t unix_connect(SocketState *state, const struct sockaddr *addr, socklen_t len, bool nonblock);

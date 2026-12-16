@@ -38,6 +38,7 @@ struct VNodeOps
     int (*truncate)(struct VNode *node, uint64_t size);
     int (*sync)(struct VNode *node);
     void (*close)(struct VNode *node);
+    int (*create_socket)(struct VNode *dir, const char *name, void *socket);
 };
 
 struct VNode
@@ -145,6 +146,7 @@ int vfs_file_poll(File *file, uint32_t events, uint32_t *revents);
 // ---- Path operations ------------------------------------------------------
 int vfs_stat(const char *path, struct stat *out);
 int vfs_mkdir(const char *path, mode_t mode);
+int vfs_create_socket(const char *path, mode_t mode, void *socket);
 int vfs_unlink(const char *path);
 int vfs_rmdir(const char *path);
 int vfs_rename(const char *oldpath, const char *newpath);

@@ -1,5 +1,7 @@
 // Local stream and datagram sockets. The syscall layer supplies kernel
 // buffers; this file owns addresses, bounded queues and SCM_RIGHTS references.
+#include <kernel/fs/unixfs.h>
+#include <kernel/fs/vfs.h>
 #include <kernel/mm/heap.h>
 #include <kernel/process.h>
 #include <kernel/scheduler.h>
@@ -358,21 +360,83 @@ char hex_digit(unsigned value)
     return -EADDRINUSE;
 }
 
-[[nodiscard]] UnixSocket *address_resolve(const UnixAddress &address)
+[[nodiscard]] int64_t address_resolve(const UnixAddress &address, UnixSocket **out)
 {
-    if (address.kind != AddressKind::Abstract)
-        return nullptr;
-    const uint64_t flags = spinlock_acquire_irqsave(&g_namespace_lock);
-    for (UnixBinding *binding = g_abstract_bindings; binding; binding = binding->next) {
-        if (!address_equal(binding->address, address))
-            continue;
-        UnixSocket *socket = binding->socket;
-        socket_ref(socket);
+    *out = nullptr;
+    if (address.kind == AddressKind::Abstract) {
+        const uint64_t flags = spinlock_acquire_irqsave(&g_namespace_lock);
+        for (UnixBinding *binding = g_abstract_bindings; binding; binding = binding->next) {
+            if (!address_equal(binding->address, address))
+                continue;
+            UnixSocket *socket = binding->socket;
+            socket_ref(socket);
+            spinlock_release_irqrestore(&g_namespace_lock, flags);
+            *out = socket;
+            return 0;
+        }
         spinlock_release_irqrestore(&g_namespace_lock, flags);
-        return socket;
+        return -ECONNREFUSED;
     }
-    spinlock_release_irqrestore(&g_namespace_lock, flags);
-    return nullptr;
+    if (address.kind != AddressKind::Pathname)
+        return -ECONNREFUSED;
+
+    Process *process = process_get_current();
+    char cwd[256] = {'/', '\0'};
+    if (process) {
+        const uint64_t flags = spinlock_acquire_irqsave(&process->cwd_lock);
+        kstring::memcpy(cwd, process->cwd, sizeof(cwd));
+        cwd[sizeof(cwd) - 1] = '\0';
+        spinlock_release_irqrestore(&process->cwd_lock, flags);
+    }
+    char resolved[512];
+    vfs_resolve_relative_path(cwd, address.path, resolved);
+
+    int err = 0;
+    VNode *node = vfs_lookup_vnode_ex(resolved, &err);
+    if (!node)
+        return -err;
+    if ((node->mode & S_IFMT) != S_IFSOCK) {
+        vfs_close_vnode(node);
+        return -ENOTSOCK;
+    }
+    if (!vfs_check_permission(node, 2)) {
+        vfs_close_vnode(node);
+        return -EACCES;
+    }
+    UnixSocket *socket = unixfs_socket_from_vnode(node);
+    vfs_close_vnode(node);
+    if (!socket)
+        return -ENOTSOCK;
+    *out = socket;
+    return 0;
+}
+
+[[nodiscard]] int64_t pathname_bind(UnixSocket *socket, const UnixAddress &address)
+{
+    uint64_t flags = spinlock_acquire_irqsave(&socket->lock);
+    if (socket->closed || socket->local.kind != AddressKind::Unnamed) {
+        const int64_t result = socket->closed ? -ECONNREFUSED : -EINVAL;
+        spinlock_release_irqrestore(&socket->lock, flags);
+        return result;
+    }
+    spinlock_release_irqrestore(&socket->lock, flags);
+
+    // VFS lookup and filesystem callbacks allocate and take their own locks;
+    // never nest them inside the socket's state lock.
+    const int result = vfs_create_socket(address.path, 0777, socket);
+    if (result != 0)
+        return result;
+
+    flags = spinlock_acquire_irqsave(&socket->lock);
+    const bool closed = socket->closed;
+    if (closed || socket->local.kind != AddressKind::Unnamed) {
+        spinlock_release_irqrestore(&socket->lock, flags);
+        vfs_unlink(address.path);
+        return closed ? -ECONNREFUSED : -EINVAL;
+    }
+    socket->local = address;
+    spinlock_release_irqrestore(&socket->lock, flags);
+    return 0;
 }
 
 void close_resources(UnixSocket *socket)
@@ -729,6 +793,16 @@ void rights_duplicate(UnixMessage *message, File **rights)
 
 } // namespace
 
+void unix_socket_ref(UnixSocket *socket)
+{
+    socket_ref(socket);
+}
+
+void unix_socket_unref(UnixSocket *socket)
+{
+    socket_unref(socket);
+}
+
 [[nodiscard]] UnixSocket *unix_socket_create(int type)
 {
     auto *socket = static_cast<UnixSocket *>(malloc(sizeof(UnixSocket)));
@@ -769,7 +843,7 @@ void unix_socket_close(UnixSocket *socket)
     if (address.kind == AddressKind::Unnamed)
         return -EINVAL;
     if (address.kind == AddressKind::Pathname)
-        return -EOPNOTSUPP; // pathname socketfs is added below the abstract backend
+        return pathname_bind(state->unix, address);
     return abstract_bind(state->unix, address);
 }
 
@@ -815,9 +889,10 @@ void unix_socket_close(UnixSocket *socket)
         return parsed;
 
     if (state->type == SOCK_DGRAM) {
-        UnixSocket *target = address_resolve(address);
-        if (!target)
-            return -ECONNREFUSED;
+        UnixSocket *target = nullptr;
+        const int64_t resolved = address_resolve(address, &target);
+        if (resolved < 0)
+            return resolved;
         UnixQueue *destination = nullptr;
         const int64_t found = destination_queue(target, SOCK_DGRAM, &destination);
         socket_unref(target);
@@ -850,9 +925,10 @@ void unix_socket_close(UnixSocket *socket)
         return -EOPNOTSUPP;
     if (socket->connected || socket->listening)
         return socket->connected ? -EISCONN : -EINVAL;
-    UnixSocket *listener = address_resolve(address);
-    if (!listener)
-        return -ECONNREFUSED;
+    UnixSocket *listener = nullptr;
+    const int64_t resolved = address_resolve(address, &listener);
+    if (resolved < 0)
+        return resolved;
     if (listener == socket || listener->type != SOCK_STREAM) {
         socket_unref(listener);
         return -ECONNREFUSED;
@@ -1057,10 +1133,11 @@ void unix_socket_close(UnixSocket *socket)
             rights_release(rights, rights_count);
             return parsed;
         }
-        UnixSocket *target = address_resolve(address);
-        if (!target) {
+        UnixSocket *target = nullptr;
+        const int64_t resolved = address_resolve(address, &target);
+        if (resolved < 0) {
             rights_release(rights, rights_count);
-            return -ECONNREFUSED;
+            return resolved;
         }
         const int64_t found = destination_queue(target, SOCK_DGRAM, &destination);
         socket_unref(target);

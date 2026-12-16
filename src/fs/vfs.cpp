@@ -1632,6 +1632,8 @@ int vfs_open(const char *path, int flags, mode_t mode)
     int result = 0;
     if (!created && (flags & O_CREAT) && (flags & O_EXCL)) {
         result = -EEXIST;
+    } else if ((node->mode & S_IFMT) == S_IFSOCK) {
+        result = -ENXIO;
     } else if (!vfs_check_permission(node, (access == O_RDONLY) ? 4 : (access == O_WRONLY ? 2 : 6))) {
         result = -EACCES;
     } else if (node->is_dir && write_like) {
@@ -1708,6 +1710,73 @@ int vfs_mkdir(const char *path, mode_t mode)
     return err;
 }
 
+int vfs_create_socket(const char *path, mode_t mode, void *socket)
+{
+    if (!path || !socket)
+        return -EINVAL;
+
+    char resolved[512];
+    vfs_resolve(path, resolved);
+    char parent_path[512];
+    kstring::strncpy(parent_path, resolved, 511);
+    parent_path[511] = '\0';
+
+    const char *lookup_path = nullptr;
+    const char *name = nullptr;
+    int err = vfs_split_parent(parent_path, &lookup_path, &name);
+    if (err)
+        return err;
+
+    VNode *parent = vfs_lookup_vnode_ex(lookup_path, &err);
+    if (!parent)
+        return -err;
+    if (!parent->is_dir) {
+        vfs_close_vnode(parent);
+        return -ENOTDIR;
+    }
+    if (!vfs_check_permission(parent, 3)) {
+        vfs_close_vnode(parent);
+        return -EACCES;
+    }
+
+    VNode *node = parent->ops->lookup ? parent->ops->lookup(parent, name) : nullptr;
+    if (node) {
+        vfs_close_vnode(node);
+        vfs_close_vnode(parent);
+        return -EADDRINUSE;
+    }
+    if (!parent->ops->create_socket) {
+        vfs_close_vnode(parent);
+        return -EOPNOTSUPP;
+    }
+
+    err = parent->ops->create_socket(parent, name, socket);
+    if (err == 0) {
+        node = parent->ops->lookup ? parent->ops->lookup(parent, name) : nullptr;
+        if (!node) {
+            if (parent->ops->unlink)
+                parent->ops->unlink(parent, name);
+            err = -EIO;
+        }
+    }
+    if (err != 0) {
+        vfs_close_vnode(parent);
+        return err;
+    }
+
+    Process *p = process_get_current();
+    mode_t permissions = mode & 07777u;
+    if (p) {
+        node->uid = p->uid;
+        node->gid = p->gid;
+        permissions &= ~p->umask;
+    }
+    node->mode = S_IFSOCK | permissions;
+    vfs_close_vnode(node);
+    vfs_close_vnode(parent);
+    return 0;
+}
+
 int vfs_unlink(const char *path)
 {
     if (!path || path[0] == '\0')
@@ -1724,14 +1793,16 @@ int vfs_unlink(const char *path)
     if (!target)
         return -err;
     const bool is_dir = target->is_dir;
+    const bool is_socket = (target->mode & S_IFMT) == S_IFSOCK;
     vfs_close_vnode(target);
     if (is_dir)
         return -EISDIR;
 
     // Refuse to delete a file that is still open: the filesystems would free
     // its clusters while dirty cache pages (or the open fd) keep writing to
-    // them, corrupting whatever gets those clusters next.
-    if (is_file_open(resolved))
+    // them, corrupting whatever gets those clusters next. Socket descriptors
+    // own distinct vnodes, so unlinking a socket name is safe while it listens.
+    if (!is_socket && is_file_open(resolved))
         return -EBUSY;
 
     char parent_path[512];

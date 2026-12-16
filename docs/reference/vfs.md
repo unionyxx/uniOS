@@ -5,7 +5,7 @@ The virtual filesystem switch lives in `src/fs/vfs.cpp`. Device files live in de
 ## Core Objects
 
 - `VNode`: inode id, size, uid, mode, is_dir, ops table, filesystem data, and a volatile refcount.
-- `VNodeOps`: read, write, readdir, poll, ioctl, lookup, create, mkdir, unlink, rename, truncate, sync, close.
+- `VNodeOps`: read, write, readdir, poll, ioctl, lookup, create, mkdir, unlink, rename, truncate, sync, close, create_socket.
 - `Mount`: path (64 chars), root vnode, flags, linked list. Mount lookup picks the **longest matching path prefix**.
 
 Path resolution merges relative paths against the process cwd, normalizes `.`/`..` (up to 256 segments), and walks segments through `ops->lookup` with refcounting at each hop.
@@ -36,11 +36,15 @@ A fixed table of 512 entries, one 4 KiB page each, with last-access accounting f
 
 ## Links, Deletes, Renames
 
-- `unlink` refuses files that are currently open (identity compared by file, not pointer).
+- `unlink` refuses regular files that are currently open (identity compared by file, not pointer). Socket names use independent listener state and can be unlinked while open.
 - `rmdir` requires an empty directory.
 - `rename` requires both parents on the same filesystem ops table and write permission.
 
 `SYS_LSEEK` repositions a descriptor offset (`SEEK_SET/CUR/END`); it re-checks the fd table under the fd lock and returns `-9` EBADF for a reused/closed fd, `-22` EINVAL for a negative result or bad whence, and `-29` ESPIPE for pipes, sockets, and character devices. `SYS_IOCTL` dispatches to the vnode's ioctl op and returns `-25` ENOTTY when the device has none.
+
+## Unix Socket Filesystem
+
+An ephemeral in-memory socket filesystem (`src/fs/unixfs.cpp`) mounts at `/tmp`. AF_UNIX pathname binding uses `create_socket` to produce real `S_IFSOCK` vnodes and `DT_SOCK` directory entries with normal ownership, mode, and permission checks. A named vnode owns a reference to its Unix socket but is distinct from the listener's descriptor vnode, so `stat` and directory iteration report the name while ordinary `open` returns `ENXIO`. Closing the listener leaves a stale name that refuses new connections; unlink drops the name and its socket reference while accepted and in-flight connections continue. Filesystems without `create_socket` return `EOPNOTSUPP`.
 
 ## Pipes
 

@@ -4,6 +4,7 @@
 #include <kernel/process.h>
 #include <libk/kstring.h>
 #include <sys/un.h>
+#include <uapi/dirent.h>
 #include <uapi/errno.h>
 #include <uapi/fcntl.h>
 
@@ -18,6 +19,49 @@ socklen_t abstract_address(sockaddr_un *address, const char *name)
     const size_t len = kstring::strlen(name);
     kstring::memcpy(address->sun_path + 1, name, len);
     return static_cast<socklen_t>(sizeof(sa_family_t) + len + 1);
+}
+
+socklen_t pathname_address(sockaddr_un *address, const char *path)
+{
+    kstring::zero_memory(address, sizeof(*address));
+    address->sun_family = AF_UNIX;
+    const size_t len = kstring::strlen(path);
+    kstring::memcpy(address->sun_path, path, len + 1);
+    return static_cast<socklen_t>(sizeof(sa_family_t) + len + 1);
+}
+
+bool directory_has_socket(const char *name, uint64_t ino)
+{
+    const int fd = vfs_open("/tmp", O_RDONLY | O_DIRECTORY);
+    if (fd < 0)
+        return false;
+    File *file = fd_get(fd);
+    if (!file) {
+        vfs_close(fd);
+        return false;
+    }
+
+    bool found = false;
+    uint8_t buffer[4096];
+    while (!found) {
+        const int64_t bytes = vfs_file_getdents(file, buffer, sizeof(buffer));
+        if (bytes <= 0)
+            break;
+        size_t offset = 0;
+        while (offset + offsetof(dirent, d_name) < static_cast<size_t>(bytes)) {
+            auto *entry = reinterpret_cast<dirent *>(buffer + offset);
+            if (entry->d_reclen < offsetof(dirent, d_name) + 1 || offset + entry->d_reclen > static_cast<size_t>(bytes))
+                break;
+            if (entry->d_type == DT_SOCK && entry->d_ino == ino && kstring::strcmp(entry->d_name, name) == 0) {
+                found = true;
+                break;
+            }
+            offset += entry->d_reclen;
+        }
+    }
+    file_release(file);
+    vfs_close(fd);
+    return found;
 }
 
 void rights_control(void *buffer, int fd, size_t count = 1)
@@ -86,6 +130,163 @@ KTEST(unix_stream_abstract_lifecycle)
     KTEST_EXPECT(rebound >= 3);
     KTEST_EXPECT_EQ(sockfd_bind(rebound, sa, address_len), 0);
     KTEST_EXPECT_EQ(vfs_close(rebound), 0);
+}
+
+KTEST(unix_pathname_vfs_and_stream)
+{
+    constexpr char path[] = "/tmp/ktest-unix-path-stream";
+    vfs_unlink(path);
+
+    const int64_t listener = sockfd_create(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0);
+    const int64_t client = sockfd_create(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0);
+    const int64_t probe = sockfd_create(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0);
+    KTEST_EXPECT(listener >= 3 && client >= 3 && probe >= 3);
+
+    sockaddr_un address;
+    const socklen_t address_len = pathname_address(&address, path);
+    const auto *sa = reinterpret_cast<const sockaddr *>(&address);
+    Process *process = process_get_current();
+    uid_t saved_uid = 0;
+    gid_t saved_gid = 0;
+    mode_t saved_umask = 0;
+    if (process) {
+        saved_uid = process->uid;
+        saved_gid = process->gid;
+        saved_umask = process->umask;
+        process->uid = 42;
+        process->gid = 43;
+        process->umask = 027;
+    }
+    KTEST_EXPECT_EQ(sockfd_bind(listener, sa, address_len), 0);
+    if (process) {
+        process->uid = saved_uid;
+        process->gid = saved_gid;
+        process->umask = saved_umask;
+    }
+    KTEST_EXPECT_EQ(sockfd_bind(client, sa, address_len), -EADDRINUSE);
+
+    struct stat named_stat = {};
+    struct stat descriptor_stat = {};
+    KTEST_EXPECT_EQ(vfs_stat(path, &named_stat), 0);
+    KTEST_EXPECT(S_ISSOCK(named_stat.st_mode));
+    KTEST_EXPECT_EQ(vfs_fstat(listener, &descriptor_stat), 0);
+    KTEST_EXPECT(named_stat.st_ino != descriptor_stat.st_ino);
+    KTEST_EXPECT(directory_has_socket("ktest-unix-path-stream", named_stat.st_ino));
+    KTEST_EXPECT_EQ(vfs_open(path, O_RDONLY), -ENXIO);
+    if (process) {
+        KTEST_EXPECT_EQ(named_stat.st_uid, 42);
+        KTEST_EXPECT_EQ(named_stat.st_gid, 43);
+        KTEST_EXPECT_EQ(named_stat.st_mode, S_IFSOCK | 0750);
+    }
+
+    KTEST_EXPECT_EQ(sockfd_listen(listener, 2), 0);
+    KTEST_EXPECT_EQ(sockfd_connect(client, sa, address_len), 0);
+    KTEST_EXPECT_EQ(sockfd_sendto(client, "abc", 3, MSG_NOSIGNAL, nullptr, 0), 3);
+    const int64_t accepted = sockfd_accept(listener, nullptr, nullptr, SOCK_NONBLOCK);
+    KTEST_EXPECT(accepted >= 3);
+
+    // The name, listener and connected endpoints have independent lifetimes.
+    KTEST_EXPECT_EQ(vfs_unlink(path), 0);
+    char data[4] = {};
+    KTEST_EXPECT_EQ(sockfd_recvfrom(accepted, data, 3, 0, nullptr, nullptr), 3);
+    KTEST_EXPECT_EQ(kstring::memcmp(data, "abc", 3), 0);
+    KTEST_EXPECT_EQ(sockfd_connect(probe, sa, address_len), -ENOENT);
+
+    const int64_t rebound = sockfd_create(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0);
+    KTEST_EXPECT(rebound >= 3);
+    KTEST_EXPECT_EQ(sockfd_bind(rebound, sa, address_len), 0);
+    KTEST_EXPECT_EQ(vfs_close(listener), 0);
+    KTEST_EXPECT_EQ(sockfd_sendto(accepted, "z", 1, MSG_NOSIGNAL, nullptr, 0), 1);
+    KTEST_EXPECT_EQ(sockfd_recvfrom(client, data, 1, 0, nullptr, nullptr), 1);
+    KTEST_EXPECT_EQ(data[0], 'z');
+    KTEST_EXPECT_EQ(vfs_close(accepted), 0);
+    KTEST_EXPECT_EQ(vfs_close(client), 0);
+
+    // Closing the bound descriptor leaves a socket vnode whose target refuses
+    // new connections. Only unlink makes the name available again.
+    KTEST_EXPECT_EQ(vfs_close(rebound), 0);
+    KTEST_EXPECT_EQ(vfs_stat(path, &named_stat), 0);
+    KTEST_EXPECT(S_ISSOCK(named_stat.st_mode));
+    KTEST_EXPECT_EQ(sockfd_connect(probe, sa, address_len), -ECONNREFUSED);
+    KTEST_EXPECT_EQ(sockfd_bind(probe, sa, address_len), -EADDRINUSE);
+    KTEST_EXPECT_EQ(vfs_unlink(path), 0);
+    KTEST_EXPECT_EQ(sockfd_bind(probe, sa, address_len), 0);
+    KTEST_EXPECT_EQ(vfs_close(probe), 0);
+    KTEST_EXPECT_EQ(vfs_unlink(path), 0);
+}
+
+KTEST(unix_pathname_datagram_unlink_and_permissions)
+{
+    constexpr char path[] = "/tmp/ktest-unix-path-dgram";
+    vfs_unlink(path);
+
+    const int64_t server = sockfd_create(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK, 0);
+    const int64_t client = sockfd_create(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK, 0);
+    const int64_t sender = sockfd_create(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK, 0);
+    KTEST_EXPECT(server >= 3 && client >= 3 && sender >= 3);
+    sockaddr_un address;
+    const socklen_t address_len = pathname_address(&address, path);
+    const auto *sa = reinterpret_cast<const sockaddr *>(&address);
+    KTEST_EXPECT_EQ(sockfd_bind(server, sa, address_len), 0);
+    KTEST_EXPECT_EQ(sockfd_connect(client, sa, address_len), 0);
+    KTEST_EXPECT_EQ(sockfd_sendto(client, "one", 3, 0, nullptr, 0), 3);
+    KTEST_EXPECT_EQ(sockfd_sendto(sender, "x", 1, 0, sa, address_len), 1);
+
+    char data[4] = {};
+    KTEST_EXPECT_EQ(sockfd_recvfrom(server, data, sizeof(data), 0, nullptr, nullptr), 3);
+    KTEST_EXPECT_EQ(kstring::memcmp(data, "one", 3), 0);
+    KTEST_EXPECT_EQ(sockfd_recvfrom(server, data, sizeof(data), 0, nullptr, nullptr), 1);
+    KTEST_EXPECT_EQ(data[0], 'x');
+
+    KTEST_EXPECT_EQ(vfs_unlink(path), 0);
+    KTEST_EXPECT_EQ(sockfd_sendto(client, "ok", 2, 0, nullptr, 0), 2);
+    KTEST_EXPECT_EQ(sockfd_recvfrom(server, data, sizeof(data), 0, nullptr, nullptr), 2);
+    KTEST_EXPECT_EQ(kstring::memcmp(data, "ok", 2), 0);
+    KTEST_EXPECT_EQ(sockfd_sendto(sender, "m", 1, 0, sa, address_len), -ENOENT);
+
+    const int64_t stale = sockfd_create(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK, 0);
+    KTEST_EXPECT(stale >= 3);
+    KTEST_EXPECT_EQ(sockfd_bind(stale, sa, address_len), 0);
+    KTEST_EXPECT_EQ(vfs_close(stale), 0);
+    KTEST_EXPECT_EQ(vfs_chmod(path, 0), 0);
+
+    Process *process = process_get_current();
+    if (process) {
+        const uid_t saved_uid = process->uid;
+        const gid_t saved_gid = process->gid;
+        process->uid = 12345;
+        process->gid = 12345;
+        KTEST_EXPECT_EQ(sockfd_sendto(sender, "p", 1, 0, sa, address_len), -EACCES);
+        process->uid = saved_uid;
+        process->gid = saved_gid;
+    }
+    KTEST_EXPECT_EQ(sockfd_sendto(sender, "s", 1, 0, sa, address_len), -ECONNREFUSED);
+    KTEST_EXPECT_EQ(vfs_unlink(path), 0);
+
+    const int64_t rebound = sockfd_create(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK, 0);
+    KTEST_EXPECT(rebound >= 3);
+    KTEST_EXPECT_EQ(sockfd_bind(rebound, sa, address_len), 0);
+    KTEST_EXPECT_EQ(vfs_close(rebound), 0);
+    KTEST_EXPECT_EQ(vfs_unlink(path), 0);
+    KTEST_EXPECT_EQ(vfs_close(sender), 0);
+    KTEST_EXPECT_EQ(vfs_close(client), 0);
+    KTEST_EXPECT_EQ(vfs_close(server), 0);
+}
+
+KTEST(unix_pathname_address_validation)
+{
+    const int64_t socket = sockfd_create(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0);
+    KTEST_EXPECT(socket >= 3);
+    sockaddr_un address;
+    kstring::zero_memory(&address, sizeof(address));
+    address.sun_family = AF_UNIX;
+    kstring::memset(address.sun_path, 'x', sizeof(address.sun_path));
+    KTEST_EXPECT_EQ(sockfd_bind(socket, reinterpret_cast<sockaddr *>(&address), sizeof(address)), -ENAMETOOLONG);
+    KTEST_EXPECT_EQ(sockfd_bind(socket, reinterpret_cast<sockaddr *>(&address), sizeof(address) + 1), -ENAMETOOLONG);
+
+    const socklen_t valid_len = pathname_address(&address, "/ktest-unixfs-unsupported");
+    KTEST_EXPECT_EQ(sockfd_bind(socket, reinterpret_cast<sockaddr *>(&address), valid_len), -EOPNOTSUPP);
+    KTEST_EXPECT_EQ(vfs_close(socket), 0);
 }
 
 KTEST(unix_datagram_binary_names_and_records)
