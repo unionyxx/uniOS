@@ -28,6 +28,27 @@ int tcsetattr(int fd, int optional_actions, const struct termios *termios_p)
     return ioctl(fd, request, termios_p);
 }
 
+pid_t tcgetpgrp(int fd)
+{
+    pid_t pgrp = -1;
+    if (ioctl(fd, TIOCGPGRP, &pgrp) != 0)
+        return -1;
+    return pgrp;
+}
+
+int tcsetpgrp(int fd, pid_t pgrp)
+{
+    return ioctl(fd, TIOCSPGRP, &pgrp);
+}
+
+pid_t tcgetsid(int fd)
+{
+    pid_t sid = -1;
+    if (ioctl(fd, TIOCGSID, &sid) != 0)
+        return -1;
+    return sid;
+}
+
 speed_t cfgetispeed(const struct termios *termios_p)
 {
     return termios_p->c_ispeed;

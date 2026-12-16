@@ -39,6 +39,9 @@ void scheduler_wake_process(Process *p);
 // reaped between the lookup and the use.
 struct Process *process_find_by_pid_locked(uint64_t pid);
 void scheduler_wake_for_signal_locked(Process *p);
+// SIGKILL also resumes every stopped member so the group can die and be
+// reaped. Unlike SIGCONT this does not report a continued job transition.
+void scheduler_wake_stopped_group_locked(Process *p);
 // SIGCONT resumes a stopped thread group and reports the transition. Caller
 // holds g_sched_lock. Default-stop delivery calls the second function on the
 // current thread; it returns only after SIGCONT makes the thread runnable.

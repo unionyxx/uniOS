@@ -467,6 +467,8 @@ static void signal_send_with_code_locked(Process *p, int sig, const Process *sen
     origin.uid = sender ? sender->uid : 0;
     origin.status = status;
     __sync_or_and_fetch(&p->signals.pending, 1ULL << sig);
+    if (sig == SIGKILL)
+        scheduler_wake_stopped_group_locked(p);
     scheduler_wake_for_signal_locked(p);
 }
 

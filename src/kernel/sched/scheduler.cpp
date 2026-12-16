@@ -905,6 +905,23 @@ static void scheduler_wake_process_locked(Process *p)
 // Wakes a signal's target regardless of where the scheduler parked it.
 // Must be called with g_sched_lock held (callers do the find-and-signal
 // atomically so the target cannot be reaped between lookup and wake).
+void scheduler_wake_stopped_group_locked(Process *p)
+{
+    if (!p)
+        return;
+    Process *scan = g_proc_list;
+    if (scan) {
+        do {
+            if (scan->leader_pid == p->leader_pid && scan->state == ProcessState_Stopped) {
+                scan->state = ProcessState_Ready;
+                interactive_boost_if_needed(scan);
+                ready_queue_push(scan);
+            }
+            scan = scan->next;
+        } while (scan != g_proc_list);
+    }
+}
+
 void scheduler_wake_for_signal_locked(Process *p)
 {
     if (!p)

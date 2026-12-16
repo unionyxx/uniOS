@@ -281,6 +281,48 @@ int64_t master_read(VNode *, void *buf, uint64_t count, uint64_t, File *file)
     }
 }
 
+bool pty_group_orphaned(const Process *current)
+{
+    if (!current)
+        return false;
+    bool orphaned = true;
+    const uint64_t flags = scheduler_big_lock_irqsave();
+    Process *member = scheduler_get_process_list();
+    if (member) {
+        do {
+            if (member->state != ProcessState_Zombie && member->pgid == current->pgid && member->sid == current->sid) {
+                Process *parent = process_find_by_pid_locked(member->parent_pid);
+                if (parent && parent->state != ProcessState_Zombie && parent->sid == current->sid &&
+                    parent->pgid != current->pgid) {
+                    orphaned = false;
+                    break;
+                }
+            }
+            member = member->next;
+        } while (member != scheduler_get_process_list());
+    }
+    scheduler_big_unlock_irqrestore(flags);
+    return orphaned;
+}
+
+// A controlling terminal's background-job rules. SIGTTIN cannot be ignored
+// into a usable read, while a blocked/ignored SIGTTOU lets output proceed.
+int64_t pty_background_result(Pty *p, Process *current, int sig)
+{
+    if (!current || p->session == 0 || p->foreground == 0 || current->sid != p->session ||
+        current->pgid == p->foreground) {
+        return 0;
+    }
+    if (pty_group_orphaned(current))
+        return -EIO;
+    const bool suppressed = signal_explicitly_ignored(current, sig) ||
+                            (__atomic_load_n(&current->signals.blocked, __ATOMIC_ACQUIRE) & (1ULL << sig)) != 0;
+    if (suppressed)
+        return sig == SIGTTIN ? -EIO : 0;
+    (void)sys_kill(-static_cast<int64_t>(current->pgid), sig);
+    return -EINTR;
+}
+
 int64_t slave_read(VNode *, void *buf, uint64_t count, uint64_t, File *file)
 {
     if (count == 0)
@@ -300,6 +342,11 @@ int64_t slave_read(VNode *, void *buf, uint64_t count, uint64_t, File *file)
     uint32_t observed_count = 0;
 
     uint64_t flags = spinlock_acquire_irqsave(&p->lock);
+    const int64_t background = pty_background_result(p, current, SIGTTIN);
+    if (background != 0) {
+        spinlock_release_irqrestore(&p->lock, flags);
+        return background;
+    }
     for (;;) {
         if (p->to_slave.count >= (minimum != 0 ? minimum : 1)) {
             const uint32_t n = queue_pop(&p->to_slave, out, static_cast<uint32_t>(count));
@@ -396,6 +443,13 @@ int64_t slave_write(VNode *, const void *buf, uint64_t count, uint64_t, File *fi
         if (p->master_closed) {
             spinlock_release_irqrestore(&p->lock, flags);
             return done != 0 ? static_cast<int64_t>(done) : -EIO;
+        }
+        if (p->tio.c_lflag & TOSTOP) {
+            const int64_t background = pty_background_result(p, process_get_current(), SIGTTOU);
+            if (background != 0) {
+                spinlock_release_irqrestore(&p->lock, flags);
+                return done != 0 ? static_cast<int64_t>(done) : background;
+            }
         }
         if (p->stopped) {
             if (file->flags & O_NONBLOCK) {
@@ -539,10 +593,30 @@ int pty_ioctl(VNode *node, File *file, uint64_t cmd, uint64_t arg)
         case TCSETS:
         case TCSETSW:
         case TCSETSF: {
+            const int64_t background = pty_background_result(p, process_get_current(), SIGTTOU);
+            if (background != 0) {
+                result = background;
+                break;
+            }
             termios next = {};
             if (!read_user(&next, reinterpret_cast<const termios *>(arg))) {
                 result = -EFAULT;
                 break;
+            }
+            if (cmd != TCSETS) {
+                while (p->to_master.count != 0) {
+                    if (p->master_closed) {
+                        result = -EIO;
+                        break;
+                    }
+                    if (scheduler_signal_pending(process_get_current())) {
+                        result = -EINTR;
+                        break;
+                    }
+                    scheduler_wait(&p->to_master.space_wait, &p->lock);
+                }
+                if (result != 0)
+                    break;
             }
             p->tio = next;
             if (cmd == TCSETSF) {
@@ -557,6 +631,11 @@ int pty_ioctl(VNode *node, File *file, uint64_t cmd, uint64_t arg)
             result = write_user(reinterpret_cast<winsize *>(arg), p->win) ? 0 : -EFAULT;
             break;
         case TIOCSWINSZ: {
+            const int64_t background = pty_background_result(p, process_get_current(), SIGTTOU);
+            if (background != 0) {
+                result = background;
+                break;
+            }
             winsize next = {};
             if (!read_user(&next, reinterpret_cast<const winsize *>(arg))) {
                 result = -EFAULT;
@@ -581,6 +660,11 @@ int pty_ioctl(VNode *node, File *file, uint64_t cmd, uint64_t arg)
                 break;
             }
             Process *current = process_get_current();
+            const int64_t background = pty_background_result(p, current, SIGTTOU);
+            if (background != 0) {
+                result = background;
+                break;
+            }
             if (!current || (p->session != 0 && p->session != current->sid) ||
                 !pty_pgrp_in_session(pgid, p->session != 0 ? p->session : current->sid)) {
                 result = -EPERM;

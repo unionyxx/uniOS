@@ -2253,16 +2253,21 @@ static pid_t wait_for_child_options(pid_t child, int *status, int options)
     }
 }
 
-static pid_t wait_for_selector(pid_t selector, int *status)
+static pid_t wait_for_selector_options(pid_t selector, int *status, int options)
 {
     for (int attempt = 0; attempt < 200; attempt++) {
-        const pid_t got = waitpid(selector, status, WNOHANG);
+        const pid_t got = waitpid(selector, status, options | WNOHANG);
         if (got != 0)
             return got;
         sleep_ms(2);
     }
     errno = ETIMEDOUT;
     return -1;
+}
+
+static pid_t wait_for_selector(pid_t selector, int *status)
+{
+    return wait_for_selector_options(selector, status, 0);
 }
 
 static bool wait_for_autoreap(pid_t child)
@@ -2388,8 +2393,14 @@ static bool scenario_wait_selectors(void)
     int gate[2] = {-1, -1};
     pid_t children[3] = {-1, -1, -1};
     bool ok = false;
-    if (pipe(gate) != 0)
+    struct sigaction old_child_action, default_child_action;
+    memset(&default_child_action, 0, sizeof(default_child_action));
+    if (sigaction(SIGCHLD, &default_child_action, &old_child_action) != 0)
         return false;
+    if (pipe(gate) != 0) {
+        (void)sigaction(SIGCHLD, &old_child_action, NULL);
+        return false;
+    }
 
     for (int i = 0; i < 3; i++) {
         children[i] = fork();
@@ -2458,6 +2469,7 @@ out:
             (void)wait_for_child(children[i], &child_status);
         }
     }
+    (void)sigaction(SIGCHLD, &old_child_action, NULL);
     if (!ok)
         LOG_ERROR(LOG_SCOPE, "scenario jobs: wait selector failed, errno %d", errno);
     return ok;
@@ -2744,6 +2756,207 @@ static void record_pty_sighup(int sig)
     g_pty_sighup_count++;
 }
 
+static volatile int g_pty_job_signal;
+static volatile int g_pty_drain_done;
+
+static void record_pty_job_signal(int sig)
+{
+    g_pty_job_signal = sig;
+}
+
+static int pty_background_read_child(int fd, int mode)
+{
+    if (setpgid(0, 0) != 0)
+        return 70;
+    if (mode == 1) {
+        sigset_t blocked;
+        sigemptyset(&blocked);
+        sigaddset(&blocked, SIGTTIN);
+        if (sigprocmask(SIG_BLOCK, &blocked, NULL) != 0)
+            return 71;
+    } else if (mode == 2) {
+        struct sigaction reset;
+        memset(&reset, 0, sizeof(reset));
+        if (sigaction(SIGTTIN, &reset, NULL) != 0)
+            return 72;
+    }
+
+    char byte;
+    errno = 0;
+    const ssize_t got = read(fd, &byte, 1);
+    if (mode == 0)
+        return got == -1 && errno == EINTR && g_pty_job_signal == SIGTTIN ? 0 : 73;
+    if (mode == 1)
+        return got == -1 && errno == EIO ? 0 : 74;
+    return 75; // The default-stop child must not return from the read.
+}
+
+static int pty_background_write_child(int fd, bool blocked)
+{
+    if (setpgid(0, 0) != 0)
+        return 76;
+    if (blocked) {
+        sigset_t set;
+        sigemptyset(&set);
+        sigaddset(&set, SIGTTOU);
+        if (sigprocmask(SIG_BLOCK, &set, NULL) != 0)
+            return 77;
+    }
+    errno = 0;
+    const ssize_t put = write(fd, "w", 1);
+    if (blocked)
+        return put == 1 ? 0 : 78;
+    return put == -1 && errno == EINTR && g_pty_job_signal == SIGTTOU ? 0 : 79;
+}
+
+static void *pty_drain_reader(void *arg)
+{
+    const int fd = (int)(intptr_t)arg;
+    sleep_ms(20);
+    char byte = 0;
+    const ssize_t got = read(fd, &byte, 1);
+    if (got == 1 && byte == 'd')
+        g_pty_drain_done = 1;
+    return (void *)(intptr_t)got;
+}
+
+static bool pty_job_child_ok(pid_t child)
+{
+    int status = 0;
+    return wait_for_selector(child, &status) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0;
+}
+
+static bool scenario_pty_job_control(int master, int slave)
+{
+    const char *stage = "handler setup";
+    pid_t child = -1;
+    pthread_t reader = 0;
+    bool reader_active = false;
+    bool actions_saved = false;
+    bool child_action_saved = false;
+    bool termios_saved = false;
+    bool ok = false;
+    struct sigaction old_ttin, old_ttou, old_sigchld, action;
+    struct termios original;
+    memset(&action, 0, sizeof(action));
+    if (sigaction(SIGCHLD, &action, &old_sigchld) != 0)
+        goto out;
+    child_action_saved = true;
+    action.sa_handler = record_pty_job_signal;
+    if (sigaction(SIGTTIN, &action, &old_ttin) != 0 || sigaction(SIGTTOU, &action, &old_ttou) != 0)
+        goto out;
+    actions_saved = true;
+    if (tcgetattr(slave, &original) != 0)
+        goto out;
+    termios_saved = true;
+
+    stage = "background read handler";
+    g_pty_job_signal = 0;
+    child = fork();
+    if (child == 0)
+        _exit(pty_background_read_child(slave, 0));
+    if (child < 0)
+        goto out;
+    if (!pty_job_child_ok(child))
+        goto out;
+    child = -1;
+
+    stage = "blocked background read";
+    g_pty_job_signal = 0;
+    child = fork();
+    if (child == 0)
+        _exit(pty_background_read_child(slave, 1));
+    if (child < 0)
+        goto out;
+    if (!pty_job_child_ok(child))
+        goto out;
+    child = -1;
+
+    stage = "default-stop background read";
+    child = fork();
+    if (child == 0)
+        _exit(pty_background_read_child(slave, 2));
+    if (child < 0)
+        goto out;
+    int status = 0;
+    if (wait_for_selector_options(child, &status, WUNTRACED) != child || !WIFSTOPPED(status) ||
+        WSTOPSIG(status) != SIGTTIN)
+        goto out;
+    if (kill(child, SIGKILL) != 0 || wait_for_selector(child, &status) != child || !WIFSIGNALED(status) ||
+        WTERMSIG(status) != SIGKILL)
+        goto out;
+    child = -1;
+
+    stage = "TOSTOP setup";
+    struct termios next = original;
+    next.c_lflag |= TOSTOP;
+    if (tcsetattr(slave, TCSANOW, &next) != 0)
+        goto out;
+
+    stage = "background write handler";
+    g_pty_job_signal = 0;
+    child = fork();
+    if (child == 0)
+        _exit(pty_background_write_child(slave, false));
+    if (child < 0)
+        goto out;
+    if (!pty_job_child_ok(child))
+        goto out;
+    child = -1;
+    char byte = 0;
+    errno = 0;
+    if (read(master, &byte, 1) != -1 || errno != EAGAIN)
+        goto out;
+
+    stage = "blocked background write";
+    g_pty_job_signal = 0;
+    child = fork();
+    if (child == 0)
+        _exit(pty_background_write_child(slave, true));
+    if (child < 0)
+        goto out;
+    if (!pty_job_child_ok(child))
+        goto out;
+    child = -1;
+    if (read(master, &byte, 1) != 1 || byte != 'w')
+        goto out;
+
+    stage = "TCSADRAIN";
+    if (write(slave, "d", 1) != 1)
+        goto out;
+    g_pty_drain_done = 0;
+    if (pthread_create(&reader, NULL, pty_drain_reader, (void *)(intptr_t)master) != 0)
+        goto out;
+    reader_active = true;
+    if (tcsetattr(slave, TCSADRAIN, &next) != 0 || g_pty_drain_done != 1)
+        goto out;
+    void *drain_result = NULL;
+    if (pthread_join(reader, &drain_result) != 0 || drain_result != (void *)1)
+        goto out;
+    reader_active = false;
+    ok = true;
+
+out:
+    if (child > 0) {
+        (void)kill(child, SIGKILL);
+        (void)wait_for_child(child, &status);
+    }
+    if (reader_active) {
+        (void)pthread_join(reader, NULL);
+    }
+    if (termios_saved)
+        (void)tcsetattr(slave, TCSANOW, &original);
+    if (actions_saved) {
+        (void)sigaction(SIGTTIN, &old_ttin, NULL);
+        (void)sigaction(SIGTTOU, &old_ttou, NULL);
+    }
+    if (child_action_saved)
+        (void)sigaction(SIGCHLD, &old_sigchld, NULL);
+    if (!ok)
+        LOG_ERROR(LOG_SCOPE, "scenario pty job control: %s failed, errno %d", stage, errno);
+    return ok;
+}
+
 static void *pty_blocking_reader(void *arg)
 {
     char byte = 0;
@@ -2884,6 +3097,10 @@ static bool scenario_pty(void)
     int read_pgid = 0, read_sid = 0;
     if (ioctl(slave, TIOCGPGRP, &read_pgid) != 0 || read_pgid != pgid || ioctl(slave, TIOCGSID, &read_sid) != 0 ||
         read_sid != getsid(0))
+        goto out;
+
+    stage = "background job control";
+    if (!scenario_pty_job_control(master, slave))
         goto out;
 
     stage = "foreground SIGINT";
