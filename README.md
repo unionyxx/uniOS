@@ -1,6 +1,6 @@
 # uniOS
 
-uniOS is a freestanding x86-64 operating system written in C++20. It boots through the in-tree Meridian UEFI bootloader and starts a native desktop userspace session.
+uniOS is a Unix-like, freestanding x86-64 operating system written in C++20. It boots through the in-tree Meridian UEFI bootloader and starts a native desktop userspace session. Its processes, files, signals, sockets, virtual memory, and libc use native kernel mechanisms and syscalls, not a compatibility or translation layer. uniOS is not POSIX-complete.
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/site/screenshot_dark.webp">

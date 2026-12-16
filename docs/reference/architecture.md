@@ -1,6 +1,6 @@
 # uniOS Architecture
 
-uniOS is a freestanding x86-64 operating system in C++20: a kernel with no `std`, no exceptions, and no RTTI, plus native ELF userspace. This page maps the system; each topic links to a dedicated page.
+uniOS is a Unix-like, freestanding x86-64 operating system in C++20: a kernel with no `std`, no exceptions, and no RTTI, plus native ELF userspace. Unix-style interfaces are implemented by the kernel and in-tree libc rather than a translation layer; complete POSIX compatibility is not claimed. This page maps the system; each topic links to a dedicated page.
 
 ## Boot Sequence
 
