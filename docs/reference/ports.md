@@ -2,7 +2,7 @@
 
 uniOS provides a small static C11 sysroot for native x86-64 programs. It is a starting point for ports, not a POSIX compatibility layer or a complete ISO C implementation. The in-tree graphical C++ applications use separate libraries and are outside this sysroot's scope.
 
-There is no third-party recipe collection or zlib port yet.
+Third-party source stays outside the repository. The first recipe builds upstream zlib 1.3.1 and runs its example programs as guest tests; see [Upstream zlib](#upstream-zlib).
 
 ## Build the Sysroot
 
@@ -52,6 +52,39 @@ The staged compiler finds its sysroot relative to its own `bin/` directory. To i
 Available launchers include `cc`/`gcc`, `ar`, `ranlib`, `strip`, `readelf`, `nm`, and `objcopy` with the `x86_64-unios-` prefix. The non-compiler launchers dispatch to their LLVM equivalents on `PATH`, with overrides named `UNIOS_AR`, `UNIOS_RANLIB`, `UNIOS_STRIP`, `UNIOS_READELF`, `UNIOS_NM`, and `UNIOS_OBJCOPY`.
 
 Do not execute the resulting program on the build host. It is a uniOS executable and needs uniOS runtime validation.
+
+## Upstream zlib
+
+`ports/zlib/recipe.json` pins the unmodified upstream zlib 1.3.1 release at <https://zlib.net/fossils/zlib-1.3.1.tar.gz>, with SHA-256 `9a93b2b7dfdac77ceba5a558a580e74667dd6fede4585b91eefb60f03b72df23`. No upstream tarball or source is committed. `tools/port_zlib.py` downloads to the build directory, verifies the hash before extraction, rejects unsafe archive members, and keeps both upstream source and all build products out of the source tree. A first build needs network access; later builds can use the verified cached archive.
+
+Build the port after configuring a uniOS build directory:
+
+```sh
+meson compile -C build/debug ports-zlib
+# `ports` is an alias for the same target.
+```
+
+The explicit port target emits these files in `build/debug/` (or the corresponding release build directory):
+
+| Output | Contents |
+| --- | --- |
+| `libz.a` | Standalone regular static archive with all 15 upstream library objects |
+| `zlib-example.elf` | Upstream `test/example.c`, statically linked as x86-64 `ET_EXEC` |
+| `minigzip.elf` | Upstream `test/minigzip.c`, statically linked as x86-64 `ET_EXEC` |
+| `zlib-host-fixture.gz`, `zlib-host-fixture.expected` | Deterministic host-generated gzip fixture and its 9000-byte expected payload |
+| `zlib-LICENSE` | Upstream zlib license |
+
+The default `both` backend first uses zlib's hand-written `configure` script with `CHOST=x86_64-unios`, the staged prefixed tools, and `--static`, then runs `make static`. It does not use Autoconf and never runs `make test` on the host. The driver checks the configure log for the static configuration and the successful `size_t` probe, which is the branch that prevents configure's only target-execution fallback. It also rejects shared outputs and inspects the archive members, exported symbols, ELF type, architecture, program headers, and dynamic dependencies.
+
+The same target independently generates an out-of-tree Meson project and repeats the static compile, link, and artifact checks with the staged Meson cross file. If Meson emits a thin archive, the driver exports its verified members into a standalone regular `libz.a`. Direct invocations of `tools/port_zlib.py` can select `--backend configure`, `--backend meson`, or `--backend both`; see `--help` for the output arguments. The recipe does not invoke upstream CMake or claim CMake validation.
+
+Boot images stage the executables as `/bin/zlib-example.elf` and `/bin/minigzip.elf`, the fixture under `/usr/share/zlib/`, and the license under `/usr/share/licenses/zlib/`. Debug boots run the threadtest `zlib` scenario, which:
+
+- executes upstream `example` and validates its version, compression, gzip, inflate, sync, and dictionary output;
+- compresses and decompresses a 32769-byte binary file with minigzip and compares every roundtrip byte;
+- decompresses the host-generated gzip fixture with minigzip and compares it to the staged expected bytes.
+
+The summary's `zlib=PASS` token is a required smoke marker and `zlib=FAIL` fails immediately. These tests run only inside uniOS; host-side checks never execute target programs. The port is static-only and currently covers upstream's library, example, and minigzip, not the additional contrib programs or the `infcover` coverage test.
 
 ## Supported Surface and Porting Limits
 
