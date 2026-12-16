@@ -1636,7 +1636,9 @@ static int64_t fat32_vfs_write(VNode *node, const void *buf, uint64_t size, uint
 
     free(sector_buf);
 
-    if (bytes_written > 0 && offset + bytes_written > node->size) {
+    // The page cache updates node->size before writeback, so an EOF write
+    // must persist the directory size even when it is no longer "greater".
+    if (bytes_written > 0 && offset + bytes_written >= node->size) {
         node->size = offset + bytes_written;
         uint32_t new_size = (uint32_t)node->size;
         if (!dir_update_short_entry(fs, node_data, set_entry_size, &new_size))
@@ -2013,7 +2015,6 @@ static int fat32_vfs_rename(VNode *old_dir, const char *old_name, VNode *new_dir
         spinlock_release(&fs->lock);
         return -1;
     }
-
     if ((uint32_t)old_dir->inode_id == (uint32_t)new_dir->inode_id) {
         bool case_only_rename = name_equal_ci(old_name, new_name) && kstring::strcmp(old_name, new_name) != 0;
         if (!case_only_rename && name_equal_ci(old_name, new_name)) {
