@@ -10,7 +10,7 @@ SECTIONS
     . = 0x400000 + SIZEOF_HEADERS;
 
     .text : {
-        *(.text)
+        *(.text .text.*)
     }
 
     .rodata : {
@@ -25,7 +25,7 @@ SECTIONS
     }
 
     .data : {
-        *(.data)
+        *(.data .data.*)
     }
 
     /* Static TLS template: the file image (.tdata) plus its zero tail
@@ -55,7 +55,8 @@ SECTIONS
 
     .bss : {
         __bss_start = .;
-        *(.bss)
+        *(.bss .bss.*)
+        *(COMMON)
     }
 
     /* Structural pin for the comment above: .bss does not follow .tbss
