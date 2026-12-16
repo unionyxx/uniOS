@@ -2470,8 +2470,8 @@ static void process_detach_from_parent_locked(Process *child)
             link = &(*link)->sibling_next;
         }
     }
-    // The existing parent-0 zombie reaper owns the record from here. No
-    // SA_NOCLDWAIT parent can reap it through waitpid or thread_join.
+    // The existing parent-0 zombie reaper owns the record from here. A parent
+    // using either auto-reap mode can no longer reap it through wait/join.
     child->parent_pid = 0;
 }
 
@@ -2641,7 +2641,8 @@ static void process_detach_from_parent_locked(Process *child)
             } while (candidate != g_proc_list);
         }
         if (child_parent) {
-            if ((child_parent->signals.actions[SIGCHLD].flags & SA_NOCLDWAIT) != 0) {
+            if ((child_parent->signals.actions[SIGCHLD].flags & SA_NOCLDWAIT) != 0 ||
+                signal_explicitly_ignored(child_parent, SIGCHLD)) {
                 member = g_proc_list;
                 do {
                     if (member->leader_pid == leader->leader_pid)
@@ -2762,14 +2763,25 @@ void process_stop_current_group(int stop_sig, bool allow_schedule)
     return process_waitpid_value(pid, status, options, nullptr);
 }
 
-// Reap a zombie child, or block for one. `pid` names a child, or -1 for any
-// child. Returns the reaped pid, 0 for WNOHANG with nothing to reap, or
-// -errno.
+// Reap a zombie child, or block for one. Positive `pid` names a child, -1
+// selects any child, 0 the caller's group, and a negative pid the group -pid.
+// Returns the reaped pid, 0 for WNOHANG with nothing to reap, or -errno.
 [[nodiscard]] int64_t process_waitpid_value(int64_t pid, int32_t *status, int options, uint64_t *value)
 {
     if ((options & ~(WNOHANG | WUNTRACED | WCONTINUED)) != 0)
         return -EINVAL;
     const bool nohang = (options & WNOHANG) != 0;
+    auto matches = [&](const Process *child) {
+        if (pid == -1)
+            return true;
+        if (pid == 0)
+            return child->pgid == current_proc()->pgid;
+        if (pid < 0) {
+            const uint64_t pgid = static_cast<uint64_t>(-(pid + 1)) + 1;
+            return child->pgid == pgid;
+        }
+        return child->pid == static_cast<uint64_t>(pid);
+    };
     while (true) {
         const uint64_t flags = interrupts_save_disable();
         spinlock_acquire(&g_sched_lock);
@@ -2780,11 +2792,9 @@ void process_stop_current_group(int stop_sig, bool allow_schedule)
         Process *prev_sibling = nullptr;
         Process *p = current_proc()->children_list;
         while (p) {
-            if (p->state == ProcessState_Zombie) {
-                if (pid == -1 || static_cast<uint64_t>(pid) == p->pid) {
-                    target = p;
-                    break;
-                }
+            if (p->state == ProcessState_Zombie && matches(p)) {
+                target = p;
+                break;
             }
             prev_sibling = p;
             p = p->sibling_next;
@@ -2842,7 +2852,7 @@ void process_stop_current_group(int stop_sig, bool allow_schedule)
 
         if ((options & (WUNTRACED | WCONTINUED)) != 0) {
             for (Process *child = current_proc()->children_list; child; child = child->sibling_next) {
-                if (pid != -1 && static_cast<uint64_t>(pid) != child->pid)
+                if (!matches(child))
                     continue;
                 const bool stopped = child->job_change == CLD_STOPPED && (options & WUNTRACED) != 0;
                 const bool continued = child->job_change == CLD_CONTINUED && (options & WCONTINUED) != 0;
@@ -2867,7 +2877,7 @@ void process_stop_current_group(int stop_sig, bool allow_schedule)
             if (pid == -1)
                 return 0;
             for (Process *c = current_proc()->children_list; c; c = c->sibling_next) {
-                if (c->pid == static_cast<uint64_t>(pid))
+                if (matches(c))
                     return 0;
             }
             return -ECHILD; // no such child
@@ -2889,14 +2899,22 @@ void process_stop_current_group(int stop_sig, bool allow_schedule)
             return -EINTR;
         }
 
-        if (pid == -1) {
-            // Blocking wait for ANY child with no children is ECHILD, not an
-            // unresolvable sleep (nothing would ever wake us).
-            if (!current_proc()->children_list) {
+        if (pid <= 0) {
+            Process *child = nullptr;
+            for (Process *c = current_proc()->children_list; c; c = c->sibling_next) {
+                if (matches(c)) {
+                    child = c;
+                    break;
+                }
+            }
+            if (!child) {
                 spinlock_release(&g_sched_lock);
                 interrupts_restore(flags);
                 return -ECHILD;
             }
+            // Any child transition can wake a group wait. The selector is
+            // re-applied before sleeping again, so unrelated children only
+            // cause a spurious wake, never an incorrect result.
             current_proc()->state = ProcessState_Waiting;
             current_proc()->wait_for_pid = 0;
         } else {
@@ -3261,10 +3279,18 @@ int64_t process_setpgid(uint64_t pid, uint64_t pgid)
     // The caller may move itself, or a child of its own that has not run
     // exec yet: that is how a shell puts a freshly forked job into its
     // own group. The target must stay in the caller's session.
+    if (target_pid != self->pid && target->parent_pid == self->pid && target->execed) {
+        scheduler_big_unlock_irqrestore(flags);
+        return -EACCES;
+    }
     const bool fresh_child = target->parent_pid == self->pid && !target->execed;
     if (target_pid != self->pid && !fresh_child) {
         scheduler_big_unlock_irqrestore(flags);
         return -ESRCH;
+    }
+    if (target->pid != 0 && target->sid == target->leader_pid) {
+        scheduler_big_unlock_irqrestore(flags);
+        return -EPERM;
     }
     if (target->sid != self->sid) {
         scheduler_big_unlock_irqrestore(flags);

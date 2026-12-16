@@ -549,6 +549,11 @@ void signal_notify_child_change(Process *parent, const Process *child, int stop_
                                  continued ? CLD_CONTINUED : CLD_STOPPED);
 }
 
+bool signal_explicitly_ignored(const Process *p, int sig)
+{
+    return p && sig > 0 && sig < NSIG && p->signals.actions[sig].handler == kSigIgnore;
+}
+
 void signal_inherit(Process *child, const Process *parent, bool forked)
 {
     SignalControl &signals = child->signals;

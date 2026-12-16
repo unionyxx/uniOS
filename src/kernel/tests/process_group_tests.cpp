@@ -177,10 +177,14 @@ KTEST(process_group_fork_and_kill)
         first->parent_pid = parent_pid;
 
         first->execed = true; // it has run exec: its group is its own business now
-        KTEST_EXPECT_EQ(process_setpgid(children[0], children[0]), -ESRCH);
+        KTEST_EXPECT_EQ(process_setpgid(children[0], children[0]), -EACCES);
         first->execed = false;
 
         const uint64_t sid = first->sid;
+        first->sid = first->leader_pid; // a session leader cannot move groups
+        KTEST_EXPECT_EQ(process_setpgid(children[0], children[0]), -EPERM);
+        first->sid = sid;
+
         first->sid = leader->sid + 1; // another session
         KTEST_EXPECT_EQ(process_setpgid(children[0], children[0]), -EPERM);
         first->sid = sid;

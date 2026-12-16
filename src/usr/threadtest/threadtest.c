@@ -2253,6 +2253,33 @@ static pid_t wait_for_child_options(pid_t child, int *status, int options)
     }
 }
 
+static pid_t wait_for_selector(pid_t selector, int *status)
+{
+    for (int attempt = 0; attempt < 200; attempt++) {
+        const pid_t got = waitpid(selector, status, WNOHANG);
+        if (got != 0)
+            return got;
+        sleep_ms(2);
+    }
+    errno = ETIMEDOUT;
+    return -1;
+}
+
+static bool wait_for_autoreap(pid_t child)
+{
+    int status = 0;
+    for (int attempt = 0; attempt < 200; attempt++) {
+        errno = 0;
+        const pid_t got = waitpid(child, &status, WNOHANG);
+        if (got == -1 && errno == ECHILD)
+            return true;
+        if (got < 0 && errno != EINTR)
+            return false;
+        sleep_ms(2);
+    }
+    return false;
+}
+
 static void *sigchld_worker(void *arg)
 {
     (void)arg;
@@ -2327,31 +2354,121 @@ static bool scenario_sigchld(void)
         _exit(9);
     if (discarded < 0)
         return false;
-    int discard_status = 0;
-    pid_t discard_result = 0;
-    int discard_errno = 0;
-    for (int attempt = 0; attempt < 200; attempt++) {
-        errno = 0;
-        discard_result = waitpid(discarded, &discard_status, WNOHANG);
-        discard_errno = errno;
-        if (discard_result < 0 && discard_errno == ECHILD)
-            break;
-        sleep_ms(2);
-    }
+    const bool discarded_autoreaped = wait_for_autoreap(discarded);
     sa.sa_flags &= ~SA_NOCLDWAIT;
     (void)sigaction(SIGCHLD, &sa, NULL);
-    if (discard_result != -1 || discard_errno != ECHILD || g_sigchld_count != 3) {
-        LOG_ERROR(LOG_SCOPE, "scenario child: SA_NOCLDWAIT result %d errno %d count %d", discard_result, discard_errno,
-                  g_sigchld_count);
+    if (!discarded_autoreaped || g_sigchld_count != 3) {
+        LOG_ERROR(LOG_SCOPE, "scenario child: SA_NOCLDWAIT auto-reap failed, count %d", g_sigchld_count);
+        return false;
+    }
+
+    struct sigaction ignore;
+    memset(&ignore, 0, sizeof(ignore));
+    ignore.sa_handler = SIG_IGN;
+    if (sigaction(SIGCHLD, &ignore, NULL) != 0)
+        return false;
+    const pid_t ignored = fork();
+    if (ignored == 0)
+        _exit(11);
+    if (ignored < 0) {
+        (void)sigaction(SIGCHLD, &sa, NULL);
+        return false;
+    }
+    const bool ignored_autoreaped = wait_for_autoreap(ignored);
+    (void)sigaction(SIGCHLD, &sa, NULL);
+    if (!ignored_autoreaped || g_sigchld_count != 3) {
+        LOG_ERROR(LOG_SCOPE, "scenario child: SIG_IGN auto-reap failed, count %d", g_sigchld_count);
         return false;
     }
     return true;
+}
+
+static bool scenario_wait_selectors(void)
+{
+    int gate[2] = {-1, -1};
+    pid_t children[3] = {-1, -1, -1};
+    bool ok = false;
+    if (pipe(gate) != 0)
+        return false;
+
+    for (int i = 0; i < 3; i++) {
+        children[i] = fork();
+        if (children[i] == 0) {
+            char token;
+            close(gate[1]);
+            (void)read(gate[0], &token, 1);
+            _exit(i == 0 ? 33 : 20 + i);
+        }
+        if (children[i] < 0)
+            goto out;
+    }
+    close(gate[0]);
+    gate[0] = -1;
+
+    const pid_t group = children[1];
+    if (setpgid(children[1], group) != 0 || setpgid(children[2], group) != 0)
+        goto out;
+
+    int status = 0;
+    if (waitpid(0, &status, WNOHANG) != 0 || waitpid(-group, &status, WNOHANG) != 0)
+        goto out;
+    close(gate[1]);
+    gate[1] = -1;
+
+    pid_t got = wait_for_selector(0, &status);
+    if (got != children[0] || !WIFEXITED(status) || WEXITSTATUS(status) != 33)
+        goto out;
+    children[0] = -1;
+
+    for (int remaining = 0; remaining < 2; remaining++) {
+        got = wait_for_selector(-group, &status);
+        if (got == children[1]) {
+            if (!WIFEXITED(status) || WEXITSTATUS(status) != 21)
+                goto out;
+            children[1] = -1;
+        } else if (got == children[2]) {
+            if (!WIFEXITED(status) || WEXITSTATUS(status) != 22)
+                goto out;
+            children[2] = -1;
+        } else {
+            goto out;
+        }
+    }
+
+    errno = 0;
+    if (waitpid(0, &status, WNOHANG) != -1 || errno != ECHILD)
+        goto out;
+    errno = 0;
+    if (waitpid(-group, &status, WNOHANG) != -1 || errno != ECHILD)
+        goto out;
+    ok = true;
+
+out:
+    if (gate[0] >= 0)
+        close(gate[0]);
+    if (gate[1] >= 0)
+        close(gate[1]);
+    for (int i = 0; i < 3; i++) {
+        if (children[i] > 0)
+            (void)kill(children[i], SIGKILL);
+    }
+    for (int i = 0; i < 3; i++) {
+        if (children[i] > 0) {
+            int child_status = 0;
+            (void)wait_for_child(children[i], &child_status);
+        }
+    }
+    if (!ok)
+        LOG_ERROR(LOG_SCOPE, "scenario jobs: wait selector failed, errno %d", errno);
+    return ok;
 }
 
 /* ---- jobs: stop/continue scheduling and wait transitions. -------------- */
 
 static bool scenario_jobctl(void)
 {
+    if (!scenario_wait_selectors())
+        return false;
     g_sigchld_count = 0;
     pid_t child = fork();
     if (child == 0) {

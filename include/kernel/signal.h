@@ -40,8 +40,11 @@ void signal_notify_child_exit(Process *parent, const Process *child);
 void signal_notify_child_change(Process *parent, const Process *child, int stop_sig, bool continued);
 
 // A new thread starts with its creator's dispositions and mask. A forked
-// child keeps ignored dispositions; caught ones return to the default.
+// child keeps both ignored and caught dispositions.
 void signal_inherit(Process *child, const Process *parent, bool forked);
+// True only for an explicit SIG_IGN, not a default-ignore action. Callers use
+// this for SIGCHLD's special auto-reap rule while holding the scheduler lock.
+bool signal_explicitly_ignored(const Process *p, int sig);
 // The image is being replaced: caught dispositions return to the default.
 // The mask and pending signals carry over.
 void signal_reset_for_exec(Process *p);
