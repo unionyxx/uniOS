@@ -521,20 +521,22 @@ static void draw_calendar_contents(Surface *canvas, int x, int y, int size)
 
     int weekday_h = (size * 40) / 100;
     int date_h = (size * 50) / 100;
-    int gap = (size * 1) / 100;
-    int total_h = weekday_h + gap + date_h;
-    int start_y = y + (size - total_h) / 2 - (size * 2) / 100;
+    // The refreshed icon reserves 84/256 of its height for the red header.
+    // Weekday assets have symmetric transparent padding, so centering their
+    // frames in the header and body also centers the visible glyphs.
+    int header_h = (size * 84) / 256;
+    int weekday_y = y + (header_h - weekday_h) / 2;
+    int num_y = y + header_h + (size - header_h - date_h) / 2;
 
     int wday = day_of_week((int)t.year, (int)t.month, (int)t.day);
     if (g_calendar_day_assets[wday].loaded) {
         const Surface &ws = g_calendar_day_assets[wday].surface;
         int day_w = (int)(((float)weekday_h * (float)ws.width / (float)ws.height) + 0.5f);
         int day_x = x + (size - day_w) / 2;
-        draw_scaled_app_icon(canvas, &ws, day_x, start_y, day_w, weekday_h);
+        draw_scaled_app_icon(canvas, &ws, day_x, weekday_y, day_w, weekday_h);
     }
 
     int date = (int)t.day;
-    int num_y = start_y + weekday_h + gap;
 
     if (date < 10) {
         if (g_calendar_num_assets[date].loaded) {
