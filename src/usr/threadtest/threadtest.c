@@ -1358,8 +1358,8 @@ static bool scenario_exec(void)
 }
 
 /* ---- net: sockets as descriptors. Only a boot with a network runs it; the
- * others report SKIP. The slirp host either answers the test HTTP server's
- * port or refuses it, and both outcomes are checked all the way. */
+ * others report SKIP. The slirp host answers, refuses, or times out the test
+ * HTTP port, and each outcome is checked all the way. */
 
 static bool g_net_skipped;
 
@@ -1390,14 +1390,15 @@ static bool scenario_net(void)
     char response[512];
 
     /* A blocking connect either reaches the server and exchanges a
-     * request, or is refused by the host. */
+     * request, or finds no service. Slirp can report the latter as either
+     * ECONNREFUSED or ETIMEDOUT depending on the boot device and timing. */
     int fd = socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0) {
         LOG_ERROR(LOG_SCOPE, "scenario net: stream socket failed, errno %d", errno);
         return false;
     }
     if (connect(fd, (struct sockaddr *)&host, sizeof(host)) != 0) {
-        if (errno != ECONNREFUSED) {
+        if (errno != ECONNREFUSED && errno != ETIMEDOUT) {
             LOG_ERROR(LOG_SCOPE, "scenario net: connect failed, errno %d", errno);
             return false;
         }
@@ -1465,15 +1466,16 @@ static bool scenario_net(void)
     pfd.fd = fd;
     pfd.events = POLLOUT;
     pfd.revents = 0;
-    /* Connected: writable. Refused: error and hangup. Either way poll
-     * answers within the timeout. */
+    /* Connected: writable. Refused or timed out: error and hangup. Either
+     * way poll answers within the timeout. */
     if (poll(&pfd, 1, 5000) != 1 || (pfd.revents & (POLLOUT | POLLERR | POLLHUP)) == 0) {
         LOG_ERROR(LOG_SCOPE, "scenario net: poll revents %d", pfd.revents);
         return false;
     }
     int error = -1;
     socklen_t option_len = sizeof(error);
-    if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &option_len) != 0 || (error != 0 && error != ECONNREFUSED)) {
+    if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &option_len) != 0 ||
+        (error != 0 && error != ECONNREFUSED && error != ETIMEDOUT)) {
         LOG_ERROR(LOG_SCOPE, "scenario net: pending error %d, errno %d", error, errno);
         return false;
     }
