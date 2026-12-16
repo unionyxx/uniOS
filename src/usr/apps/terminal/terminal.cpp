@@ -1,9 +1,15 @@
+#include <errno.h>
+#include <fcntl.h>
+#include <pty.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/epoll.h>
+#include <sys/ioctl.h>
+#include <sys/wait.h>
+#include <termios.h>
 #include <uapi/event.h>
 #include <uapi/fs.h>
 #include <uapi/sysinfo.h>
@@ -226,6 +232,10 @@ public:
     uint32_t height() const
     {
         return m_height;
+    }
+    uint32_t width() const
+    {
+        return m_width;
     }
 
     void reset_scroll()
@@ -1396,21 +1406,102 @@ private:
     bool m_help_visible = false;
 };
 
-static bool term_paste_to(int fd)
+static constexpr size_t TERM_INPUT_CAPACITY = 8192;
+
+struct TermRun
+{
+    TerminalEmulator *term;
+    bool needs_render;
+    bool shell_alive;
+    bool shell_reaped;
+    bool hung_up;
+    int shell_pid;
+    int master_fd;
+    int epfd;
+    uint64_t last_activity_ticks;
+    bool menu_focus_dirty;
+    uint8_t input[TERM_INPUT_CAPACITY];
+    size_t input_head;
+    size_t input_tail;
+    bool epoll_out_enabled;
+};
+
+static size_t term_input_count(const TermRun &run)
+{
+    return run.input_tail >= run.input_head ? run.input_tail - run.input_head
+                                            : TERM_INPUT_CAPACITY - run.input_head + run.input_tail;
+}
+
+static bool term_queue_input(TermRun &run, const void *data, size_t size)
+{
+    if (!run.shell_alive || run.hung_up || size > TERM_INPUT_CAPACITY - term_input_count(run))
+        return false;
+    const uint8_t *bytes = static_cast<const uint8_t *>(data);
+    for (size_t i = 0; i < size; i++) {
+        run.input[run.input_tail] = bytes[i];
+        run.input_tail = (run.input_tail + 1) % TERM_INPUT_CAPACITY;
+    }
+    return true;
+}
+
+static void term_flush_input(TermRun &run)
+{
+    if (run.hung_up) {
+        run.input_head = run.input_tail = 0;
+        return;
+    }
+    for (int attempts = 0; attempts < 16 && term_input_count(run) != 0; attempts++) {
+        size_t count = term_input_count(run);
+        if (count > 2048)
+            count = 2048;
+        const int written = write(run.master_fd, run.input + run.input_head, count);
+        if (written > 0) {
+            run.input_head = (run.input_head + (size_t)written) % TERM_INPUT_CAPACITY;
+            if (run.input_head == run.input_tail)
+                run.input_head = run.input_tail = 0;
+            continue;
+        }
+        if (written < 0 && errno == EINTR)
+            continue;
+        if (written < 0 && errno == EAGAIN)
+            break;
+        run.hung_up = true;
+        run.input_head = run.input_tail = 0;
+        break;
+    }
+}
+
+static void term_update_epoll(TermRun &run)
+{
+    if (run.epfd < 0)
+        return;
+    const bool want_out = !run.hung_up && term_input_count(run) != 0;
+    if (want_out == run.epoll_out_enabled)
+        return;
+    epoll_event ev = {};
+    ev.events = EPOLLIN | EPOLLHUP | EPOLLERR | (want_out ? EPOLLOUT : 0u);
+    ev.data.fd = run.master_fd;
+    if (epoll_ctl(run.epfd, EPOLL_CTL_MOD, run.master_fd, &ev) == 0)
+        run.epoll_out_enabled = want_out;
+}
+
+static void term_sync_winsize(TermRun &run)
+{
+    if (run.master_fd < 0)
+        return;
+    winsize ws = {};
+    ws.ws_row = run.term->height();
+    ws.ws_col = run.term->width();
+    (void)ioctl(run.master_fd, TIOCSWINSZ, &ws);
+}
+
+static bool term_paste_to(TermRun &run)
 {
     char text[MENU_CLIPBOARD_CAP + 1];
     size_t len = 0;
     if (!gui_clipboard_paste(text, sizeof(text), &len) || len == 0)
         return false;
-    size_t written = 0;
-    while (written < len) {
-        int n = write(fd, text + written, len - written);
-        // n == 0 would make no progress and spin forever.
-        if (n <= 0)
-            return false;
-        written += (size_t)n;
-    }
-    return true;
+    return term_queue_input(run, text, len);
 }
 
 static bool term_copy_selection(TerminalEmulator &term)
@@ -1463,16 +1554,16 @@ static void term_publish_menus(TerminalEmulator &term, bool clipboard_nonempty)
     gui_menu_publish(&model);
 }
 
-static void term_handle_menu_command(TerminalEmulator &term, uint32_t cmd, int shell_fd, bool *shell_alive,
-                                     bool *needs_render)
+static void term_handle_menu_command(TermRun &run, uint32_t cmd)
 {
+    TerminalEmulator &term = *run.term;
+    bool *needs_render = &run.needs_render;
     switch (cmd) {
         case TERM_MENU_COPY:
             term_copy_selection(term);
             break;
         case TERM_MENU_PASTE:
-            if (*shell_alive)
-                term_paste_to(shell_fd);
+            (void)term_paste_to(run);
             break;
         case TERM_MENU_SELECT_ALL:
             term.sel_all();
@@ -1485,18 +1576,21 @@ static void term_handle_menu_command(TerminalEmulator &term, uint32_t cmd, int s
         case TERM_MENU_ZOOM_IN:
             if (term_apply_zoom(g_term_zoom + 1)) {
                 term.reflow_for_font();
+                term_sync_winsize(run);
                 *needs_render = true;
             }
             break;
         case TERM_MENU_ZOOM_OUT:
             if (term_apply_zoom(g_term_zoom - 1)) {
                 term.reflow_for_font();
+                term_sync_winsize(run);
                 *needs_render = true;
             }
             break;
         case TERM_MENU_ZOOM_ACTUAL:
             if (term_apply_zoom(0)) {
                 term.reflow_for_font();
+                term_sync_winsize(run);
                 *needs_render = true;
             }
             break;
@@ -1507,23 +1601,14 @@ static void term_handle_menu_command(TerminalEmulator &term, uint32_t cmd, int s
         default:
             break;
     }
+    term_flush_input(run);
+    term_update_epoll(run);
 }
 
-// The terminal owns an extra event source (the shell pipe via epoll) and an
+// The terminal owns an extra event source (the PTY master via epoll) and an
 // incremental renderer, so it runs the libapp runtime in manual mode:
 // app_create/app_pump handle window lifecycle, resize, theme and menubar
 // plumbing, while the shell loop below keeps its own pacing.
-struct TermRun
-{
-    TerminalEmulator *term;
-    bool needs_render;
-    bool shell_alive;
-    int shell_pid;
-    int pipe_to_shell;
-    uint64_t last_activity_ticks;
-    bool menu_focus_dirty;
-};
-
 static void term_event(App *app, const Event *ev)
 {
     TermRun *run = (TermRun *)app_user(app);
@@ -1534,6 +1619,7 @@ static void term_event(App *app, const Event *ev)
             term.refresh_window(*app_window(app));
             if (term.sync_resize())
                 run->needs_render = true;
+            term_sync_winsize(*run);
             break;
 
         case EVT_FOCUS:
@@ -1579,7 +1665,7 @@ static void term_event(App *app, const Event *ev)
                 run->needs_render = true;
             } else if (ev->mouse.button == 2) {
                 if (run->shell_alive)
-                    term_paste_to(run->pipe_to_shell);
+                    term_paste_to(*run);
                 run->last_activity_ticks = get_ticks();
                 run->needs_render = true;
             }
@@ -1625,20 +1711,13 @@ static void term_event(App *app, const Event *ev)
                 term_copy_selection(term);
                 break;
             }
-            if ((uint8_t)c == 3) { // Ctrl+C: SIGINT to the shell (its handler
-                                   // interrupts the foreground job or cancels
-                                   // the input line). Never forwarded as a byte.
-                if (run->shell_alive && run->shell_pid > 0)
-                    kill(run->shell_pid, SIGINT);
-                break;
-            }
             if ((uint8_t)c == KEY_CTRL_INSERT) { // CUA copy alternative
                 term_copy_selection(term);
                 break;
             }
             if ((uint8_t)c == KEY_SHIFT_INSERT) { // CUA paste alternative
                 if (run->shell_alive)
-                    term_paste_to(run->pipe_to_shell);
+                    term_paste_to(*run);
                 run->last_activity_ticks = get_ticks();
                 run->needs_render = true;
                 break;
@@ -1655,7 +1734,7 @@ static void term_event(App *app, const Event *ev)
             }
             if ((uint8_t)c == 22) { // Ctrl+V (or Ctrl+Shift+V) pastes into the shell.
                 if (run->shell_alive)
-                    term_paste_to(run->pipe_to_shell);
+                    term_paste_to(*run);
                 run->last_activity_ticks = get_ticks();
                 run->needs_render = true;
                 break;
@@ -1666,10 +1745,7 @@ static void term_event(App *app, const Event *ev)
                 run->needs_render = true;
             }
 
-            if (run->shell_alive) {
-                if (write(run->pipe_to_shell, &c, 1) < 0)
-                    run->shell_alive = false;
-            }
+            (void)term_queue_input(*run, &c, 1);
             run->last_activity_ticks = get_ticks();
             break;
         }
@@ -1677,12 +1753,14 @@ static void term_event(App *app, const Event *ev)
         default:
             break;
     }
+    term_flush_input(*run);
+    term_update_epoll(*run);
 }
 
 static void term_menu(App *app, uint32_t cmd)
 {
     TermRun *run = (TermRun *)app_user(app);
-    term_handle_menu_command(*run->term, cmd, run->pipe_to_shell, &run->shell_alive, &run->needs_render);
+    term_handle_menu_command(*run, cmd);
 }
 
 static void term_settings(App *app)
@@ -1690,6 +1768,62 @@ static void term_settings(App *app)
     TermRun *run = (TermRun *)app_user(app);
     run->term->theme_changed();
     run->needs_render = true;
+}
+
+static void term_close_master(TermRun &run)
+{
+    if (run.master_fd >= 0) {
+        close(run.master_fd);
+        run.master_fd = -1;
+    }
+}
+
+static void term_reap_child(TermRun &run)
+{
+    if (run.shell_pid > 0 && !run.shell_reaped) {
+        term_close_master(run);
+        bool reaped = false;
+        for (int attempt = 0; attempt < 100; attempt++) {
+            const int result = waitpid(run.shell_pid, nullptr, WNOHANG);
+            if (result == run.shell_pid) {
+                reaped = true;
+                break;
+            }
+            if (result < 0 && errno != EINTR)
+                break;
+            sleep_ms(2);
+        }
+        if (!reaped) {
+            (void)kill(-run.shell_pid, SIGKILL);
+            (void)waitpid(run.shell_pid, nullptr, 0);
+        }
+        run.shell_reaped = true;
+    }
+    term_close_master(run);
+}
+
+static void term_complete(TermRun &run)
+{
+    if (!run.shell_alive && run.shell_reaped)
+        return;
+    run.shell_alive = false;
+    run.hung_up = true;
+    term_reap_child(run);
+    run.term->write_string("\r\n[Process completed]\r\n");
+    run.needs_render = true;
+}
+
+static void term_abort(TermRun &run)
+{
+    run.shell_alive = false;
+    run.hung_up = true;
+    if (run.shell_pid > 0 && !run.shell_reaped)
+        (void)kill(-run.shell_pid, SIGHUP);
+    term_reap_child(run);
+    if (run.epfd >= 0) {
+        close(run.epfd);
+        run.epfd = -1;
+    }
 }
 
 extern "C" int main(int argc, char **argv)
@@ -1738,63 +1872,84 @@ extern "C" int main(int argc, char **argv)
     bool last_menu_clip = false;
     int last_menu_zoom = g_term_zoom;
 
-    int pipe_to_shell[2];
-    int pipe_from_shell[2];
-    if (pipe(pipe_to_shell) < 0 || pipe(pipe_from_shell) < 0) {
-        term.write_string("terminal: failed to create pipes\n");
+    int master_fd = -1;
+    int slave_fd = -1;
+    winsize initial_size = {25, 80, 0, 0};
+    if (openpty(&master_fd, &slave_fd, nullptr, nullptr, &initial_size) != 0) {
+        term.write_string("terminal: failed to create PTY\n");
         term.render_all();
         app_destroy(app);
         return 1;
     }
 
-    int shell_pid = fork();
-    if (shell_pid < 0) {
+    termios tio = {};
+    if (tcgetattr(slave_fd, &tio) != 0) {
+        close(slave_fd);
+        close(master_fd);
+        app_destroy(app);
+        return 1;
+    }
+    // The shell already provides editing and echo. Keep signal characters,
+    // CR-to-NL input and output postprocessing, but disable canonical/echo.
+    tio.c_lflag &= ~(ICANON | ECHO | ECHOE | ECHOK | ECHONL);
+    tio.c_cc[VMIN] = 1;
+    tio.c_cc[VTIME] = 0;
+    const int master_flags = fcntl(master_fd, F_GETFL);
+    if (tcsetattr(slave_fd, TCSANOW, &tio) != 0 || master_flags < 0 ||
+        fcntl(master_fd, F_SETFL, master_flags | O_NONBLOCK) != 0) {
+        close(slave_fd);
+        close(master_fd);
+        app_destroy(app);
+        return 1;
+    }
+
+    run.shell_pid = fork();
+    run.master_fd = master_fd;
+    run.epfd = -1;
+    if (run.shell_pid < 0) {
         term.write_string("terminal: failed to fork child process\n");
         term.render_all();
+        close(slave_fd);
+        close(master_fd);
         app_destroy(app);
         return 1;
     }
 
-    if (shell_pid == 0) {
-        // Child: shell process
-        dup2(pipe_to_shell[0], 0);
-        dup2(pipe_from_shell[1], 1);
-        dup2(pipe_from_shell[1], 2);
-
-        close(pipe_to_shell[0]);
-        close(pipe_to_shell[1]);
-        close(pipe_from_shell[0]);
-        close(pipe_from_shell[1]);
-
+    if (run.shell_pid == 0) {
+        const bool ready = setsid() >= 0 && ioctl(slave_fd, TIOCSCTTY, 0) == 0 && dup2(slave_fd, 0) >= 0 &&
+                           dup2(slave_fd, 1) >= 0 && dup2(slave_fd, 2) >= 0;
+        close(master_fd);
+        if (slave_fd > 2)
+            close(slave_fd);
+        if (!ready)
+            _exit(127);
         execl("/bin/shell.elf", "shell", static_cast<char *>(nullptr));
-        printf("terminal: failed to execute /bin/shell.elf\n");
-        exit(127);
+        _exit(127);
     }
 
-    // Parent: terminal GUI emulator
-    close(pipe_to_shell[0]);
-    close(pipe_from_shell[1]);
-    run.pipe_to_shell = pipe_to_shell[1];
-    run.shell_pid = shell_pid;
-
-    int epfd = epoll_create(1);
-    if (epfd < 0) {
+    close(slave_fd);
+    run.shell_alive = true;
+    run.epfd = epoll_create(1);
+    if (run.epfd < 0) {
         term.write_string("terminal: failed to create epoll instance\n");
         term.render_all();
+        term_abort(run);
         app_destroy(app);
         return 1;
     }
 
-    struct epoll_event ev = {};
-    ev.events = EPOLLIN;
-    ev.data.fd = pipe_from_shell[0];
-    if (epoll_ctl(epfd, EPOLL_CTL_ADD, pipe_from_shell[0], &ev) < 0) {
+    epoll_event ev = {};
+    ev.events = EPOLLIN | EPOLLHUP | EPOLLERR;
+    ev.data.fd = master_fd;
+    if (epoll_ctl(run.epfd, EPOLL_CTL_ADD, master_fd, &ev) < 0) {
         term.write_string("terminal: failed to configure epoll\n");
         term.render_all();
+        term_abort(run);
         app_destroy(app);
         return 1;
     }
 
+    term_sync_winsize(run);
     bool last_blink_on = true;
     while (true) {
         bool saw_event = false;
@@ -1805,39 +1960,33 @@ extern "C" int main(int argc, char **argv)
         if (!app_pump(app))
             break;
 
-        // 2. Poll/Read shell output if alive. Drain everything the pipe
-        //    holds before rendering so bursty output costs one redraw, not
-        //    one redraw per chunk (the visible "word-by-word" effect).
+        // 2. Drain final PTY output in bounded nonblocking chunks. EAGAIN is
+        // ordinary backpressure, not child death; EIO/EOF after the drain is
+        // the last-slave hangup and drives the one-time reap/banner.
         if (run.shell_alive) {
-            int timeout = (run.needs_render) ? 0 : 16;
-            struct epoll_event events[1];
-            int n = epoll_wait(epfd, events, 1, timeout);
+            const int timeout = run.needs_render ? 0 : 16;
+            epoll_event events[1];
+            const int n = epoll_wait(run.epfd, events, 1, timeout);
             char read_buf[4096];
             for (int drain = 0; run.shell_alive && n > 0 && drain < 16; drain++) {
-                int bytes_read = read(pipe_from_shell[0], read_buf, sizeof(read_buf));
+                const int bytes_read = read(run.master_fd, read_buf, sizeof(read_buf));
                 if (bytes_read > 0) {
                     term.write_bytes(read_buf, (size_t)bytes_read);
                     run.needs_render = true;
                     saw_event = true;
                     run.last_activity_ticks = get_ticks();
-                    // read() blocks on an empty pipe: only keep draining
-                    // while epoll says more data is already pending.
-                    n = epoll_wait(epfd, events, 1, 0);
                     continue;
                 }
-                // 0 = EOF; <0 = read error. Either way the shell is gone — do
-                // not leave shell_alive set or the loop busy-spins on the pipe.
-                if (bytes_read <= 0) {
-                    run.shell_alive = false;
-                    // Reap the child so it does not linger as a zombie for
-                    // the terminal's remaining lifetime.
-                    waitpid(run.shell_pid, nullptr, 0);
-                    term.write_string("\r\n[Process completed]\r\n");
-                    run.needs_render = true;
-                    saw_event = true;
-                }
+                if (bytes_read < 0 && errno == EINTR)
+                    continue;
+                if (bytes_read < 0 && errno == EAGAIN)
+                    break;
+                term_complete(run);
+                saw_event = true;
                 break;
             }
+            term_flush_input(run);
+            term_update_epoll(run);
         }
 
         // Republish the menu model when Copy/Paste availability or focus
@@ -1878,6 +2027,7 @@ extern "C" int main(int argc, char **argv)
         }
     }
 
+    term_abort(run);
     app_destroy(app);
     return 0;
 }

@@ -51,7 +51,7 @@ A fixed table of 512 entries, one 4 KiB page each, with last-access accounting f
 - Closing either end wakes both queues.
 - `pipe_is_ready()` reports EPOLLIN/EPOLLOUT/EPOLLHUP/EPOLLERR for epoll.
 
-Shell pipelines and the terminal app use real kernel pipes; the shell's line editor additionally uses `epoll` on pipe fds.
+Shell pipelines use real kernel pipes. The terminal app instead runs the shell on a controlling PTY and uses nonblocking `epoll` on the master; the shell's line editor uses the PTY in raw-with-`ISIG` mode.
 
 ## memfd
 

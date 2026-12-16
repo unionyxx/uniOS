@@ -15,21 +15,14 @@ ShellState *g_current_shell = &g_shell_state;
 char cmd_buffer[256];
 TextEdit cmd_edit;
 
-// Ctrl+C job control. The terminal sends SIGINT here instead of the kernel
-// signaling an arbitrary running process. While a foreground child is being
-// waited on, the handler forwards SIGINT to it; otherwise it flags the input
-// readers to cancel the current line.
+// Ctrl+C job control. The PTY's line discipline signals the foreground
+// process group directly, including any running children. The handler only
+// records line cancellation; forwarding would deliver SIGINT twice.
 volatile int shell_sigint_pending = 0;
-volatile int shell_foreground_pid = 0;
 
 static void shell_sigint_handler(int)
 {
-    if (shell_foreground_pid > 0) {
-        kill(shell_foreground_pid, SIGINT);
-        shell_foreground_pid = 0;
-    } else {
-        shell_sigint_pending = 1;
-    }
+    shell_sigint_pending = 1;
 }
 
 // Consumes a pending line-cancel request; the caller prints ^C and restarts.
@@ -53,14 +46,12 @@ static int shell_exit_status(int status)
 // child's exit status.
 static int shell_wait_foreground(int pid, int *status)
 {
-    shell_foreground_pid = pid;
     int rc;
     do {
         rc = waitpid(pid, status, 0);
     } while (rc < 0 && errno == EINTR); // a handler ran: retry the wait
     if (rc >= 0 && status)
         *status = shell_exit_status(*status);
-    shell_foreground_pid = 0;
     return rc;
 }
 
@@ -758,8 +749,14 @@ void shell_get_line(char *buf, int max_len)
             return;
         }
         char raw;
-        if (read(0, &raw, 1) <= 0)
-            continue;
+        const int got = read(0, &raw, 1);
+        if (got == 0)
+            exit(0);
+        if (got < 0) {
+            if (errno == EINTR)
+                continue;
+            exit(1);
+        }
         unsigned char c = (unsigned char)raw;
 
         if (c == '\n' || c == '\r') {

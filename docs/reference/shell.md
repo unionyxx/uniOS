@@ -1,6 +1,6 @@
 # Shell
 
-The shell (`/bin/shell.elf`, `src/usr/shell/`) is a line-oriented command interpreter with builtins, pipelines, redirection, scripting, history, and tab completion. The terminal app hosts it as a child process wired through pipes.
+The shell (`/bin/shell.elf`, `src/usr/shell/`) is a line-oriented command interpreter with builtins, pipelines, redirection, scripting, history, and tab completion. The terminal app starts it in a new session with a controlling PTY on stdin/stdout/stderr. The PTY is raw with signal characters enabled because the shell performs its own editing and echo; Ctrl+C therefore reaches the foreground process group directly without duplicate forwarding.
 
 ## Starting Programs
 

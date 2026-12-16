@@ -2322,6 +2322,98 @@ out:
     return ok;
 }
 
+/* ---- terminal: a real shell on its controlling PTY. -------------------- */
+
+static bool scenario_terminal(void)
+{
+    int master = -1, slave = -1, pid = -1, status = 0;
+    bool output = false, hung_up = false, reaped = false, ok = false;
+    struct winsize ws = {25, 80, 0, 0};
+    if (openpty(&master, &slave, NULL, NULL, &ws) != 0)
+        return false;
+
+    struct termios tio;
+    if (tcgetattr(slave, &tio) != 0)
+        goto out;
+    tio.c_lflag &= ~(ICANON | ECHO | ECHOE | ECHOK | ECHONL);
+    tio.c_cc[VMIN] = 1;
+    tio.c_cc[VTIME] = 0;
+    const int flags = fcntl(master, F_GETFL);
+    if (tcsetattr(slave, TCSANOW, &tio) != 0 || flags < 0 || fcntl(master, F_SETFL, flags | O_NONBLOCK) != 0)
+        goto out;
+
+    pid = fork();
+    if (pid < 0)
+        goto out;
+    if (pid == 0) {
+        const bool ready = setsid() >= 0 && ioctl(slave, TIOCSCTTY, 0) == 0 && dup2(slave, 0) >= 0 &&
+                           dup2(slave, 1) >= 0 && dup2(slave, 2) >= 0;
+        close(master);
+        if (slave > 2)
+            close(slave);
+        if (!ready)
+            _exit(127);
+        execl("/bin/shell.elf", "shell", (char *)NULL);
+        _exit(127);
+    }
+    close(slave);
+    slave = -1;
+    if (!pty_write_exact(master, "exit\n", 5))
+        goto out;
+
+    for (int attempt = 0; attempt < 1000 && !hung_up; attempt++) {
+        char buf[256];
+        const int got = read(master, buf, sizeof(buf));
+        if (got > 0) {
+            output = true;
+            continue;
+        }
+        if (got < 0 && errno == EINTR)
+            continue;
+        if (got < 0 && errno == EAGAIN) {
+            sleep_ms(2);
+            continue;
+        }
+        if (got < 0 && errno == EIO) {
+            hung_up = true;
+            break;
+        }
+        break;
+    }
+
+    for (int attempt = 0; attempt < 100 && !reaped; attempt++) {
+        const pid_t got = waitpid(pid, &status, WNOHANG);
+        if (got == pid) {
+            reaped = true;
+            break;
+        }
+        if (got < 0 && errno != EINTR)
+            break;
+        sleep_ms(2);
+    }
+    ok = hung_up && output && reaped && WIFEXITED(status) && WEXITSTATUS(status) == 0;
+
+out:
+    if (slave >= 0)
+        close(slave);
+    if (master >= 0)
+        close(master);
+    if (pid > 0 && !reaped) {
+        (void)kill(-pid, SIGKILL);
+        (void)waitpid(pid, NULL, 0);
+    }
+    if (!ok)
+        LOG_ERROR(LOG_SCOPE, "scenario terminal: output=%d hangup=%d reaped=%d status=%x errno=%d", output, hung_up,
+                  reaped, status, errno);
+
+    int recycle_master = -1, recycle_slave = -1;
+    if (openpty(&recycle_master, &recycle_slave, NULL, NULL, NULL) != 0)
+        return false;
+    close(recycle_slave);
+    close(recycle_master);
+    return ok;
+}
+
 int main(int argc, char **argv)
 {
     if (argc == 6 && strcmp(argv[5], EXEC_MARKER) == 0)
@@ -2342,19 +2434,20 @@ int main(int argc, char **argv)
     const bool jobs_ok = scenario_jobctl();
     const bool time_ok = scenario_time();
     const bool pty_ok = scenario_pty();
+    const bool term_ok = scenario_terminal();
 
     LOG_INFO(LOG_SCOPE,
              "thread self-test summary: create=%s mutex=%s cond=%s join=%s detach=%s tls=%s wavprobe=%s exec=%s "
-             "net=%s sig=%s fault=%s child=%s jobs=%s time=%s pty=%s",
+             "net=%s sig=%s fault=%s child=%s jobs=%s time=%s pty=%s term=%s",
              create_ok ? "PASS" : "FAIL", mutex_ok ? "PASS" : "FAIL", cond_ok ? "PASS" : "FAIL",
              join_ok ? "PASS" : "FAIL", detach_ok ? "PASS" : "FAIL", tls_ok ? "PASS" : "FAIL",
              wavprobe_ok ? "PASS" : "FAIL", exec_ok ? "PASS" : "FAIL",
              net_ok ? (g_net_skipped ? "SKIP" : "PASS") : "FAIL", sig_ok ? "PASS" : "FAIL", fault_ok ? "PASS" : "FAIL",
              child_ok ? "PASS" : "FAIL", jobs_ok ? "PASS" : "FAIL", time_ok ? "PASS" : "FAIL",
-             pty_ok ? "PASS" : "FAIL");
+             pty_ok ? "PASS" : "FAIL", term_ok ? "PASS" : "FAIL");
 
     return (create_ok && mutex_ok && cond_ok && join_ok && detach_ok && tls_ok && wavprobe_ok && exec_ok && net_ok &&
-            sig_ok && fault_ok && child_ok && jobs_ok && time_ok && pty_ok)
+            sig_ok && fault_ok && child_ok && jobs_ok && time_ok && pty_ok && term_ok)
                ? 0
                : 1;
 }
