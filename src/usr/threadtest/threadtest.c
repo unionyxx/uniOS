@@ -3085,13 +3085,6 @@ static bool scenario_filevm(void)
     pid_t child = -1;
     bool child_reaped = false;
     bool ok = false;
-    const int saved_sigchld_count = g_sigchld_count;
-    int saved_sigchld_codes[6];
-    int saved_sigchld_pids[6];
-    int saved_sigchld_statuses[6];
-    memcpy(saved_sigchld_codes, (const void *)g_sigchld_codes, sizeof(saved_sigchld_codes));
-    memcpy(saved_sigchld_pids, (const void *)g_sigchld_pids, sizeof(saved_sigchld_pids));
-    memcpy(saved_sigchld_statuses, (const void *)g_sigchld_statuses, sizeof(saved_sigchld_statuses));
     const char *stage = "open";
 
     unlink(disk_path);
@@ -3231,13 +3224,6 @@ out:
         (void)waitpid(child, NULL, 0);
     }
 
-    // Job-control tests leave their recorder armed with five events. This
-    // scenario is not a SIGCHLD test, so preserve that state for the terminal
-    // scenario instead of consuming its final recorder slot.
-    memcpy((void *)g_sigchld_codes, saved_sigchld_codes, sizeof(saved_sigchld_codes));
-    memcpy((void *)g_sigchld_pids, saved_sigchld_pids, sizeof(saved_sigchld_pids));
-    memcpy((void *)g_sigchld_statuses, saved_sigchld_statuses, sizeof(saved_sigchld_statuses));
-    g_sigchld_count = saved_sigchld_count;
     sync();
     unlink(disk_path);
     unlink(root_path);
@@ -3572,6 +3558,9 @@ out:
 
 static bool scenario_terminal(void)
 {
+    // This scenario has its own child lifecycle and does not test SIGCHLD.
+    // Do not let earlier scenarios' recorded events exhaust the shared array.
+    g_sigchld_count = 0;
     int master = -1, slave = -1, pid = -1, status = 0;
     bool output = false, hung_up = false, reaped = false, ok = false;
     struct winsize ws = {25, 80, 0, 0};

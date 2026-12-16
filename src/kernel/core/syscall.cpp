@@ -732,6 +732,7 @@ bool munmap_process_range(Process *p, uint64_t addr, size_t length)
                 pages_left < k_oom_chunk_pages ? pages_left : static_cast<uint64_t>(k_oom_chunk_pages);
             const uint64_t chunk_end = chunk + chunk_pages * 4096;
             size_t freed_count = 0;
+            size_t cleared_count = 0;
             uint64_t chunk_flags = spinlock_acquire_irqsave(p->vma_lock_ptr);
             for (uint64_t virt = chunk; virt < chunk_end; virt += 4096) {
                 if (vma_find(p->vmalist->head, virt))
@@ -741,12 +742,14 @@ bool munmap_process_range(Process *p, uint64_t addr, size_t length)
                     continue;
                 const bool external = (vmm_get_page_flags_in(p->page_table, virt) & PTE_EXTERNAL) != 0;
                 vmm_unmap_page_no_flush(p->page_table, virt);
+                cleared_count++;
                 if (!external)
                     chunk_frames[freed_count++] = phys;
             }
             spinlock_release_irqrestore(p->vma_lock_ptr, chunk_flags);
-            if (freed_count > 0) {
+            if (cleared_count > 0)
                 vmm_invalidate_tlb_range(chunk, chunk_pages);
+            if (freed_count > 0) {
 #ifdef DEBUG
                 g_mmap_debug_rollback_seq = 2;
 #endif
@@ -768,18 +771,21 @@ bool munmap_process_range(Process *p, uint64_t addr, size_t length)
     }
 
     size_t freed_count = 0;
+    size_t cleared_count = 0;
     for (uint64_t virt = addr; virt < end_addr; virt += 4096) {
         uint64_t phys = vmm_virt_to_phys_in(p->page_table, virt);
         if (!phys)
             continue;
         const bool external = (vmm_get_page_flags_in(p->page_table, virt) & PTE_EXTERNAL) != 0;
         vmm_unmap_page_no_flush(p->page_table, virt);
+        cleared_count++;
         if (!external)
             freed_phys[freed_count++] = phys;
     }
     spinlock_release_irqrestore(p->vma_lock_ptr, sl_flags);
 
-    vmm_invalidate_tlb_range(addr, num_pages);
+    if (cleared_count > 0)
+        vmm_invalidate_tlb_range(addr, num_pages);
 
     // Wake futex waiters keyed on the freed pages BEFORE the frames return
     // to the PMM: once recycled, a new owner's futex would inherit (and
@@ -1681,26 +1687,32 @@ extern "C" int64_t sys_mprotect(void *addr, size_t len, int prot)
             curr->flags = pte_flags | (curr->flags & (PTE_SHARED | PTE_EXTERNAL));
         }
     }
+    bool changed = false;
+    const VMA *vma = current->vmalist->head;
     for (uint64_t page_vaddr = start_addr; page_vaddr < end_addr; page_vaddr += 4096) {
-        uint64_t phys = vmm_virt_to_phys_in(current->page_table, page_vaddr);
-        if (phys != 0) {
-            uint64_t old_flags = vmm_get_page_flags_in(current->page_table, page_vaddr);
-            uint64_t new_flags = pte_flags | (old_flags & (PTE_SHARED | PTE_EXTERNAL));
-            const VMA *vma = vma_find(current->vmalist->head, page_vaddr);
-            if (vma && vma->type == VMAType::File && vma->backing_node && vma->backing_shared)
-                new_flags &= ~PTE_WRITABLE; // first write marks the cache dirty
-            // COW pages (frame still shared with a fork child) must not
-            // become writable in place: the parent would write the shared
-            // frame while the child maps it read-only. Leave RO and let the
-            // write fault path do the copy.
-            if ((new_flags & PTE_WRITABLE) && !(new_flags & PTE_SHARED) &&
-                pmm_get_refcount(reinterpret_cast<void *>(phys & ~0xFFFULL)) > 1)
-                new_flags &= ~PTE_WRITABLE;
-            vmm_replace_page_in(current->page_table, page_vaddr, phys & ~0xFFFULL, new_flags);
+        while (vma && vma->end <= page_vaddr)
+            vma = vma->next;
+        const uint64_t entry = vmm_get_pte_in(current->page_table, page_vaddr);
+        if (!(entry & PTE_PRESENT))
+            continue;
+        const uint64_t phys = entry & 0x000FFFFFFFFFF000ULL;
+        const uint64_t old_flags = entry & (0xFFFULL | PTE_NX | PTE_SHARED | PTE_EXTERNAL);
+        uint64_t new_flags = pte_flags | (old_flags & (PTE_SHARED | PTE_EXTERNAL));
+        if (vma && vma->type == VMAType::File && vma->backing_node && vma->backing_shared)
+            new_flags &= ~PTE_WRITABLE; // first write marks the cache dirty
+        // COW pages must not become writable in place while another address
+        // space still references the frame. Their write fault performs COW.
+        if ((new_flags & PTE_WRITABLE) && !(new_flags & PTE_SHARED) &&
+            pmm_get_refcount(reinterpret_cast<void *>(phys)) > 1)
+            new_flags &= ~PTE_WRITABLE;
+        if (old_flags != new_flags) {
+            vmm_replace_page_in(current->page_table, page_vaddr, phys, new_flags);
+            changed = true;
         }
     }
     spinlock_release_irqrestore(current->vma_lock_ptr, sl_flags);
-    vmm_invalidate_tlb_range(start_addr, (end_addr - start_addr) / 4096);
+    if (changed)
+        vmm_invalidate_tlb_range(start_addr, (end_addr - start_addr) / 4096);
 
     return 0;
 }
@@ -1908,31 +1920,27 @@ extern "C" uint64_t sys_mmap_impl(uint64_t length_raw, uint64_t prot, uint64_t m
     // the lock BEFORE its single batched shootdown - never under it.
     MmapRollbackJournal journal = {};
     uint64_t vma_flags_lock = spinlock_acquire_irqsave(p->vma_lock_ptr);
-    bool overlap_found;
-    do {
-        overlap_found = false;
-        for (VMA *curr = p->vmalist->head; curr; curr = curr->next) {
-            uint64_t probe_end = 0;
-            if (!checked_add_u64(virt_start, length, &probe_end)) {
+    // VMAs are sorted. Once a collision advances virt_start past a node's
+    // end, that node and every earlier node stay behind the probe, so the
+    // first-fit walk never needs to restart at the list head.
+    for (VMA *curr = p->vmalist->head; curr; curr = curr->next) {
+        uint64_t probe_end = 0;
+        if (!checked_add_u64(virt_start, length, &probe_end)) {
+            spinlock_release_irqrestore(p->vma_lock_ptr, vma_flags_lock);
+            if (mapped_file)
+                file_release(mapped_file);
+            return static_cast<uint64_t>(-ENOMEM);
+        }
+        if (virt_start < curr->end && probe_end > curr->start) {
+            if (curr->end > UINT64_MAX - 0xFFFULL) {
                 spinlock_release_irqrestore(p->vma_lock_ptr, vma_flags_lock);
                 if (mapped_file)
                     file_release(mapped_file);
                 return static_cast<uint64_t>(-ENOMEM);
             }
-            // Check if [virt_start, virt_start + length) overlaps with curr
-            if (virt_start < curr->end && probe_end > curr->start) {
-                if (curr->end > UINT64_MAX - 0xFFFULL) {
-                    spinlock_release_irqrestore(p->vma_lock_ptr, vma_flags_lock);
-                    if (mapped_file)
-                        file_release(mapped_file);
-                    return static_cast<uint64_t>(-ENOMEM);
-                }
-                virt_start = (curr->end + 0xFFFULL) & ~0xFFFULL;
-                overlap_found = true;
-                break; // Break and restart check from the new virt_start
-            }
+            virt_start = (curr->end + 0xFFFULL) & ~0xFFFULL;
         }
-    } while (overlap_found);
+    }
 
     uint64_t virt_end = 0;
     if (!checked_add_u64(virt_start, length, &virt_end) || virt_end >= USER_STACK_TOP) {

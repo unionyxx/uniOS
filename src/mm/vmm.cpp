@@ -69,6 +69,14 @@ struct TlbCpuQueue
 static TlbShootdown g_tlb_shootdown;
 static TlbCpuQueue g_tlb_queues[CONFIG_SMP_MAX_CPUS];
 static uint8_t g_tlb_shootdown_vector = 0;
+#ifdef DEBUG
+static uint64_t g_tlb_invalidation_calls = 0;
+
+uint64_t vmm_debug_tlb_invalidation_count()
+{
+    return __atomic_load_n(&g_tlb_invalidation_calls, __ATOMIC_RELAXED);
+}
+#endif
 
 static inline void tlb_flush_range_local(uint64_t addr, uint64_t pages)
 {
@@ -176,6 +184,9 @@ void vmm_invalidate_tlb_range(uint64_t virt_start, size_t pages)
 {
     if (pages == 0)
         return;
+#ifdef DEBUG
+    __atomic_add_fetch(&g_tlb_invalidation_calls, 1, __ATOMIC_RELAXED);
+#endif
 
     tlb_flush_range_local(virt_start, pages);
 
@@ -641,7 +652,7 @@ uint64_t vmm_get_hhdm_offset()
 
 static void free_page_table_level(uint64_t *table, int level);
 
-[[nodiscard]] static bool clone_page_table_level(uint64_t *src, uint64_t *dst, int level)
+[[nodiscard]] static bool clone_page_table_level(uint64_t *src, uint64_t *dst, int level, bool *downgraded)
 {
     for (int i = 0; i < 512; i++) {
         if (!(src[i] & PTE_PRESENT)) {
@@ -665,6 +676,8 @@ static void free_page_table_level(uint64_t *table, int level);
                 if (flags & PTE_WRITABLE) {
                     flags &= ~PTE_WRITABLE;
                     src[i] &= ~PTE_WRITABLE;
+                    if (downgraded)
+                        *downgraded = true;
                 }
                 dst[i] = src_phys | flags;
             }
@@ -686,7 +699,7 @@ static void free_page_table_level(uint64_t *table, int level);
             uint64_t *src_table = reinterpret_cast<uint64_t *>(src_phys + g_hhdm_offset);
             kstring::zero_memory(next_level_virt, 512 * sizeof(uint64_t));
 
-            if (!clone_page_table_level(src_table, next_level_virt, level - 1)) {
+            if (!clone_page_table_level(src_table, next_level_virt, level - 1, downgraded)) {
                 pmm_free_frame(next_level_frame);
                 free_page_table_level(dst, level);
                 return false;
@@ -697,10 +710,13 @@ static void free_page_table_level(uint64_t *table, int level);
     return true;
 }
 
-uint64_t *vmm_clone_address_space(const uint64_t *src_pml4)
+uint64_t *vmm_clone_address_space(const uint64_t *src_pml4, bool *downgrade_out)
 {
     if (!src_pml4)
         return nullptr;
+    bool downgraded = false;
+    if (downgrade_out)
+        *downgrade_out = false;
 
     void *frame = pmm_alloc_frame();
     if (!frame)
@@ -726,6 +742,8 @@ uint64_t *vmm_clone_address_space(const uint64_t *src_pml4)
         if (!new_pdpt) {
             KLOG(LogModule::Mem, LogLevel::Error, "vmm_clone_address_space: failed to allocate PDPT for index %d", i);
             vmm_free_address_space(new_pml4);
+            if (downgrade_out)
+                *downgrade_out = downgraded;
             return nullptr;
         }
 
@@ -733,9 +751,11 @@ uint64_t *vmm_clone_address_space(const uint64_t *src_pml4)
         uint64_t *src_pdpt = reinterpret_cast<uint64_t *>(src_phys + g_hhdm_offset);
         kstring::zero_memory(new_pdpt_virt, 512 * sizeof(uint64_t));
 
-        if (!clone_page_table_level(src_pdpt, new_pdpt_virt, 3)) {
+        if (!clone_page_table_level(src_pdpt, new_pdpt_virt, 3, &downgraded)) {
             pmm_free_frame(new_pdpt);
             vmm_free_address_space(new_pml4);
+            if (downgrade_out)
+                *downgrade_out = downgraded;
             return nullptr;
         }
         new_pml4[i] = reinterpret_cast<uint64_t>(new_pdpt) | flags;
@@ -743,10 +763,13 @@ uint64_t *vmm_clone_address_space(const uint64_t *src_pml4)
 
     asm volatile("sfence" ::: "memory");
 
-    uint64_t current_cr3;
-    asm volatile("mov %%cr3, %0" : "=r"(current_cr3));
-    if ((current_cr3 & ~0xFFFULL) == (reinterpret_cast<uint64_t>(src_pml4) - g_hhdm_offset)) {
-        asm volatile("mov %0, %%cr3" ::"r"(current_cr3) : "memory");
+    if (downgrade_out) {
+        *downgrade_out = downgraded;
+    } else if (downgraded) {
+        uint64_t current_cr3;
+        asm volatile("mov %%cr3, %0" : "=r"(current_cr3));
+        if ((current_cr3 & ~0xFFFULL) == (reinterpret_cast<uint64_t>(src_pml4) - g_hhdm_offset))
+            asm volatile("mov %0, %%cr3" ::"r"(current_cr3) : "memory");
     }
 
     return new_pml4;

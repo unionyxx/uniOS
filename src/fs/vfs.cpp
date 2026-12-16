@@ -473,13 +473,27 @@ static PageCacheEntry *pc_evict_and_allocate_locked(VNode *node, uint64_t page_i
     return nullptr;
 }
 
-static PageCacheEntry *pc_get_page(VNode *node, uint64_t page_index)
+static void pc_mapping_ref_locked(PageCacheEntry *entry, uint64_t *mapping_phys)
 {
+    if (!mapping_phys)
+        return;
+    const uint64_t phys = pc_data_phys(*entry);
+    if (phys)
+        pmm_refcount_inc(reinterpret_cast<void *>(phys));
+    *mapping_phys = phys;
+    entry->pin_count--;
+}
+
+static PageCacheEntry *pc_get_page(VNode *node, uint64_t page_index, uint64_t *mapping_phys = nullptr)
+{
+    if (mapping_phys)
+        *mapping_phys = 0;
     uint64_t flags = spinlock_acquire_irqsave(&g_pc_lock);
     PageCacheEntry *entry = pc_find_locked(node, page_index);
     if (entry) {
         entry->last_access = ++g_page_cache_tick;
         entry->pin_count++;
+        pc_mapping_ref_locked(entry, mapping_phys);
         spinlock_release_irqrestore(&g_pc_lock, flags);
         return entry;
     }
@@ -515,6 +529,7 @@ static PageCacheEntry *pc_get_page(VNode *node, uint64_t page_index)
     if (entry) {
         entry->last_access = ++g_page_cache_tick;
         entry->pin_count++;
+        pc_mapping_ref_locked(entry, mapping_phys);
         spinlock_release_irqrestore(&g_pc_lock, flags);
         pmm_free_frame(temp_frame);
         return entry;
@@ -533,6 +548,7 @@ static PageCacheEntry *pc_get_page(VNode *node, uint64_t page_index)
     entry->data = temp_buf;
     entry->valid = true;
     entry->pin_count++;
+    pc_mapping_ref_locked(entry, mapping_phys);
     spinlock_release_irqrestore(&g_pc_lock, flags);
 
     for (size_t i = 0; i < dropped_count; i++)
@@ -1094,14 +1110,9 @@ uint64_t vfs_mmap_page(VNode *node, uint64_t file_offset)
     if (!vfs_mmap_supported(node) || (file_offset & 0xFFFULL) != 0 || file_offset >= node->size)
         return 0;
 
-    PageCacheEntry *entry = pc_get_page(node, file_offset / 4096);
-    if (!entry)
-        return 0;
-    const uint64_t phys = pc_data_phys(*entry);
-    if (phys)
-        pmm_refcount_inc(reinterpret_cast<void *>(phys));
-    pc_unpin_page(entry);
-    return phys;
+    uint64_t phys = 0;
+    PageCacheEntry *entry = pc_get_page(node, file_offset / 4096, &phys);
+    return entry ? phys : 0;
 }
 
 bool vfs_mmap_mark_dirty(VNode *node, uint64_t file_offset, uint64_t phys)

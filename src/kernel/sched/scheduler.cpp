@@ -2273,10 +2273,15 @@ bool g_ktest_fail_vma_list_alloc = false;
     // references in a partial VMA clone are retired only after unlocking.
     uint64_t clone_flags = spinlock_acquire_irqsave(current_proc()->vma_lock_ptr);
     const bool had_vmas = current_proc()->vmalist->head != nullptr;
-    child->page_table = vmm_clone_address_space(current_proc()->page_table);
+    bool cow_downgraded = false;
+    child->page_table = vmm_clone_address_space(current_proc()->page_table, &cow_downgraded);
     VMA *retired = nullptr;
     VMA *cloned_head = child->page_table ? vma_clone(current_proc()->vmalist->head, &retired) : nullptr;
     spinlock_release_irqrestore(current_proc()->vma_lock_ptr, clone_flags);
+    // One shootdown covers both success and rollback, and no empty shootdown
+    // is needed when every cloned private leaf was already read-only.
+    if (cow_downgraded)
+        vmm_invalidate_tlb_range(0, 0x0000800000000000ULL / 4096ULL);
     if (!child->page_table || (had_vmas && !cloned_head)) {
         process_release_private_fds(child);
         if (child->page_table)
@@ -2290,11 +2295,6 @@ bool g_ktest_fail_vma_list_alloc = false;
         return static_cast<uint64_t>(-ENOMEM); // allocation failed: no child
     }
     child->vmalist->head = cloned_head;
-
-    // The COW downgrade cleared W on the parent's PTEs; other cores running
-    // the parent's threads may still cache writable translations. Invalidate
-    // the whole user range everywhere before the child becomes runnable.
-    vmm_invalidate_tlb_range(0, 0x0000800000000000ULL / 4096ULL);
 
     // The child keeps the parent's COW'd TLS block (thread-local values must
     // survive fork), but the inherited control block still names the forking

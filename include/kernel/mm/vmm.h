@@ -122,7 +122,10 @@ void vmm_unmap_kernel_stack(uint64_t stack_base);
  *  non-present leaf returns its software bits, e.g. PTE_KSTACK_GUARD). */
 [[nodiscard]] uint64_t vmm_get_pte_in(const uint64_t *pml4, uint64_t virt);
 
-[[nodiscard]] uint64_t *vmm_clone_address_space(const uint64_t *src_pml4);
+// When downgrade_out is supplied, the caller owns the required TLB flush for
+// any private writable leaf made read-only. Without it, the clone preserves
+// the original local-CR3-reload behavior.
+[[nodiscard]] uint64_t *vmm_clone_address_space(const uint64_t *src_pml4, bool *downgrade_out = nullptr);
 void vmm_free_address_space(const uint64_t *pml4);
 
 [[nodiscard]] uint64_t vmm_get_hhdm_offset();
@@ -152,6 +155,7 @@ bool vmm_handle_page_fault(uint64_t fault_addr, uint64_t error_code);
 #ifdef DEBUG
 void vmm_debug_set_populate_hook(void (*hook)(uint64_t));
 void vmm_debug_set_dirty_hook(void (*hook)(uint64_t));
+[[nodiscard]] uint64_t vmm_debug_tlb_invalidation_count();
 #endif
 void vmm_invalidate_tlb(uint64_t virt);
 void vmm_invalidate_tlb_range(uint64_t virt_start, size_t pages);

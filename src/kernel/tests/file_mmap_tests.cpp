@@ -121,6 +121,7 @@ KTEST(file_mmap_shared_private_and_lifetime)
     uint64_t readonly_map = 0;
     bool shared_alias_middle_mapped = false;
     uint64_t shared_phys = 0;
+    uint64_t invalidations_before = 0;
     uint8_t first = 0;
     uint8_t second = 0;
     uint8_t third = 0;
@@ -179,8 +180,10 @@ KTEST(file_mmap_shared_private_and_lifetime)
     shared_alias = sys_mmap_impl(k_map_bytes, PROT_READ | PROT_WRITE, MAP_SHARED, shared_fd, 0);
     FILE_VM_CHECK(static_cast<int64_t>(shared_alias) > 0);
     shared_alias_middle_mapped = true;
-    // mprotect must accept completely nonpresent file mappings.
+    // mprotect accepts nonpresent file mappings without an empty shootdown.
+    invalidations_before = vmm_debug_tlb_invalidation_count();
     FILE_VM_CHECK(sys_mprotect(reinterpret_cast<void *>(shared_alias), 4096, PROT_READ | PROT_WRITE) == 0);
+    FILE_VM_CHECK(vmm_debug_tlb_invalidation_count() == invalidations_before);
     KSTAC();
     first = *reinterpret_cast<volatile uint8_t *>(shared_alias);
     KCLAC();
@@ -205,9 +208,11 @@ KTEST(file_mmap_shared_private_and_lifetime)
     FILE_VM_CHECK(pread_fd(shared_fd, &readback, 1, 0) == 1);
     FILE_VM_CHECK(readback == 0xA5);
 
-    // Interior unmap preserves the right-hand VMA's file offset. The third
-    // page still resolves to the original file's third page.
+    // Interior unmap preserves the right-hand VMA's file offset. The middle
+    // page was never populated, so removing it needs no invalidation either.
+    invalidations_before = vmm_debug_tlb_invalidation_count();
     FILE_VM_CHECK(munmap_process_range(p, shared_alias + 4096, 4096));
+    FILE_VM_CHECK(vmm_debug_tlb_invalidation_count() == invalidations_before);
     shared_alias_middle_mapped = false;
     KSTAC();
     third = *reinterpret_cast<volatile uint8_t *>(shared_alias + 8192);
