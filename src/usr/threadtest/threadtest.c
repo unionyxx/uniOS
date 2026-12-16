@@ -33,6 +33,7 @@
 #include <termios.h>
 #include <time.h>
 #include <uapi/fs.h>
+#include <uapi/syscalls.h>
 #include <uapi/tcb.h>
 
 #include "../libc/config_utils.h"
@@ -1143,6 +1144,125 @@ out:
 static bool scenario_proc(void)
 {
     return scenario_proc_globals() && scenario_proc_lifecycle();
+}
+
+/* ---- priv: a worker drops its forked thread group to a fixed nonzero uid.
+ * The leader must observe the same uid, root cannot be regained, global
+ * mutations answer -EPERM, and the separate parent process stays root. */
+
+#define PRIVILEGE_TEST_UID 1000
+
+struct PrivilegeDropResult
+{
+    int64_t setuid_result;
+    uint64_t worker_uid;
+};
+
+static void *privilege_drop_worker(void *arg)
+{
+    struct PrivilegeDropResult *result = arg;
+    result->setuid_result = (int64_t)syscall1(SYS_SETUID, PRIVILEGE_TEST_UID);
+    result->worker_uid = syscall0(SYS_GETUID);
+    return NULL;
+}
+
+static int privilege_child_checks(void)
+{
+    if (syscall0(SYS_GETUID) != 0)
+        return 1;
+
+    struct PrivilegeDropResult drop = {0};
+    pthread_t worker;
+    if (pthread_create(&worker, NULL, privilege_drop_worker, &drop) != 0)
+        return 2;
+    if (pthread_join(worker, NULL) != 0)
+        return 3;
+    if (drop.setuid_result != 0 || drop.worker_uid != PRIVILEGE_TEST_UID)
+        return 4;
+    if (syscall0(SYS_GETUID) != PRIVILEGE_TEST_UID)
+        return 5;
+
+    if ((int64_t)syscall1(SYS_SETUID, 0) != -EPERM)
+        return 6;
+    if ((int64_t)syscall1(SYS_SETUID, PRIVILEGE_TEST_UID + 1) != -EPERM)
+        return 6;
+    if (syscall0(SYS_GETUID) != PRIVILEGE_TEST_UID)
+        return 7;
+
+    /* Read-only queries remain available after the drop. */
+    InputDeviceInfo devices[INPUT_MAX_DEVICES] = {0};
+    const int64_t device_count =
+        (int64_t)syscall2(SYS_INPUT_ENUM_DEVICES, (uint64_t)devices, (uint64_t)INPUT_MAX_DEVICES);
+    if (device_count < 2)
+        return 8;
+    NetStatus net = {0};
+    if ((int64_t)syscall1(SYS_NET_STATUS, (uint64_t)&net) != 0)
+        return 9;
+    const uint64_t epoch = syscall0(SYS_GET_UTC_EPOCH);
+    if (epoch < 946684800ULL || epoch >= 4102444800ULL)
+        return 10;
+
+    if ((int64_t)syscall1(SYS_SET_TIME, epoch) != -EPERM)
+        return 11;
+    if ((int64_t)syscall1(SYS_SET_TIMEZONE, 0) != -EPERM)
+        return 12;
+    if ((int64_t)syscall0(SYS_NET_RENEW) != -EPERM)
+        return 13;
+    if ((int64_t)syscall1(SYS_INPUT_SET_POINTER_SPEED, 256) != -EPERM)
+        return 14;
+    if ((int64_t)syscall2(SYS_INPUT_SET_REPEAT_RATE, 500, 33) != -EPERM)
+        return 15;
+    if ((int64_t)syscall2(SYS_INPUT_SET_DEVICE_ENABLED, devices[0].id, devices[0].enabled) != -EPERM)
+        return 16;
+    if ((int64_t)syscall1(SYS_GUI_REGISTER_WM, 0) != -EPERM)
+        return 17;
+
+    /* Keep irreversible operations last: a missing check must fail the boot
+     * rather than hide all the earlier mutation checks. */
+    if ((int64_t)syscall0(SYS_REBOOT) != -EPERM)
+        return 18;
+    if ((int64_t)syscall0(SYS_POWEROFF) != -EPERM)
+        return 19;
+    return 0;
+}
+
+static bool scenario_privilege(void)
+{
+    if (syscall0(SYS_GETUID) != 0) {
+        LOG_ERROR(LOG_SCOPE, "scenario priv: test parent did not start as root", 0);
+        return false;
+    }
+
+    const pid_t pid = fork();
+    if (pid < 0) {
+        LOG_ERROR(LOG_SCOPE, "scenario priv: fork failed, errno %d", errno);
+        return false;
+    }
+    if (pid == 0)
+        _exit(privilege_child_checks());
+
+    int status = 0;
+    pid_t waited;
+    do {
+        waited = waitpid(pid, &status, 0);
+    } while (waited < 0 && errno == EINTR);
+    if (waited != pid) {
+        LOG_ERROR(LOG_SCOPE, "scenario priv: waitpid failed, errno %d", errno);
+        (void)kill(pid, SIGKILL);
+        (void)waitpid(pid, NULL, 0);
+        return false;
+    }
+
+    const bool child_ok = WIFEXITED(status) && WEXITSTATUS(status) == 0;
+    if (!child_ok) {
+        LOG_ERROR(LOG_SCOPE, "scenario priv: non-root child failed check %d (status %x)",
+                  WIFEXITED(status) ? WEXITSTATUS(status) : -1, status);
+    }
+    if (syscall0(SYS_GETUID) != 0) {
+        LOG_ERROR(LOG_SCOPE, "scenario priv: child changed the parent's uid", 0);
+        return false;
+    }
+    return child_ok;
 }
 
 /* ---- exec: the process image is replaced with this binary started as
@@ -4145,6 +4265,7 @@ int main(int argc, char **argv)
     const bool tls_ok = scenario_tls();
     const bool wavprobe_ok = scenario_wavprobe();
     const bool proc_ok = scenario_proc();
+    const bool priv_ok = scenario_privilege();
     const bool exec_ok = scenario_exec();
     const bool net_ok = scenario_net();
     const bool sig_ok = scenario_signal();
@@ -4161,18 +4282,18 @@ int main(int argc, char **argv)
 
     LOG_INFO(
         LOG_SCOPE,
-        "thread self-test summary: create=%s mutex=%s cond=%s join=%s detach=%s tls=%s wavprobe=%s proc=%s exec=%s "
-        "net=%s sig=%s fault=%s child=%s jobs=%s time=%s pty=%s libc=%s stdio=%s filevm=%s unix=%s term=%s",
+        "thread self-test summary: create=%s mutex=%s cond=%s join=%s detach=%s tls=%s wavprobe=%s proc=%s priv=%s "
+        "exec=%s net=%s sig=%s fault=%s child=%s jobs=%s time=%s pty=%s libc=%s stdio=%s filevm=%s unix=%s term=%s",
         create_ok ? "PASS" : "FAIL", mutex_ok ? "PASS" : "FAIL", cond_ok ? "PASS" : "FAIL", join_ok ? "PASS" : "FAIL",
         detach_ok ? "PASS" : "FAIL", tls_ok ? "PASS" : "FAIL", wavprobe_ok ? "PASS" : "FAIL", proc_ok ? "PASS" : "FAIL",
-        exec_ok ? "PASS" : "FAIL", net_ok ? (g_net_skipped ? "SKIP" : "PASS") : "FAIL", sig_ok ? "PASS" : "FAIL",
-        fault_ok ? "PASS" : "FAIL", child_ok ? "PASS" : "FAIL", jobs_ok ? "PASS" : "FAIL", time_ok ? "PASS" : "FAIL",
-        pty_ok ? "PASS" : "FAIL", libc_ok ? "PASS" : "FAIL", stdio_ok ? "PASS" : "FAIL", filevm_ok ? "PASS" : "FAIL",
-        unix_ok ? "PASS" : "FAIL", term_ok ? "PASS" : "FAIL");
+        priv_ok ? "PASS" : "FAIL", exec_ok ? "PASS" : "FAIL", net_ok ? (g_net_skipped ? "SKIP" : "PASS") : "FAIL",
+        sig_ok ? "PASS" : "FAIL", fault_ok ? "PASS" : "FAIL", child_ok ? "PASS" : "FAIL", jobs_ok ? "PASS" : "FAIL",
+        time_ok ? "PASS" : "FAIL", pty_ok ? "PASS" : "FAIL", libc_ok ? "PASS" : "FAIL", stdio_ok ? "PASS" : "FAIL",
+        filevm_ok ? "PASS" : "FAIL", unix_ok ? "PASS" : "FAIL", term_ok ? "PASS" : "FAIL");
 
-    return (create_ok && mutex_ok && cond_ok && join_ok && detach_ok && tls_ok && wavprobe_ok && proc_ok && exec_ok &&
-            net_ok && sig_ok && fault_ok && child_ok && jobs_ok && time_ok && pty_ok && libc_ok && stdio_ok &&
-            filevm_ok && unix_ok && term_ok)
+    return (create_ok && mutex_ok && cond_ok && join_ok && detach_ok && tls_ok && wavprobe_ok && proc_ok && priv_ok &&
+            exec_ok && net_ok && sig_ok && fault_ok && child_ok && jobs_ok && time_ok && pty_ok && libc_ok &&
+            stdio_ok && filevm_ok && unix_ok && term_ok)
                ? 0
                : 1;
 }
