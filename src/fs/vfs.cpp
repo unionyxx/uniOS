@@ -48,6 +48,8 @@ static PageCacheEntry g_page_cache[MAX_CACHE_PAGES];
 static uint64_t g_page_cache_tick = 0;
 static Spinlock g_pc_lock = SPINLOCK_INIT;
 
+static void vfs_close_vnode_impl(VNode *node, bool purge_cache);
+
 struct MappedFileEntry
 {
     VNode *canonical;
@@ -398,7 +400,8 @@ static bool pc_flush_entry_unlocked(PageCacheEntry *entry, uint64_t &flags)
 
 // Evicts a victim and installs `node`. A replaced entry's reference on its
 // vnode is recorded in `dropped` and released by the caller AFTER g_pc_lock
-// is dropped (a close can recurse back into the page cache). Bounded: an
+// is dropped, with close-side purging suppressed because the cache operation
+// already handles that reference. Bounded: an
 // unflushable dirty victim (I/O error, OOM) is aged and skipped instead of
 // re-selecting it forever.
 static PageCacheEntry *pc_evict_and_allocate_locked(VNode *node, uint64_t page_index, uint64_t &flags, VNode **dropped,
@@ -540,7 +543,7 @@ static PageCacheEntry *pc_get_page(VNode *node, uint64_t page_index, uint64_t *m
         spinlock_release_irqrestore(&g_pc_lock, flags);
         pmm_free_frame(temp_frame);
         for (size_t i = 0; i < dropped_count; i++)
-            vfs_close_vnode(dropped[i]);
+            vfs_close_vnode_impl(dropped[i], false);
         return nullptr;
     }
 
@@ -552,7 +555,7 @@ static PageCacheEntry *pc_get_page(VNode *node, uint64_t page_index, uint64_t *m
     spinlock_release_irqrestore(&g_pc_lock, flags);
 
     for (size_t i = 0; i < dropped_count; i++)
-        vfs_close_vnode(dropped[i]);
+        vfs_close_vnode_impl(dropped[i], false);
     return entry;
 }
 
@@ -602,9 +605,9 @@ static int pc_purge_vnode(VNode *node)
         }
     }
 
-    // Capture the purge result before dropping cache references. Releasing a
-    // vnode can recursively enter the close-side purge and retry a failed
-    // writeback; that later retry must not erase this operation's EIO/EBUSY.
+    // Capture the purge result before dropping cache references. Those drops
+    // suppress close-side purging: this operation already handles every alias
+    // and must not recurse into another large purge frame or lose EIO/EBUSY.
     int result = 0;
     for (size_t i = 0; i < MAX_CACHE_PAGES; i++) {
         if (!g_page_cache[i].valid || !pc_match(g_page_cache[i], node))
@@ -621,10 +624,10 @@ static int pc_purge_vnode(VNode *node)
     spinlock_release_irqrestore(&g_pc_lock, flags);
 
     for (size_t i = 0; i < dropped_count; i++)
-        vfs_close_vnode(dropped[i]);
+        vfs_close_vnode_impl(dropped[i], false);
 
     if (alternate)
-        vfs_close_vnode(alternate);
+        vfs_close_vnode_impl(alternate, false);
     return result;
 }
 
@@ -910,7 +913,7 @@ void vfs_sync()
     block_dev_flush_all();
 }
 
-void vfs_close_vnode(VNode *node)
+static void vfs_close_vnode_impl(VNode *node, bool purge_cache)
 {
     if (!node)
         return;
@@ -939,7 +942,8 @@ void vfs_close_vnode(VNode *node)
     // Last fd for this file closed while cache entries still reference it:
     // flush dirty pages to disk and drop those entries so the node can be
     // released. If another fd is still open, keep the cache warm for it.
-    if ((node->ops == &fat32_file_ops || node->ops == &unifs_file_ops) && !vfs_find_open_vnode_for(node)) {
+    if (purge_cache && (node->ops == &fat32_file_ops || node->ops == &unifs_file_ops) &&
+        !vfs_find_open_vnode_for(node)) {
         // Capture the backing device before the purge: dropping the cache
         // references can free the vnode itself.
         BlockDevice *dev = (node->ops == &fat32_file_ops) ? fat32_vnode_device(node) : nullptr;
@@ -951,6 +955,11 @@ void vfs_close_vnode(VNode *node)
         if (dev)
             block_dev_flush(dev);
     }
+}
+
+void vfs_close_vnode(VNode *node)
+{
+    vfs_close_vnode_impl(node, true);
 }
 
 Mount *vfs_get_mounts()

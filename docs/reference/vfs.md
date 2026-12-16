@@ -56,7 +56,7 @@ A fixed table of 512 entries, one 4 KiB page each, with last-access accounting f
 - Entries in active use (reader/writer memcpy, writeback) are pinned: a pinned entry cannot be evicted or repurposed, so its (file, page) identity and data are stable across the copy. Writebacks pin across the device I/O; purges skip pinned entries and let the next pass retire them.
 - Eviction is bounded: unflushable victims are aged rather than livelocked; pinned or mapped entries are never selected.
 - `is_file_open` (the unlink/rename guard) also treats a file with pinned, dirty, or mapped cache entries, or any canonical mapping registration, as open. Never-faulted mappings are included even when they own no cache-page reference.
-- Closing the last fd of a file purges its entries — repointing them to a still-open vnode of the same file, or flushing and dropping them — and then flushes the backing block device's write cache once, so a saved-and-closed file is durable without a global sync.
+- Closing the last fd of a file purges its entries, repointing them to a still-open vnode of the same file or flushing and dropping them, and then flushes the backing block device's write cache once, so a saved-and-closed file is durable without a global sync. Cache-owned vnode drops suppress close-side purges, preventing recursive purge frames from exhausting the task kernel stack; the outer operation handles all aliases.
 - `SYS_SYNC` runs each mounted filesystem's sync op (with mount roots snapshotted outside the mount lock, since fs syncs issue device I/O), flushes all dirty pages, and then commits every block device's volatile write cache via `block_dev_flush_all()`.
 
 ## Links, Deletes, Renames
