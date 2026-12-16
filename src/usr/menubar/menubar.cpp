@@ -761,8 +761,7 @@ void draw_menubar(Surface *canvas, Registry *reg)
 
     if (g_menu_open)
         draw_menu(canvas, reg, pointer_local_x(reg), pointer_local_y(reg));
-
-    if (g_open_app_menu >= 0) {
+    else if (g_open_app_menu >= 0) {
         ComposedAppMenus &cm = compose_app_menus(reg);
         if (cm.valid && g_open_app_menu < cm.count) {
             AppMenuDropdown &d = cm.menus[g_open_app_menu];
@@ -925,12 +924,18 @@ extern "C" int main(int argc, char **argv)
                     }
                 }
                 if (!consumed) {
-                    int opened = app_menu_button_at(mx, my);
-                    if (opened == g_open_app_menu)
-                        opened = -1;
-                    if (opened >= 0)
-                        g_menu_open = false;
-                    g_open_app_menu = opened;
+                    if (mx >= g_logo_btn_x && mx < g_logo_btn_x + g_logo_btn_w && my >= logo_y() &&
+                        my < logo_y() + logo_h()) {
+                        g_open_app_menu = -1;
+                        g_menu_open = true;
+                    } else {
+                        int opened = app_menu_button_at(mx, my);
+                        if (opened == g_open_app_menu)
+                            opened = -1;
+                        if (opened >= 0)
+                            g_menu_open = false;
+                        g_open_app_menu = opened;
+                    }
                 }
             } else if (g_menu_open) {
                 SystemMenuModel model = build_system_menu_model(registry);
@@ -1087,6 +1092,14 @@ extern "C" int main(int argc, char **argv)
             }
             if (theme_changed || text_polarity_changed) {
                 dirty = {0, 0, (int)screen_w, target_h};
+                has_dirty = true;
+            }
+            if (menu_state_changed || app_menu_state_changed) {
+                // The old dropdown may belong to a model that is no longer
+                // available, so its rect cannot always be reconstructed.
+                // Clear the whole canvas to keep it from surviving beside
+                // the newly opened menu or reappearing on a later expand.
+                dirty = {0, 0, (int)screen_w, canvas_h};
                 has_dirty = true;
             }
             if (!has_dirty) {
