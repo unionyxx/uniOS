@@ -178,8 +178,11 @@ void vma_remove(VMA **list_ptr, uint64_t start, uint64_t end, VMA **retired)
             curr->next = split_tail;
 
             link = &split_tail->next;
+            split_tail = nullptr;
         }
     }
+    if (split_tail)
+        vma_destroy(split_tail);
     return true;
 }
 
