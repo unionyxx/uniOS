@@ -1833,6 +1833,33 @@ static bool scenario_sigchld(void)
                   g_sigchld_statuses[2], exit_status, kill_status, threaded_status);
         return false;
     }
+
+    sa.sa_flags |= SA_NOCLDWAIT;
+    if (sigaction(SIGCHLD, &sa, NULL) != 0)
+        return false;
+    const pid_t discarded = fork();
+    if (discarded == 0)
+        _exit(9);
+    if (discarded < 0)
+        return false;
+    int discard_status = 0;
+    pid_t discard_result = 0;
+    int discard_errno = 0;
+    for (int attempt = 0; attempt < 200; attempt++) {
+        errno = 0;
+        discard_result = waitpid(discarded, &discard_status, WNOHANG);
+        discard_errno = errno;
+        if (discard_result < 0 && discard_errno == ECHILD)
+            break;
+        sleep_ms(2);
+    }
+    sa.sa_flags &= ~SA_NOCLDWAIT;
+    (void)sigaction(SIGCHLD, &sa, NULL);
+    if (discard_result != -1 || discard_errno != ECHILD || g_sigchld_count != 3) {
+        LOG_ERROR(LOG_SCOPE, "scenario child: SA_NOCLDWAIT result %d errno %d count %d", discard_result, discard_errno,
+                  g_sigchld_count);
+        return false;
+    }
     return true;
 }
 

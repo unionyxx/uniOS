@@ -2363,6 +2363,26 @@ void sys_thread_exit(int64_t status)
     process_exit_common(0, static_cast<uint64_t>(status), false);
 }
 
+static void process_detach_from_parent_locked(Process *child)
+{
+    if (!child)
+        return;
+    Process *parent = process_find_by_pid_locked(child->parent_pid);
+    if (parent) {
+        Process **link = &parent->children_list;
+        while (*link) {
+            if (*link == child) {
+                *link = child->sibling_next;
+                break;
+            }
+            link = &(*link)->sibling_next;
+        }
+    }
+    // The existing parent-0 zombie reaper owns the record from here. No
+    // SA_NOCLDWAIT parent can reap it through waitpid or thread_join.
+    child->parent_pid = 0;
+}
+
 [[noreturn]] static void process_exit_common(int32_t status, uint64_t value, bool group_kill)
 {
     KLOG(LogModule::Sched, LogLevel::Info, "process %d (%s) exiting with status %d on cpu%u", current_proc()->pid,
@@ -2529,8 +2549,17 @@ void sys_thread_exit(int64_t status)
             } while (candidate != g_proc_list);
         }
         if (child_parent) {
-            signal_notify_child_exit(child_parent, leader);
-            child_notified = true;
+            if ((child_parent->signals.actions[SIGCHLD].flags & SA_NOCLDWAIT) != 0) {
+                member = g_proc_list;
+                do {
+                    if (member->leader_pid == leader->leader_pid)
+                        process_detach_from_parent_locked(member);
+                    member = member->next;
+                } while (member != g_proc_list);
+            } else {
+                signal_notify_child_exit(child_parent, leader);
+                child_notified = true;
+            }
         }
     }
 
