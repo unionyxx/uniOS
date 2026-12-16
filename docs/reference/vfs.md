@@ -23,6 +23,30 @@ Uid-only model: uid 0 bypasses checks; otherwise owner bits apply when the uid m
 
 Reads and writes snapshot the descriptor and pin the vnode under the fd lock. Regular files on uniFS and FAT32 go through the page cache; pipes and memfds call their ops directly. Growing writes update the vnode size and propagate it to other open vnodes of the same file. Cross-process scans hold the scheduler lock to keep process/fd-table pointers stable and each fd-table lock while reading a `File` or taking a vnode reference. Process exit detaches its table under the scheduler lock and releases it only afterward, so close/reopen activity on another CPU cannot turn these scans into use-after-free.
 
+## procfs
+
+A read-only, dynamic procfs (`src/fs/procfs.cpp`) mounts at `/proc` during boot. It creates vnodes on lookup and formats every read from current kernel state; there are no image-backed entries or cached system-wide snapshots.
+
+| Path | Contents |
+| --- | --- |
+| `/proc/self` | The calling process's pid directory, resolved directly without a symlink |
+| `/proc/<pid>` | A directory for a pid currently in the scheduler process list |
+| `/proc/<pid>/status` | Name, state, tgid/pid/ppid, uid/gid, process group/session and live thread count |
+| `/proc/<pid>/cmdline` | NUL-separated argv strings captured by the last successful exec |
+| `/proc/<pid>/environ` | NUL-separated environment strings captured by the last successful exec |
+| `/proc/version` | Project version, build commit, architecture and debug/release build type |
+| `/proc/uptime` | Monotonic uptime and accumulated per-CPU idle-task time, in seconds with centiseconds |
+| `/proc/meminfo` | Total, free, available and used physical memory from the PMM |
+| `/proc/mounts` | Live VFS mount source, target, type and read/write mode in mount-table order |
+
+Fork and thread creation share the immutable, refcounted exec record; exec swaps it under the scheduler lock and drops the old reference after unlocking. Procfs vnodes retain only a pid, never a raw `Process *`. Status snapshots and bounded (at most 512-byte) argv/environment copies hold the scheduler lock only long enough to copy, with no allocation, VFS callback or sleep in the critical section. A failed exec leaves the old record untouched.
+
+Reads honor the requested offset and buffer length, and may return short chunks. Dynamic file `st_size` is zero, so readers must iterate to EOF rather than trusting a size from `stat`. Lookup of an absent or already-reaped pid returns `ENOENT`; reading an already-open process file after its pid has been reaped returns `ESRCH`. A process can disappear between lookup and read, which reports the same `ESRCH`. Zombies remain enumerable with `State: Z` until reaped. Directory streams walk the live list on each entry request, so concurrent creation/reaping can naturally add, remove or shift entries.
+
+All procfs write and truncate operations return `EROFS` when opened with sufficient permissions. Mount fields escape whitespace and backslashes with the usual octal forms.
+
+Current limits: there is no per-process `stat`, memory-map/RSS, I/O, fd, namespace or scheduling-detail file. Cmdline and environment are exec-time kernel copies, not reads of mutable user stack memory; later libc `setenv`/`unsetenv` calls do not rewrite `/proc/<pid>/environ`.
+
 ## Page Cache
 
 A fixed table of 512 entries, one 4 KiB page each, with last-access accounting for eviction:

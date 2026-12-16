@@ -1,6 +1,6 @@
 # Filesystems
 
-uniOS mounts boot content from `unifs.img` at `/` and persistent data from a FAT32 volume at `/data`. The user-facing home is `/Users/root`, and removable volumes mount under `/Volumes`.
+uniOS mounts boot content from `unifs.img` at `/` and persistent data from a FAT32 volume at `/data`. The user-facing home is `/Users/root`, and removable volumes mount under `/Volumes`. A dynamic read-only procfs mounts at `/proc`; its process and kernel-state files are documented under [VFS — procfs](vfs.md#procfs).
 
 ## uniFS — System Root
 

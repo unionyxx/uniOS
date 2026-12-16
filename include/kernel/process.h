@@ -84,6 +84,22 @@ struct FdTable
     FileDescriptor fds[MAX_OPEN_FILES];
 };
 
+// Immutable argv/environment captured by exec. Processes share this record
+// across fork and thread creation; procfs reads it only while holding the
+// scheduler lock, which pins both the Process and its reference.
+struct ProcessExecInfo
+{
+    volatile uint32_t refs;
+    char *cmdline;
+    size_t cmdline_size;
+    char *environ;
+    size_t environ_size;
+};
+
+[[nodiscard]] ProcessExecInfo *process_exec_info_alloc(const char *const argv[], const char *const envp[]);
+void process_exec_info_ref(ProcessExecInfo *info);
+void process_exec_info_unref(ProcessExecInfo *info);
+
 [[nodiscard]] FdTable *fd_table_alloc(bool stdio_marks = true);
 [[nodiscard]] FdTable *fd_table_copy(FdTable *src);
 [[nodiscard]] FdTable *fd_table_share(FdTable *t);
@@ -136,6 +152,7 @@ struct Process
     uint64_t exec_exit_value;
 
     FdTable *fdtab;
+    ProcessExecInfo *exec_info;
 
     alignas(64) Spinlock vma_lock;
     VmaList *vmalist; // shared with threads, cloned on fork

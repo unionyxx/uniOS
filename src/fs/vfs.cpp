@@ -449,7 +449,7 @@ void vfs_init()
 
 // ---- Path resolution ------------------------------------------------------
 
-int vfs_mount_ex(const char *path, VNode *root, uint32_t flags)
+int vfs_mount_ex(const char *path, VNode *root, uint32_t flags, const char *source)
 {
     if (!path || !root)
         return -EINVAL;
@@ -460,6 +460,9 @@ int vfs_mount_ex(const char *path, VNode *root, uint32_t flags)
 
     kstring::strncpy(m->path, path, 63);
     m->path[63] = '\0';
+    const char *source_name = source ? source : (root->ops == &unifs_dir_ops ? "unifs" : "none");
+    kstring::strncpy(m->source, source_name, sizeof(m->source) - 1);
+    m->source[sizeof(m->source) - 1] = '\0';
     m->root = root;
     m->flags = flags;
 
@@ -730,6 +733,45 @@ void vfs_close_vnode(VNode *node)
 Mount *vfs_get_mounts()
 {
     return g_mount_list;
+}
+
+static const char *vfs_mount_fs_type(const Mount *mount)
+{
+    if (mount->root && mount->root->ops == &unifs_dir_ops)
+        return "unifs";
+    if (mount->root && mount->root->ops == &fat32_dir_ops)
+        return "fat32";
+    if (kstring::strcmp(mount->path, "/proc") == 0)
+        return "procfs";
+    if (kstring::strcmp(mount->path, "/dev") == 0 || kstring::strcmp(mount->path, "/dev/pts") == 0)
+        return "devfs";
+    if (kstring::strcmp(mount->path, "/tmp") == 0)
+        return "unixfs";
+    return "unknown";
+}
+
+int vfs_get_mount_info(uint64_t index, VfsMountInfo *out)
+{
+    if (!out)
+        return -EFAULT;
+    const uint64_t flags = spinlock_acquire_irqsave(&g_mount_lock);
+    Mount *mount = g_mount_list;
+    while (mount && index != 0) {
+        mount = mount->next;
+        index--;
+    }
+    if (!mount) {
+        spinlock_release_irqrestore(&g_mount_lock, flags);
+        return -ENOENT;
+    }
+
+    kstring::zero_memory(out, sizeof(*out));
+    kstring::strncpy(out->path, mount->path, sizeof(out->path) - 1);
+    kstring::strncpy(out->source, mount->source, sizeof(out->source) - 1);
+    kstring::strncpy(out->fs_type, vfs_mount_fs_type(mount), sizeof(out->fs_type) - 1);
+    out->flags = mount->flags;
+    spinlock_release_irqrestore(&g_mount_lock, flags);
+    return 0;
 }
 
 // ---- VNode attributes -----------------------------------------------------

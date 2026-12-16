@@ -163,6 +163,7 @@ freestanding_warning_args = [
 
 kernel_common_args += freestanding_warning_args + [
   '-DGIT_COMMIT="@0@"'.format(git_commit),
+  '-DUNIOS_VERSION="@0@"'.format(meson.project_version()),
 ]
 
 kernel_build_args = ['-O2']
@@ -865,6 +866,7 @@ if qemu.found() and ovmf_code != '' and fs.exists(ovmf_code)
       '--success', 'detach=PASS',
       '--success', 'tls=PASS',
       '--success', 'wavprobe=PASS',
+      '--success', 'proc=PASS',
       '--success', 'exec=PASS',
       '--success', 'sig=PASS',
       '--success', 'fault=PASS',
@@ -928,6 +930,7 @@ if qemu.found() and ovmf_code != '' and fs.exists(ovmf_code)
       # per offending stage and recovers; a leak must fail, not hang.
       '--fail', 'idle: interrupts disabled',
       '--fail', 'wavprobe=FAIL',
+      '--fail', 'proc=FAIL',
       '--fail', 'exec=FAIL',
       '--fail', 'sig=FAIL',
       '--fail', 'fault=FAIL',

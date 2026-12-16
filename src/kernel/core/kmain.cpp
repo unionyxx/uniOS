@@ -26,6 +26,7 @@
 #include <kernel/fs/devfs.h>
 #include <kernel/fs/fat32.h>
 #include <kernel/fs/partition.h>
+#include <kernel/fs/procfs.h>
 #include <kernel/fs/unifs.h>
 #include <kernel/fs/unixfs.h>
 #include <kernel/fs/vfs.h>
@@ -248,7 +249,8 @@ static bool mount_fat32_volume(BlockDevice *dev, const char *mount_path, bool sy
         free(fs);
         return false;
     }
-    if (vfs_mount_ex(mount_path, fat32_get_root(fs), VFS_MOUNT_FLAG_STORAGE_GUARDED) != 0) {
+    if (vfs_mount_ex(mount_path, fat32_get_root(fs), VFS_MOUNT_FLAG_STORAGE_GUARDED,
+                     dev->name ? dev->name : "unknown") != 0) {
         free(fs);
         return false;
     }
@@ -819,6 +821,8 @@ extern "C" [[gnu::target("no-sse")]] void _start(BootInfo *boot_info)
         BOOT_ERROR("devfs: failed to mount /dev or /dev/pts");
     if (unixfs_init() != 0)
         BOOT_ERROR("unixfs: failed to mount /tmp");
+    if (procfs_init() != 0)
+        BOOT_ERROR("procfs: failed to mount /proc");
 
     static constexpr const char *boot_directories[] = {
         "/Library", "/Applications", "/private", "/private/tmp", "/private/var", "/Users",

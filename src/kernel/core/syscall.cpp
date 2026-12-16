@@ -1208,6 +1208,11 @@ static void exec_free_loader(Process *loader_proc)
         exec_free_loader(loader_proc);
         return -ENOMEM;
     }
+    ProcessExecInfo *new_exec_info = process_exec_info_alloc(name_vec, envp.vec);
+    if (!new_exec_info) {
+        exec_free_loader(loader_proc);
+        return -ENOMEM;
+    }
     buffer.reset(); // the image bytes are in the new address space now
 
     // Point of no return for the thread group: POSIX exec terminates all
@@ -1217,6 +1222,7 @@ static void exec_free_loader(Process *loader_proc)
     // shared VMA/fd references the reaper cannot account for.
     if (!exec_terminate_thread_group(p)) {
         exec_free_loader(loader_proc);
+        process_exec_info_unref(new_exec_info);
         // The group lives on (the exec was refused): drop the create gate
         // so the surviving members can spawn threads again.
         {
@@ -1231,6 +1237,7 @@ static void exec_free_loader(Process *loader_proc)
 
     uint64_t *old_pml4 = p->page_table;
     VMA *old_vma_list = p->vmalist->head;
+    ProcessExecInfo *old_exec_info = p->exec_info;
 
     {
         // Swap under the scheduler big lock (outermost) with the VMA leaf
@@ -1244,7 +1251,11 @@ static void exec_free_loader(Process *loader_proc)
         const uint64_t vma_flags = spinlock_acquire_irqsave(p->vma_lock_ptr);
         p->page_table = new_pml4;
         p->vmalist->head = loader_proc->vmalist->head;
+        p->exec_info = new_exec_info;
         p->exec_entry = info.entry;
+        // The task is named after the program, as a shell would spell it.
+        const char *slash = kstring::strrchr(resolved, '/');
+        kstring::strncpy(p->name, slash ? slash + 1 : resolved, 31);
         // The new TLS state rides the same swap: fs_base plus the
         // group-wide template facts later thread creations clone from.
         p->fs_base = loader_proc->fs_base;
@@ -1287,6 +1298,8 @@ static void exec_free_loader(Process *loader_proc)
         scheduler_big_unlock_irqrestore(sched_flags);
     }
 
+    process_exec_info_unref(old_exec_info);
+
     // Descriptors survive exec unless they were marked close-on-exec.
     fd_close_cloexec(p);
 
@@ -1297,10 +1310,6 @@ static void exec_free_loader(Process *loader_proc)
 
     if (old_vma_list)
         vma_free_all(old_vma_list);
-
-    // The task is named after the program, as a shell would spell it.
-    const char *slash = kstring::strrchr(resolved, '/');
-    kstring::strncpy(p->name, slash ? slash + 1 : resolved, 31);
 
     if (frame) {
         // The new image starts with every register the frame holds clear.
@@ -1385,10 +1394,16 @@ static void exec_free_loader(Process *loader_proc)
     }
 
     const char *default_argv[2] = {path, nullptr};
-    const uint64_t sp = elf_setup_stack(loader_proc, info, argv ? argv : default_argv, envp, resolved);
+    const char *const *name_vec = argv ? argv : default_argv;
+    const uint64_t sp = elf_setup_stack(loader_proc, info, name_vec, envp, resolved);
     if (sp == 0) {
         exec_free_loader(loader_proc);
         KLOG(LogModule::Kernel, LogLevel::Error, "kernel_exec: initial stack allocation failed for %s", resolved);
+        return -ENOMEM;
+    }
+    ProcessExecInfo *exec_info = process_exec_info_alloc(name_vec, envp);
+    if (!exec_info) {
+        exec_free_loader(loader_proc);
         return -ENOMEM;
     }
 
@@ -1398,11 +1413,13 @@ static void exec_free_loader(Process *loader_proc)
     // active (observed as a supervisor-only 2MiB fault at the ELF entry).
     Process *child = scheduler_create_task_deferred(user_task_wrapper, path);
     if (!child) {
+        process_exec_info_unref(exec_info);
         exec_free_loader(loader_proc);
         KLOG(LogModule::Kernel, LogLevel::Error, "kernel_exec: scheduler_create_task failed for %s", resolved);
         return -ENOMEM;
     }
 
+    child->exec_info = exec_info;
     child->page_table = loader_proc->page_table;
     child->vmalist->head = loader_proc->vmalist->head;
     child->exec_entry = info.entry;

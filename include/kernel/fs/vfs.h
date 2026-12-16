@@ -62,9 +62,18 @@ struct VNode
 struct Mount
 {
     char path[64];
+    char source[64];
     VNode *root;
     uint32_t flags;
     struct Mount *next;
+};
+
+struct VfsMountInfo
+{
+    char path[64];
+    char source[64];
+    char fs_type[16];
+    uint32_t flags;
 };
 
 #define VFS_MOUNT_FLAG_STORAGE_GUARDED 0x01u
@@ -80,9 +89,11 @@ extern VNodeOps unifs_dir_ops;
 
 void vfs_init();
 int vfs_mount(const char *path, VNode *root);
-int vfs_mount_ex(const char *path, VNode *root, uint32_t flags);
+int vfs_mount_ex(const char *path, VNode *root, uint32_t flags, const char *source = nullptr);
 void vfs_sync();
 Mount *vfs_get_mounts();
+// Copy one live mount record without retaining the mount lock or a vnode.
+int vfs_get_mount_info(uint64_t index, VfsMountInfo *out);
 
 // Path resolution helper: returns a VNode with ref_count incremented, or
 // null with *err set to the errno. Caller must call vfs_close_vnode.

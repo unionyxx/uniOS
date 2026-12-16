@@ -847,6 +847,301 @@ static bool scenario_wavprobe(void)
     return true;
 }
 
+/* ---- procfs: live process and kernel state, positioned reads, dynamic
+ * directories and descriptors that outlive their process. */
+
+static ssize_t proc_read_path(const char *path, void *buffer, size_t capacity)
+{
+    int fd = open(path, O_RDONLY);
+    if (fd < 0)
+        return -1;
+    size_t total = 0;
+    while (total < capacity) {
+        const ssize_t n = read(fd, (char *)buffer + total, capacity - total);
+        if (n < 0 && errno == EINTR)
+            continue;
+        if (n < 0) {
+            close(fd);
+            return -1;
+        }
+        if (n == 0)
+            break;
+        total += (size_t)n;
+    }
+    close(fd);
+    return (ssize_t)total;
+}
+
+static bool proc_read_text(const char *path, char *buffer, size_t capacity)
+{
+    if (capacity == 0)
+        return false;
+    const ssize_t n = proc_read_path(path, buffer, capacity - 1);
+    if (n < 0)
+        return false;
+    buffer[n] = '\0';
+    return true;
+}
+
+static bool proc_blob_contains(const void *blob, size_t blob_size, const void *needle, size_t needle_size)
+{
+    if (needle_size == 0)
+        return true;
+    if (blob_size < needle_size)
+        return false;
+    for (size_t i = 0; i + needle_size <= blob_size; i++) {
+        if (memcmp((const char *)blob + i, needle, needle_size) == 0)
+            return true;
+    }
+    return false;
+}
+
+static bool proc_dir_has(const char *path, const char *name, int type)
+{
+    const int fd = open(path, O_RDONLY | O_DIRECTORY);
+    if (fd < 0)
+        return false;
+    bool found = false;
+    char buffer[4096];
+    for (size_t guard = 0; guard < 4096 && !found; guard++) {
+        const ssize_t bytes = getdents64(fd, buffer, sizeof(buffer));
+        if (bytes <= 0)
+            break;
+        size_t offset = 0;
+        while (offset + offsetof(struct dirent, d_name) + 1 <= (size_t)bytes) {
+            const struct dirent *entry = (const struct dirent *)(buffer + offset);
+            if (entry->d_reclen < offsetof(struct dirent, d_name) + 1 || offset + entry->d_reclen > (size_t)bytes) {
+                close(fd);
+                return false;
+            }
+            if (strcmp(entry->d_name, name) == 0 && (type == 0 || entry->d_type == type)) {
+                found = true;
+                break;
+            }
+            offset += entry->d_reclen;
+        }
+    }
+    close(fd);
+    return found;
+}
+
+static bool proc_mem_value(const char *text, const char *label, unsigned long long *value)
+{
+    const char *line = strstr(text, label);
+    if (!line)
+        return false;
+    char *end = NULL;
+    *value = strtoull(line + strlen(label), &end, 10);
+    return end != line + strlen(label) && strncmp(end, " kB\n", 4) == 0;
+}
+
+static bool proc_uptime_value(const char *text, unsigned long long *uptime, unsigned long long *idle)
+{
+    char *end = NULL;
+    const unsigned long long up_seconds = strtoull(text, &end, 10);
+    if (end == text || *end++ != '.' || end[0] < '0' || end[0] > '9' || end[1] < '0' || end[1] > '9')
+        return false;
+    const unsigned long long up_fraction = (unsigned long long)(end[0] - '0') * 10 + (unsigned long long)(end[1] - '0');
+    end += 2;
+    if (*end++ != ' ')
+        return false;
+    const unsigned long long idle_seconds = strtoull(end, &end, 10);
+    if (*end++ != '.' || end[0] < '0' || end[0] > '9' || end[1] < '0' || end[1] > '9')
+        return false;
+    const unsigned long long idle_fraction =
+        (unsigned long long)(end[0] - '0') * 10 + (unsigned long long)(end[1] - '0');
+    end += 2;
+    if (*end != '\n')
+        return false;
+    *uptime = up_seconds * 100 + up_fraction;
+    *idle = idle_seconds * 100 + idle_fraction;
+    return true;
+}
+
+static bool scenario_proc_globals(void)
+{
+    char version[512];
+    if (!proc_read_text("/proc/version", version, sizeof(version)) || strstr(version, "uniOS version ") == NULL ||
+        strstr(version, "x86_64") == NULL) {
+        LOG_ERROR(LOG_SCOPE, "scenario proc: bad version contents", 0);
+        return false;
+    }
+
+    int fd = open("/proc/version", O_RDONLY);
+    if (fd < 0) {
+        LOG_ERROR(LOG_SCOPE, "scenario proc: version open failed, errno %d", errno);
+        return false;
+    }
+    char piece[8] = {0};
+    bool offsets_ok = lseek(fd, 3, SEEK_SET) == 3 && read(fd, piece, 5) == 5 && memcmp(piece, version + 3, 5) == 0 &&
+                      lseek(fd, (off_t)strlen(version) + 4, SEEK_SET) >= 0 && read(fd, piece, sizeof(piece)) == 0;
+    close(fd);
+    if (!offsets_ok) {
+        LOG_ERROR(LOG_SCOPE, "scenario proc: positioned/short reads failed, errno %d", errno);
+        return false;
+    }
+
+    fd = open("/proc/version", O_WRONLY);
+    if (fd < 0) {
+        LOG_ERROR(LOG_SCOPE, "scenario proc: write-open setup failed, errno %d", errno);
+        return false;
+    }
+    errno = 0;
+    const bool write_ok = write(fd, "x", 1) == -1 && errno == EROFS;
+    close(fd);
+    if (!write_ok) {
+        LOG_ERROR(LOG_SCOPE, "scenario proc: write was not refused with EROFS, errno %d", errno);
+        return false;
+    }
+
+    char self_status[1024];
+    char pid_status[1024];
+    char path[128];
+    snprintf(path, sizeof(path), "/proc/%d/status", getpid());
+    if (!proc_read_text("/proc/self/status", self_status, sizeof(self_status)) ||
+        !proc_read_text(path, pid_status, sizeof(pid_status)) || strcmp(self_status, pid_status) != 0) {
+        LOG_ERROR(LOG_SCOPE, "scenario proc: self and numeric status differ", 0);
+        return false;
+    }
+    char pid_field[64];
+    snprintf(pid_field, sizeof(pid_field), "Pid:\t%d\n", getpid());
+    struct stat self_stat;
+    if (strstr(self_status, pid_field) == NULL || stat("/proc/self", &self_stat) != 0 || !S_ISDIR(self_stat.st_mode)) {
+        LOG_ERROR(LOG_SCOPE, "scenario proc: status pid or self directory type is wrong", 0);
+        return false;
+    }
+
+    static const char expected_cmdline[] = SELF_PATH;
+    char cmdline[128];
+    const ssize_t cmdline_size = proc_read_path("/proc/self/cmdline", cmdline, sizeof(cmdline));
+    if (cmdline_size != (ssize_t)sizeof(expected_cmdline) ||
+        memcmp(cmdline, expected_cmdline, sizeof(expected_cmdline)) != 0) {
+        LOG_ERROR(LOG_SCOPE, "scenario proc: cmdline does not match exec argv", 0);
+        return false;
+    }
+
+    char meminfo[1024];
+    struct MemInfo actual;
+    unsigned long long total = 0, free_kb = 0, available = 0, used = 0;
+    if (!proc_read_text("/proc/meminfo", meminfo, sizeof(meminfo)) || get_meminfo(&actual) != 0 ||
+        !proc_mem_value(meminfo, "MemTotal:\t", &total) || !proc_mem_value(meminfo, "MemFree:\t", &free_kb) ||
+        !proc_mem_value(meminfo, "MemAvailable:\t", &available) || !proc_mem_value(meminfo, "MemUsed:\t", &used) ||
+        total != actual.total_kb || available != free_kb || total < free_kb || used != total - free_kb) {
+        LOG_ERROR(LOG_SCOPE, "scenario proc: meminfo values do not match PMM accounting", 0);
+        return false;
+    }
+
+    char uptime[128];
+    unsigned long long first_up = 0, first_idle = 0, second_up = 0, second_idle = 0;
+    if (!proc_read_text("/proc/uptime", uptime, sizeof(uptime)) || !proc_uptime_value(uptime, &first_up, &first_idle))
+        return false;
+    sleep_ms(20);
+    if (!proc_read_text("/proc/uptime", uptime, sizeof(uptime)) ||
+        !proc_uptime_value(uptime, &second_up, &second_idle) || second_up < first_up) {
+        LOG_ERROR(LOG_SCOPE, "scenario proc: uptime is malformed or regressed", 0);
+        return false;
+    }
+
+    char mounts[4096];
+    if (!proc_read_text("/proc/mounts", mounts, sizeof(mounts)) || strstr(mounts, " /proc procfs ") == NULL ||
+        strstr(mounts, " / unifs ") == NULL || strstr(mounts, " /dev devfs ") == NULL) {
+        LOG_ERROR(LOG_SCOPE, "scenario proc: mounts does not describe mounted filesystems", 0);
+        return false;
+    }
+
+    if (!proc_dir_has("/proc", "self", DT_DIR) || !proc_dir_has("/proc", "version", DT_REG) ||
+        !proc_dir_has("/proc/self", "status", DT_REG) || !proc_dir_has("/proc/self", "cmdline", DT_REG) ||
+        !proc_dir_has("/proc/self", "environ", DT_REG)) {
+        LOG_ERROR(LOG_SCOPE, "scenario proc: fixed directory entries are missing", 0);
+        return false;
+    }
+    return true;
+}
+
+static bool scenario_proc_lifecycle(void)
+{
+    const pid_t pid = fork();
+    if (pid < 0) {
+        LOG_ERROR(LOG_SCOPE, "scenario proc: fork failed, errno %d", errno);
+        return false;
+    }
+    if (pid == 0) {
+        for (;;)
+            pause();
+    }
+
+    bool ok = false;
+    bool reaped = false;
+    int stale_fd = -1;
+    char path[128];
+    char status[1024];
+    char pid_name[32];
+    char pid_field[64];
+    snprintf(path, sizeof(path), "/proc/%d/status", pid);
+    snprintf(pid_name, sizeof(pid_name), "%d", pid);
+    snprintf(pid_field, sizeof(pid_field), "Pid:\t%d\n", pid);
+
+    stale_fd = open(path, O_RDONLY);
+    if (stale_fd < 0 || read(stale_fd, status, sizeof(status) - 1) <= 0) {
+        LOG_ERROR(LOG_SCOPE, "scenario proc: live child status open/read failed, errno %d", errno);
+        goto out;
+    }
+    if (lseek(stale_fd, 0, SEEK_SET) != 0) {
+        LOG_ERROR(LOG_SCOPE, "scenario proc: child status rewind failed", 0);
+        goto out;
+    }
+    const ssize_t status_size = read(stale_fd, status, sizeof(status) - 1);
+    if (status_size <= 0) {
+        LOG_ERROR(LOG_SCOPE, "scenario proc: child status reread failed", 0);
+        goto out;
+    }
+    status[status_size] = '\0';
+    if (strstr(status, pid_field) == NULL || !proc_dir_has("/proc", pid_name, DT_DIR) ||
+        !proc_dir_has("/proc/self", "status", DT_REG)) {
+        LOG_ERROR(LOG_SCOPE, "scenario proc: dynamic child pid is absent", 0);
+        goto out;
+    }
+
+    if (kill(pid, SIGKILL) != 0 || waitpid(pid, NULL, 0) != pid) {
+        LOG_ERROR(LOG_SCOPE, "scenario proc: child kill/reap failed, errno %d", errno);
+        goto out;
+    }
+    reaped = true;
+
+    errno = 0;
+    if (lseek(stale_fd, 0, SEEK_SET) != 0 || read(stale_fd, status, sizeof(status)) != -1 || errno != ESRCH) {
+        LOG_ERROR(LOG_SCOPE, "scenario proc: stale descriptor did not return ESRCH, errno %d", errno);
+        goto out;
+    }
+    errno = 0;
+    int missing_fd = open(path, O_RDONLY);
+    if (missing_fd >= 0 || errno != ENOENT) {
+        if (missing_fd >= 0)
+            close(missing_fd);
+        LOG_ERROR(LOG_SCOPE, "scenario proc: reaped pid lookup did not return ENOENT, errno %d", errno);
+        goto out;
+    }
+    if (proc_dir_has("/proc", pid_name, DT_DIR)) {
+        LOG_ERROR(LOG_SCOPE, "scenario proc: reaped pid remains in root directory", 0);
+        goto out;
+    }
+    ok = true;
+
+out:
+    if (!reaped) {
+        (void)kill(pid, SIGKILL);
+        (void)waitpid(pid, NULL, 0);
+    }
+    if (stale_fd >= 0)
+        close(stale_fd);
+    return ok;
+}
+
+static bool scenario_proc(void)
+{
+    return scenario_proc_globals() && scenario_proc_lifecycle();
+}
+
 /* ---- exec: the process image is replaced with this binary started as
  * "renamed" with four arguments over a prepared environment. The new image
  * verifies argv, environ, the auxiliary vector, descriptor survival and the
@@ -954,6 +1249,24 @@ static int exec_image_check(int argc, char **argv)
         return 19;
     if (kill(-pgrp, 0) != 0) // the parent still leads the old group
         return 20;
+
+    static const char expected_cmdline[] = "renamed\0a b\0\0x'y\"z\0\n\0" EXEC_MARKER;
+    char proc_cmdline[128];
+    const ssize_t proc_cmdline_size = proc_read_path("/proc/self/cmdline", proc_cmdline, sizeof(proc_cmdline));
+    if (proc_cmdline_size != (ssize_t)sizeof(expected_cmdline) ||
+        memcmp(proc_cmdline, expected_cmdline, sizeof(expected_cmdline)) != 0)
+        return 21;
+
+    static const char kept_env[] = "UNIOS-exec-kept=yes";
+    static const char marker_env[] = EXEC_MARKER "=1";
+    static const char removed_env[] = "UNIOS-exec-removed=";
+    char proc_environ[1024];
+    const ssize_t proc_environ_size = proc_read_path("/proc/self/environ", proc_environ, sizeof(proc_environ));
+    if (proc_environ_size < 0 ||
+        !proc_blob_contains(proc_environ, (size_t)proc_environ_size, kept_env, sizeof(kept_env)) ||
+        !proc_blob_contains(proc_environ, (size_t)proc_environ_size, marker_env, sizeof(marker_env)) ||
+        proc_blob_contains(proc_environ, (size_t)proc_environ_size, removed_env, sizeof(removed_env) - 1))
+        return 22;
 
     return stack_probe(63) == 192 ? 0 : 15;
 }
@@ -3153,6 +3466,7 @@ int main(int argc, char **argv)
     const bool detach_ok = scenario_detach();
     const bool tls_ok = scenario_tls();
     const bool wavprobe_ok = scenario_wavprobe();
+    const bool proc_ok = scenario_proc();
     const bool exec_ok = scenario_exec();
     const bool net_ok = scenario_net();
     const bool sig_ok = scenario_signal();
@@ -3168,16 +3482,18 @@ int main(int argc, char **argv)
 
     LOG_INFO(
         LOG_SCOPE,
-        "thread self-test summary: create=%s mutex=%s cond=%s join=%s detach=%s tls=%s wavprobe=%s exec=%s "
+        "thread self-test summary: create=%s mutex=%s cond=%s join=%s detach=%s tls=%s wavprobe=%s proc=%s exec=%s "
         "net=%s sig=%s fault=%s child=%s jobs=%s time=%s pty=%s libc=%s stdio=%s unix=%s term=%s",
         create_ok ? "PASS" : "FAIL", mutex_ok ? "PASS" : "FAIL", cond_ok ? "PASS" : "FAIL", join_ok ? "PASS" : "FAIL",
-        detach_ok ? "PASS" : "FAIL", tls_ok ? "PASS" : "FAIL", wavprobe_ok ? "PASS" : "FAIL", exec_ok ? "PASS" : "FAIL",
-        net_ok ? (g_net_skipped ? "SKIP" : "PASS") : "FAIL", sig_ok ? "PASS" : "FAIL", fault_ok ? "PASS" : "FAIL",
-        child_ok ? "PASS" : "FAIL", jobs_ok ? "PASS" : "FAIL", time_ok ? "PASS" : "FAIL", pty_ok ? "PASS" : "FAIL",
-        libc_ok ? "PASS" : "FAIL", stdio_ok ? "PASS" : "FAIL", unix_ok ? "PASS" : "FAIL", term_ok ? "PASS" : "FAIL");
+        detach_ok ? "PASS" : "FAIL", tls_ok ? "PASS" : "FAIL", wavprobe_ok ? "PASS" : "FAIL", proc_ok ? "PASS" : "FAIL",
+        exec_ok ? "PASS" : "FAIL", net_ok ? (g_net_skipped ? "SKIP" : "PASS") : "FAIL", sig_ok ? "PASS" : "FAIL",
+        fault_ok ? "PASS" : "FAIL", child_ok ? "PASS" : "FAIL", jobs_ok ? "PASS" : "FAIL", time_ok ? "PASS" : "FAIL",
+        pty_ok ? "PASS" : "FAIL", libc_ok ? "PASS" : "FAIL", stdio_ok ? "PASS" : "FAIL", unix_ok ? "PASS" : "FAIL",
+        term_ok ? "PASS" : "FAIL");
 
-    return (create_ok && mutex_ok && cond_ok && join_ok && detach_ok && tls_ok && wavprobe_ok && exec_ok && net_ok &&
-            sig_ok && fault_ok && child_ok && jobs_ok && time_ok && pty_ok && libc_ok && stdio_ok && unix_ok && term_ok)
+    return (create_ok && mutex_ok && cond_ok && join_ok && detach_ok && tls_ok && wavprobe_ok && proc_ok && exec_ok &&
+            net_ok && sig_ok && fault_ok && child_ok && jobs_ok && time_ok && pty_ok && libc_ok && stdio_ok && unix_ok &&
+            term_ok)
                ? 0
                : 1;
 }

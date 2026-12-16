@@ -288,6 +288,8 @@ static void process_free_now(Process *target)
         }
     }
 
+    process_exec_info_unref(target->exec_info);
+    target->exec_info = nullptr;
     aligned_free(target);
 }
 
@@ -1438,6 +1440,92 @@ void system_poweroff()
     return current_proc();
 }
 
+static constexpr size_t PROCESS_EXEC_MAX_STRINGS = 4096;
+static constexpr size_t PROCESS_EXEC_MAX_BYTES = 128 * 1024;
+
+static bool process_exec_vector_size(const char *const vec[], size_t &count, size_t &bytes)
+{
+    count = 0;
+    bytes = 0;
+    if (!vec)
+        return true;
+
+    while (vec[count]) {
+        if (count == PROCESS_EXEC_MAX_STRINGS)
+            return false;
+        size_t len = 0;
+        while (len <= PROCESS_EXEC_MAX_BYTES && vec[count][len] != '\0')
+            len++;
+        if (len > PROCESS_EXEC_MAX_BYTES || len + 1 > PROCESS_EXEC_MAX_BYTES - bytes)
+            return false;
+        bytes += len + 1;
+        count++;
+    }
+    return true;
+}
+
+ProcessExecInfo *process_exec_info_alloc(const char *const argv[], const char *const envp[])
+{
+    size_t argc = 0;
+    size_t envc = 0;
+    size_t cmdline_size = 0;
+    size_t environ_size = 0;
+    if (!process_exec_vector_size(argv, argc, cmdline_size) || !process_exec_vector_size(envp, envc, environ_size))
+        return nullptr;
+
+    auto *info = static_cast<ProcessExecInfo *>(malloc(sizeof(ProcessExecInfo)));
+    if (!info)
+        return nullptr;
+    kstring::zero_memory(info, sizeof(*info));
+    info->refs = 1;
+
+    if (cmdline_size != 0) {
+        info->cmdline = static_cast<char *>(malloc(cmdline_size));
+        if (!info->cmdline) {
+            process_exec_info_unref(info);
+            return nullptr;
+        }
+        size_t used = 0;
+        for (size_t i = 0; i < argc; i++) {
+            const size_t len = kstring::strlen(argv[i]) + 1;
+            kstring::memcpy(info->cmdline + used, argv[i], len);
+            used += len;
+        }
+        info->cmdline_size = used;
+    }
+
+    if (environ_size != 0) {
+        info->environ = static_cast<char *>(malloc(environ_size));
+        if (!info->environ) {
+            process_exec_info_unref(info);
+            return nullptr;
+        }
+        size_t used = 0;
+        for (size_t i = 0; i < envc; i++) {
+            const size_t len = kstring::strlen(envp[i]) + 1;
+            kstring::memcpy(info->environ + used, envp[i], len);
+            used += len;
+        }
+        info->environ_size = used;
+    }
+    return info;
+}
+
+void process_exec_info_ref(ProcessExecInfo *info)
+{
+    if (info)
+        __sync_fetch_and_add(&info->refs, 1);
+}
+
+void process_exec_info_unref(ProcessExecInfo *info)
+{
+    if (!info || __sync_sub_and_fetch(&info->refs, 1) != 0)
+        return;
+    free(info->cmdline);
+    free(info->environ);
+    free(info);
+}
+
 [[nodiscard]] Process *process_find_by_pid(uint64_t pid)
 {
     const uint64_t flags = interrupts_save_disable();
@@ -2268,6 +2356,10 @@ bool g_ktest_fail_vma_list_alloc = false;
     child_context->rip = reinterpret_cast<uint64_t>(fork_ret);
     child->sp = stack_top_va;
 
+    // argv/environment are immutable after exec, so fork can share them.
+    child->exec_info = current_proc()->exec_info;
+    process_exec_info_ref(child->exec_info);
+
     // Capture before publishing: once the child is queued another core can
     // run and exit it (and reap can free the struct) before we return.
     const uint64_t child_pid = child->pid;
@@ -2895,6 +2987,8 @@ static void thread_create_unwind(Process *thread)
 {
     process_release_private_fds(thread);
     task_kernel_stack_free(thread);
+    process_exec_info_unref(thread->exec_info);
+    thread->exec_info = nullptr;
     aligned_free(thread);
 }
 
@@ -3050,6 +3144,8 @@ static void thread_create_unwind(Process *thread)
 
     kstring::strncpy(thread->name, parent->name, 24);
     kstring::strncat(thread->name, "/thr", 7);
+    thread->exec_info = parent->exec_info;
+    process_exec_info_ref(thread->exec_info);
 
     // Capture before publishing (see process_fork): the thread may run and
     // exit on another core before this function returns.
