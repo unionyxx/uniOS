@@ -75,14 +75,16 @@ static bool vma_file_backed(const VMA *vma)
 [[nodiscard]] VMA *vma_add_file(VMA **list_ptr, uint64_t start, uint64_t end, uint64_t flags, VMAType type, VNode *node,
                                 uint64_t file_offset, bool shared_write)
 {
-    if (!node)
+    VNode *canonical = vfs_mapping_add(node);
+    if (!canonical)
         return nullptr;
     VMA *vma = vma_add(list_ptr, start, end, flags, type);
-    if (!vma)
+    if (!vma) {
+        vfs_mapping_close(canonical);
         return nullptr;
-    __sync_fetch_and_add(&node->ref_count, 1);
+    }
     vma->type = VMAType::File;
-    vma->backing_node = node;
+    vma->backing_node = canonical;
     vma->backing_offset = file_offset;
     vma->backing_shared = type == VMAType::Shared;
     vma->backing_shared_write = shared_write;
@@ -94,7 +96,7 @@ void vma_destroy(VMA *vma)
     if (!vma)
         return;
     if (vma_file_backed(vma))
-        vfs_close_vnode(vma->backing_node);
+        vfs_mapping_close(vma->backing_node);
     free(vma);
 }
 
@@ -159,7 +161,7 @@ void vma_remove(VMA **list_ptr, uint64_t start, uint64_t end, VMA **retired)
             new_vma->start = end;
             if (vma_file_backed(new_vma)) {
                 new_vma->backing_offset += end - curr->start;
-                __sync_fetch_and_add(&new_vma->backing_node->ref_count, 1);
+                vfs_mapping_ref(new_vma->backing_node);
             }
 
             curr->end = start;
@@ -193,7 +195,7 @@ void vma_remove(VMA **list_ptr, uint64_t start, uint64_t end, VMA **retired)
                 tail->start = addr;
                 if (vma_file_backed(tail)) {
                     tail->backing_offset += addr - curr->start;
-                    __sync_fetch_and_add(&tail->backing_node->ref_count, 1);
+                    vfs_mapping_ref(tail->backing_node);
                 }
                 curr->end = addr;
                 curr->next = tail;
@@ -229,7 +231,7 @@ void vma_remove(VMA **list_ptr, uint64_t start, uint64_t end, VMA **retired)
         *new_vma = *current;
         new_vma->next = nullptr;
         if (vma_file_backed(new_vma))
-            __sync_fetch_and_add(&new_vma->backing_node->ref_count, 1);
+            vfs_mapping_ref(new_vma->backing_node);
 
         *link = new_vma;
         link = &new_vma->next;

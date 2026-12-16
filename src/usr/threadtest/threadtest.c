@@ -3048,11 +3048,15 @@ static bool scenario_filevm(void)
 {
     static const char disk_path[] = "/data/FILEVM.BIN";
     static const char root_path[] = "/FILEVM.BIN";
+    static const char disk_renamed[] = "/data/FILEVM2.BIN";
+    static const char root_renamed[] = "/FILEVM2.BIN";
     const char *path = disk_path;
+    const char *renamed = disk_renamed;
     int fd = -1;
     void *shared = MAP_FAILED;
     void *private_map = MAP_FAILED;
     void *alias = MAP_FAILED;
+    void *grown_map = MAP_FAILED;
     pid_t child = -1;
     bool child_reaped = false;
     bool ok = false;
@@ -3067,9 +3071,12 @@ static bool scenario_filevm(void)
 
     unlink(disk_path);
     unlink(root_path);
+    unlink(disk_renamed);
+    unlink(root_renamed);
     fd = open(path, O_RDWR | O_CREAT | O_TRUNC, 0644);
     if (fd < 0) {
         path = root_path;
+        renamed = root_renamed;
         fd = open(path, O_RDWR | O_CREAT | O_TRUNC, 0644);
     }
     if (fd < 0)
@@ -3091,6 +3098,17 @@ static bool scenario_filevm(void)
         goto out;
     close(fd);
     fd = -1;
+
+    // Neither mapping has a PTE. Once close and sync have retired clean cache
+    // state, the VMA registration alone must still exclude storage mutation.
+    stage = "mapped storage lifetime";
+    sync();
+    errno = 0;
+    if (unlink(path) == 0 || errno != EBUSY)
+        goto out;
+    errno = 0;
+    if (rename(path, renamed) == 0 || errno != EBUSY)
+        goto out;
 
     stage = "fork";
     child = fork();
@@ -3153,6 +3171,17 @@ static bool scenario_filevm(void)
     if (s[0] != 0xD6 || pread(fd, &readback, 1, 4096) != 1 || readback != 0xD6)
         goto out;
 
+    stage = "growth";
+    const uint8_t grown_byte = 0xE9;
+    if (pwrite(fd, &grown_byte, 1, 8192) != 1)
+        goto out;
+    struct stat grown_stat;
+    if (stat(path, &grown_stat) != 0 || grown_stat.st_size != 8193)
+        goto out;
+    grown_map = mmap(NULL, 4096, PROT_READ, MAP_PRIVATE, fd, 8192);
+    if (grown_map == MAP_FAILED || *(volatile uint8_t *)grown_map != grown_byte)
+        goto out;
+
     errno = 0;
     if (ftruncate(fd, 0) == 0 || errno != EBUSY)
         goto out;
@@ -3162,6 +3191,8 @@ static bool scenario_filevm(void)
 out:
     if (!ok)
         LOG_ERROR(LOG_SCOPE, "scenario filevm: failed at %s, errno %d, child %d", stage, errno, child);
+    if (grown_map != MAP_FAILED)
+        (void)munmap(grown_map, 4096);
     if (alias != MAP_FAILED)
         (void)munmap(alias, 4096);
     if (private_map != MAP_FAILED)
@@ -3185,6 +3216,8 @@ out:
     sync();
     unlink(disk_path);
     unlink(root_path);
+    unlink(disk_renamed);
+    unlink(root_renamed);
     return ok;
 }
 

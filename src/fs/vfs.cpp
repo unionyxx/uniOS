@@ -47,6 +47,16 @@ static PageCacheEntry g_page_cache[MAX_CACHE_PAGES];
 static uint64_t g_page_cache_tick = 0;
 static Spinlock g_pc_lock = SPINLOCK_INIT;
 
+struct MappedFileEntry
+{
+    VNode *canonical;
+    uint64_t mapping_count;
+    MappedFileEntry *next;
+};
+
+static MappedFileEntry *g_mapped_files = nullptr;
+static Spinlock g_mapping_lock = SPINLOCK_INIT;
+
 static uint64_t pc_data_phys(const PageCacheEntry &entry)
 {
     return entry.data ? reinterpret_cast<uint64_t>(entry.data) - vmm_get_hhdm_offset() : 0;
@@ -139,6 +149,34 @@ static bool pc_match(const PageCacheEntry &entry, const VNode *node)
     return false;
 }
 
+static MappedFileEntry *mapping_find_locked(const VNode *node)
+{
+    for (MappedFileEntry *entry = g_mapped_files; entry; entry = entry->next) {
+        if (entry->mapping_count != 0 && vfs_is_same_file(entry->canonical, node))
+            return entry;
+    }
+    return nullptr;
+}
+
+static void mapping_note_file_size(VNode *node, uint64_t size)
+{
+    const uint64_t flags = spinlock_acquire_irqsave(&g_mapping_lock);
+    for (MappedFileEntry *entry = g_mapped_files; entry; entry = entry->next) {
+        if (entry->mapping_count != 0 && vfs_is_same_file(entry->canonical, node))
+            entry->canonical->size = size;
+    }
+    spinlock_release_irqrestore(&g_mapping_lock, flags);
+}
+
+static void mapping_adopt_file_size(VNode *node)
+{
+    const uint64_t flags = spinlock_acquire_irqsave(&g_mapping_lock);
+    MappedFileEntry *entry = mapping_find_locked(node);
+    if (entry)
+        node->size = entry->canonical->size;
+    spinlock_release_irqrestore(&g_mapping_lock, flags);
+}
+
 static void pc_note_file_size(VNode *node, uint64_t size)
 {
     const uint64_t flags = spinlock_acquire_irqsave(&g_pc_lock);
@@ -151,6 +189,7 @@ static void pc_note_file_size(VNode *node, uint64_t size)
             entry.vnode->size = size;
     }
     spinlock_release_irqrestore(&g_pc_lock, flags);
+    mapping_note_file_size(node, size);
 }
 
 static void pc_adopt_file_size(VNode *node)
@@ -166,6 +205,85 @@ static void pc_adopt_file_size(VNode *node)
         }
     }
     spinlock_release_irqrestore(&g_pc_lock, flags);
+    mapping_adopt_file_size(node);
+}
+
+VNode *vfs_mapping_add(VNode *node)
+{
+    if (!node || node->is_dir || (node->ops != &fat32_file_ops && node->ops != &unifs_file_ops))
+        return nullptr;
+
+    MappedFileEntry *fresh = static_cast<MappedFileEntry *>(malloc(sizeof(MappedFileEntry)));
+    if (!fresh)
+        return nullptr;
+    pc_adopt_file_size(node);
+
+    const uint64_t flags = spinlock_acquire_irqsave(&g_mapping_lock);
+    if (MappedFileEntry *entry = mapping_find_locked(node)) {
+        entry->mapping_count++;
+        VNode *canonical = entry->canonical;
+        node->size = canonical->size;
+        spinlock_release_irqrestore(&g_mapping_lock, flags);
+        free(fresh);
+        return canonical;
+    }
+
+    fresh->canonical = node;
+    fresh->mapping_count = 1;
+    fresh->next = g_mapped_files;
+    g_mapped_files = fresh;
+    __sync_fetch_and_add(&node->ref_count, 1);
+    spinlock_release_irqrestore(&g_mapping_lock, flags);
+    return node;
+}
+
+void vfs_mapping_ref(VNode *canonical)
+{
+    const uint64_t flags = spinlock_acquire_irqsave(&g_mapping_lock);
+    MappedFileEntry *entry = mapping_find_locked(canonical);
+    if (entry)
+        entry->mapping_count++;
+    spinlock_release_irqrestore(&g_mapping_lock, flags);
+    if (!entry)
+        KLOG(LogModule::Fs, LogLevel::Error, "vfs: mapping reference without a registration");
+}
+
+void vfs_mapping_close(VNode *canonical)
+{
+    if (!canonical)
+        return;
+
+    MappedFileEntry *removed = nullptr;
+    const uint64_t flags = spinlock_acquire_irqsave(&g_mapping_lock);
+    for (MappedFileEntry **link = &g_mapped_files; *link; link = &(*link)->next) {
+        MappedFileEntry *entry = *link;
+        if (entry->canonical != canonical)
+            continue;
+        if (entry->mapping_count > 1) {
+            entry->mapping_count--;
+            spinlock_release_irqrestore(&g_mapping_lock, flags);
+            return;
+        }
+        *link = entry->next;
+        removed = entry;
+        break;
+    }
+    spinlock_release_irqrestore(&g_mapping_lock, flags);
+
+    if (!removed) {
+        KLOG(LogModule::Fs, LogLevel::Error, "vfs: mapping close without a registration");
+        return;
+    }
+    free(removed);
+    vfs_close_vnode(canonical);
+}
+
+bool vfs_file_has_mappings(const VNode *node)
+{
+    const uint64_t flags = spinlock_acquire_irqsave(&g_mapping_lock);
+    const bool mapped = mapping_find_locked(node) != nullptr;
+    spinlock_release_irqrestore(&g_mapping_lock, flags);
+    return mapped;
 }
 
 static PageCacheEntry *pc_find_locked(const VNode *node, uint64_t page_index)
@@ -1322,7 +1440,7 @@ static int vfs_prepare_truncate(VNode *node)
 {
     if (!vfs_uses_page_cache(node))
         return 0;
-    if (vfs_find_open_vnode_for(node))
+    if (vfs_file_has_mappings(node) || vfs_find_open_vnode_for(node))
         return -EBUSY;
 
     return pc_purge_vnode(node);
@@ -2245,7 +2363,7 @@ bool is_file_open(const char *path)
     // Compare by file identity, not vnode pointer: filesystems allocate a
     // fresh vnode per lookup, so pointer equality never matches and the old
     // check made every "is this file open?" guard silently pass.
-    bool found = false;
+    bool found = vfs_file_has_mappings(target);
     const uint64_t sched_flags = scheduler_big_lock_irqsave();
     Process *start = scheduler_get_process_list();
     if (start) {
