@@ -3215,7 +3215,7 @@ out:
     return ok;
 }
 
-/* ---- libc: numeric conversions and pthread attributes. ----------------- */
+/* ---- libc: memory search, numeric conversions and pthread attributes. -- */
 
 static void *libc_worker(void *arg)
 {
@@ -3229,6 +3229,13 @@ static bool scenario_libc(void)
         LOG_ERROR(LOG_SCOPE, "scenario libc: unknown syscall reported errno %d instead of ENOSYS", errno);
         return false;
     }
+
+    static const unsigned char bytes[] = {0x00, 0x7f, 0x80, 0xff};
+    if (memchr(bytes, 0x00, sizeof(bytes)) != bytes || memchr(bytes, 0x80, sizeof(bytes)) != bytes + 2 ||
+        memchr(bytes, 0x180, sizeof(bytes)) != bytes + 2 || memchr(bytes, 0xff, sizeof(bytes) - 1) != NULL ||
+        memchr(bytes, 0xff, sizeof(bytes)) != bytes + 3 || memchr(bytes, 0x55, sizeof(bytes)) != NULL ||
+        memchr(bytes, 0x80, 0) != NULL)
+        return false;
 
     char *end = NULL;
     errno = 0;

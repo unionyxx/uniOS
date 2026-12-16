@@ -58,8 +58,8 @@ void yield(void); // older name of sched_yield
 
 /* ---- Descriptors and files ---------------------------------------------- */
 
-int read(int fd, void *buf, size_t count);
-int write(int fd, const void *buf, size_t count);
+ssize_t read(int fd, void *buf, size_t count);
+ssize_t write(int fd, const void *buf, size_t count);
 ssize_t pread(int fd, void *buf, size_t count, off_t offset);
 ssize_t pwrite(int fd, const void *buf, size_t count, off_t offset);
 int open(const char *pathname, int flags, ...);
@@ -68,7 +68,7 @@ int dup(int oldfd);
 int dup2(int oldfd, int newfd);
 int fcntl(int fd, int cmd, ...);
 int pipe(int pipefd[2]);
-int64_t lseek(int fd, off_t offset, int whence);
+off_t lseek(int fd, off_t offset, int whence);
 int ftruncate(int fd, off_t length);
 int chdir(const char *path);
 char *getcwd(char *buf, size_t size);
@@ -113,7 +113,7 @@ static inline uint64_t get_tsc(void)
     __asm__ volatile("rdtsc" : "=a"(lo), "=d"(hi));
     return (uint64_t)lo | ((uint64_t)hi << 32);
 }
-int getrandom(void *buf, size_t len);
+ssize_t getrandom(void *buf, size_t len);
 void sleep_ms(uint32_t ms);
 void sleep_until_ticks(uint64_t deadline_ticks);
 int get_meminfo(struct MemInfo *info);

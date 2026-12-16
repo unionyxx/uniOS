@@ -159,6 +159,17 @@ char *strcasestr(const char *haystack, const char *needle)
     return NULL;
 }
 
+void *memchr(const void *s, int c, size_t n)
+{
+    const uint8_t *p = (const uint8_t *)s;
+    while (n--) {
+        if (*p == (uint8_t)c)
+            return (void *)p;
+        p++;
+    }
+    return NULL;
+}
+
 void *memset(void *dst, int c, size_t n)
 {
     uint8_t *d = (uint8_t *)dst;

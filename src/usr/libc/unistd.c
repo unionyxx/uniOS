@@ -32,14 +32,14 @@ __LIBC_NORETURN void _exit(int status)
     exit(status);
 }
 
-int write(int fd, const void *buf, size_t count)
+ssize_t write(int fd, const void *buf, size_t count)
 {
-    return ret_int((int64_t)syscall3(SYS_WRITE, (uint64_t)fd, (uint64_t)buf, count));
+    return ret_i64((int64_t)syscall3(SYS_WRITE, (uint64_t)fd, (uint64_t)buf, count));
 }
 
-int read(int fd, void *buf, size_t count)
+ssize_t read(int fd, void *buf, size_t count)
 {
-    return ret_int((int64_t)syscall3(SYS_READ, (uint64_t)fd, (uint64_t)buf, count));
+    return ret_i64((int64_t)syscall3(SYS_READ, (uint64_t)fd, (uint64_t)buf, count));
 }
 
 ssize_t readv(int fd, const struct iovec *iov, int iovcnt)
@@ -115,7 +115,7 @@ int pipe(int pipefd[2])
     return ret_int((int64_t)syscall1(SYS_PIPE, (uint64_t)pipefd));
 }
 
-ssize_t lseek(int fd, off_t offset, int whence)
+off_t lseek(int fd, off_t offset, int whence)
 {
     return ret_i64((int64_t)syscall3(SYS_LSEEK, (uint64_t)fd, (uint64_t)offset, (uint64_t)whence));
 }
@@ -553,9 +553,9 @@ uint64_t get_tsc_freq(void)
     return syscall1(SYS_GET_TSC_FREQ, 0);
 }
 
-int getrandom(void *buf, size_t len)
+ssize_t getrandom(void *buf, size_t len)
 {
-    return ret_int((int64_t)syscall2(SYS_GETRANDOM, (uint64_t)buf, (uint64_t)len));
+    return ret_i64((int64_t)syscall2(SYS_GETRANDOM, (uint64_t)buf, (uint64_t)len));
 }
 
 int get_event(struct Event *ev)
