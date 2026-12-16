@@ -1,0 +1,20 @@
+[binaries]
+c = '@UNIOS_CC@'
+ar = '@UNIOS_AR@'
+ranlib = '@UNIOS_RANLIB@'
+strip = '@UNIOS_STRIP@'
+
+[host_machine]
+system = 'unios'
+cpu_family = 'x86_64'
+cpu = 'x86_64'
+endian = 'little'
+
+[properties]
+sys_root = '@UNIOS_SYSROOT@'
+needs_exe_wrapper = true
+
+[built-in options]
+c_std = 'c11'
+default_library = 'static'
+b_staticpic = false

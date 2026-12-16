@@ -1,0 +1,9 @@
+# Optional Autoconf config.site for static uniOS cross builds.
+# Set CONFIG_SITE to this file and configure with --host=x86_64-unios.
+# Do not add untested POSIX feature results here.
+
+ac_cv_c_bigendian=no
+ac_cv_header_dlfcn_h=no
+ac_cv_func_dlopen=no
+ac_cv_lib_dl_dlopen=no
+ac_cv_search_dlopen=no

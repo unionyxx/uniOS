@@ -25,6 +25,7 @@ fs = import('fs')
 cpp = meson.get_compiler('cpp')
 ld_lld = find_program('ld.lld', required : true)
 lld_link = find_program('lld-link', required : true)
+llvm_ar = find_program('llvm-ar', required : true)
 clangxx_bin = find_program('clang++', required : true)
 
 build_root = meson.project_build_root()
@@ -37,6 +38,8 @@ endif
 
 list_sources = files('tools/meson_list_sources.py')[0]
 stage_rootfs_script = files('tools/stage_rootfs.py')[0]
+stage_sysroot_script = files('tools/stage_sysroot.py')[0]
+unios_cc_script = files('tools/unios_cc.py')[0]
 mkunifs = files('tools/mkunifs.py')[0]
 create_iso = files('tools/create_iso.py')[0]
 build_efi_image = files('tools/build_efi_image.py')[0]
@@ -46,6 +49,14 @@ demo_track_script = files('tools/gen_demo_track.py')[0]
 docs_site = files('tools/docs_site.py')[0]
 linker_script = files('linker.ld')[0]
 user_linker_script = files('src/usr/user.ld')[0]
+sysroot_header_paths = run_command(
+  py,
+  stage_sysroot_script,
+  '--list-headers',
+  check : true,
+).stdout().strip().split('\n')
+sysroot_headers = files(sysroot_header_paths)
+sysroot_dir = meson.project_build_root() / 'sysroot'
 
 kernel_source_output = run_command(
   py,
@@ -307,6 +318,35 @@ libc = static_library(
   include_directories : user_inc,
   c_args : user_c_args,
   cpp_args : user_cpp_args,
+)
+
+sysroot = custom_target(
+  'sysroot',
+  input : [
+    crt0,
+    libc,
+    stage_sysroot_script,
+    unios_cc_script,
+    user_linker_script,
+    files('toolchains/unios.ini.in', 'toolchains/unios.cmake', 'toolchains/unios.site'),
+  ] + sysroot_headers,
+  output : 'sysroot.stamp',
+  command : [
+    py,
+    stage_sysroot_script,
+    '--source-root',
+    meson.project_source_root(),
+    '--output',
+    sysroot_dir,
+    '--stamp',
+    '@OUTPUT@',
+    '--crt0',
+    crt0,
+    '--libc',
+    libc,
+    '--ar',
+    llvm_ar,
+  ],
 )
 
 libgui = static_library(
