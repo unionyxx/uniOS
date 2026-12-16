@@ -288,8 +288,8 @@ void refresh_display_queue_from_status()
     }
 }
 
-uint32_t present_frame(const Surface *source, const DirtyRect *rects, int rect_count, uint32_t frame_sequence,
-                       DisplayBufferHandle cursor_handle, int cursor_x, int cursor_y)
+int64_t present_frame(const Surface *source, const DirtyRect *rects, int rect_count, uint32_t frame_sequence,
+                      DisplayBufferHandle cursor_handle, int cursor_x, int cursor_y)
 {
     rect_count = clamp_dirty_rect_count(rect_count);
     if (!source || !source->buffer || rect_count <= 0)
@@ -353,10 +353,10 @@ bool wm_present_end_frame(Registry *registry, bool manip, bool inter, uint32_t l
         int frame_cursor_x = 0;
         int frame_cursor_y = 0;
         wm_cursor_frame_plane(&frame_cursor_handle, &frame_cursor_x, &frame_cursor_y);
-        uint32_t sub = present_frame(&g_presentbuffer, g_dirty_rects, clamp_dirty_rect_count(g_dirty_count),
-                                     g_frame_seq, frame_cursor_handle, frame_cursor_x, frame_cursor_y);
+        int64_t sub = present_frame(&g_presentbuffer, g_dirty_rects, clamp_dirty_rect_count(g_dirty_count), g_frame_seq,
+                                    frame_cursor_handle, frame_cursor_x, frame_cursor_y);
         uint64_t present_tsc_end = wm_tsc_now();
-        if (sub) {
+        if (sub > 0 && sub <= UINT32_MAX) {
             g_frame_stats.last_present_ticks = present_tsc_end - present_tsc_start;
             g_frame_stats.total_present_ticks += g_frame_stats.last_present_ticks;
             g_frame_stats.last_frame_ticks = present_tsc_end - frame_tsc_start;
@@ -365,7 +365,7 @@ bool wm_present_end_frame(Registry *registry, bool manip, bool inter, uint32_t l
             if (g_frame_stats.last_input_ticks != 0)
                 g_frame_stats.last_input_to_submit_ticks = present_tsc_end - g_frame_stats.last_input_ticks;
             if (g_presentbuffer_slot_count) {
-                g_presentbuffer_slots[g_presentbuffer_active_slot].in_flight_sequence = sub;
+                g_presentbuffer_slots[g_presentbuffer_active_slot].in_flight_sequence = static_cast<uint32_t>(sub);
             }
             mark_other_presentbuffer_slots_stale(g_dirty_rects, clamp_dirty_rect_count(g_dirty_count),
                                                  g_presentbuffer_active_slot);
@@ -391,7 +391,7 @@ bool wm_present_end_frame(Registry *registry, bool manip, bool inter, uint32_t l
                          static_cast<unsigned long long>(wm_tsc_to_us(g_frame_stats.last_input_to_submit_ticks)));
             }
 #endif
-            wm_present_note_submitted(sub);
+            wm_present_note_submitted(static_cast<uint32_t>(sub));
             g_dirty_count = 0;
             g_dirty_frame_ready = false;
             g_wait_start_ticks = 0; // Reset wait timer

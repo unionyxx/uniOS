@@ -31,8 +31,8 @@ uint64_t wm_tsc_to_us(uint64_t cycles);
 
 // Swapchain / present pipeline.
 void apply_display_event(const DisplayEvent &event);
-uint32_t present_frame(const Surface *source, const DirtyRect *rects, int rect_count, uint32_t frame_sequence,
-                       DisplayBufferHandle cursor_handle, int cursor_x, int cursor_y);
+int64_t present_frame(const Surface *source, const DirtyRect *rects, int rect_count, uint32_t frame_sequence,
+                      DisplayBufferHandle cursor_handle, int cursor_x, int cursor_y);
 void sync_presentbuffer_alias_from_active_slot();
 bool select_presentbuffer_slot_for_frame();
 void wm_drain_display_events();

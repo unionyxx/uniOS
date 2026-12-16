@@ -31,6 +31,9 @@ Registry *wm_bootstrap()
         g_shell_glass_available = !g_display_copy_path || (g_display_caps.flags & DISPLAY_FLAG_HAS_COMPOSITOR) != 0;
     }
 
+#ifdef DEBUG
+    LOG_INFO("wm", "bootstrap: registry/shm setup");
+#endif
     int reg_shm = static_cast<int>(syscall1(SYS_SHM_GET, (sizeof(Registry) + 0xFFFu) & ~0xFFFu));
     if (reg_shm < 0) {
         LOG_ERROR("wm", "bootstrap: shm_get failed: %d", reg_shm);
@@ -89,6 +92,9 @@ Registry *wm_bootstrap()
     gui_apply_theme(runtime_settings.theme_mode);
     refresh_wm_metrics();
 
+#ifdef DEBUG
+    LOG_INFO("wm", "bootstrap: buffer allocation");
+#endif
     // Identity alias: on a synchronous copy-path backend the scene buffer can
     // be the present buffer itself — compose draws directly into the buffer
     // the kernel scans out from, eliminating the scene->present blit.
@@ -179,6 +185,10 @@ Registry *wm_bootstrap()
     if (!g_presentbuffer.buffer)
         return nullptr;
 
+#ifdef DEBUG
+    LOG_INFO("wm", "bootstrap: buffers ready slots=%u scene_in_present=%u", g_presentbuffer_slot_count,
+             g_scene_is_presentbuffer ? 1u : 0u);
+#endif
     init_wallpaper();
 
     uint32_t dock_w = static_cast<uint32_t>(shell_dock_window_w(SHELL_DOCK_ITEM_COUNT));
@@ -266,7 +276,6 @@ Registry *wm_bootstrap()
     registry->work_w = g_screen.width;
     registry->work_h = static_cast<uint32_t>(work_h > 0 ? work_h : 0);
 
-    syscall1(SYS_SET_QUIET, 1);
     smp_wmb();
 
     // Glass is suppressed only on a truly compositor-less copy path (no page
@@ -280,6 +289,9 @@ Registry *wm_bootstrap()
     g_input.mouse_x = g_screen.width / 2;
     g_input.mouse_y = g_screen.height / 2;
     reload_wallpaper(registry, false);
+#ifdef DEBUG
+    LOG_INFO("wm", "bootstrap: wallpaper ready status=%u", registry->wallpaper_status);
+#endif
     sync_storage_prompt_state(false);
     ensure_default_user_storage_layout();
 
@@ -299,11 +311,18 @@ Registry *wm_bootstrap()
     wm_scene_mark_cursor_baked();
 
     DirtyRect init_pres = {0, 0, static_cast<int>(g_screen.width), static_cast<int>(g_screen.height)};
-    uint32_t first_seq = present_frame(&g_presentbuffer, &init_pres, 1, 1, 0, 0, 0);
-
-    if (first_seq && g_presentbuffer_slot_count) {
-        g_presentbuffer_slots[g_presentbuffer_active_slot].in_flight_sequence = first_seq;
+#ifdef DEBUG
+    LOG_INFO("wm", "bootstrap: first present");
+#endif
+    const int64_t first_result = present_frame(&g_presentbuffer, &init_pres, 1, 1, 0, 0, 0);
+    if (first_result <= 0 || first_result > UINT32_MAX) {
+        LOG_ERROR("wm", "bootstrap: first present failed: %lld", static_cast<long long>(first_result));
+        return nullptr;
     }
+    const uint32_t first_seq = static_cast<uint32_t>(first_result);
+
+    if (g_presentbuffer_slot_count)
+        g_presentbuffer_slots[g_presentbuffer_active_slot].in_flight_sequence = first_seq;
 
     mark_other_presentbuffer_slots_stale(&init_pres, 1, g_presentbuffer_active_slot);
     wm_present_init_sequences(first_seq);
@@ -315,7 +334,12 @@ Registry *wm_bootstrap()
     smp_wmb();
     registry->magic = REGISTRY_MAGIC;
     smp_wmb();
+#ifdef DEBUG
+    LOG_INFO("wm", "bootstrap: registry published seq=%u", first_seq);
+#endif
 
+    // Keep kernel display diagnostics visible through the first present.
+    syscall1(SYS_SET_QUIET, 1);
     LOG_INFO("wm", "first desktop frame submitted at %llu ms", static_cast<unsigned long long>(get_ticks()));
     wm_push_notification("uniOS", "System successfully booted.");
 

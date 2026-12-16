@@ -1,5 +1,6 @@
 #include <drivers/video/display.h>
 #include <kernel/ktest.h>
+#include <kernel/time/timer.h>
 #include <libk/kstring.h>
 #include <uapi/display.h>
 
@@ -943,6 +944,36 @@ KTEST(display_fallback_wait_emits_vblank_event)
     KTEST_EXPECT(display_event_wait(&event, false));
     KTEST_EXPECT_EQ(event.type, DISPLAY_EVENT_VBLANK);
     KTEST_EXPECT_EQ(event.sequence, 11u);
+    *head = saved;
+}
+
+KTEST(display_fallback_wait_bounds_unreachable_tick_deadline)
+{
+    drain_display_events_for_test();
+
+    DisplayHead *head = display_primary_head();
+    DisplayHead saved = *head;
+    head->caps.refresh_hz = 60u;
+    head->caps.flags = 0u;
+    head->status.completed_sequence = 12u;
+    head->status.vblank_count = 0u;
+    head->missed_target_vblank_count = 0u;
+
+    const uint32_t timer_hz = timer_get_frequency() ? timer_get_frequency() : 1000u;
+    head->next_deadline_tick = timer_get_ticks() + (uint64_t)timer_hz * 60u;
+    head->deadline_remainder = 0u;
+
+    // A scheduler sleep would not wake for roughly a minute. The independent
+    // clock (or final finite guard) must return without reaching the deadline.
+    display_fallback_wait_until_next_frame(head);
+
+    KTEST_EXPECT(timer_get_ticks() < head->next_deadline_tick);
+    KTEST_EXPECT_EQ(head->status.vblank_count, 1u);
+    KTEST_EXPECT_EQ(head->missed_target_vblank_count, 1u);
+    DisplayEvent event = {};
+    KTEST_EXPECT(display_event_wait(&event, false));
+    KTEST_EXPECT_EQ(event.type, DISPLAY_EVENT_VBLANK);
+    KTEST_EXPECT_EQ(event.sequence, 12u);
     *head = saved;
 }
 

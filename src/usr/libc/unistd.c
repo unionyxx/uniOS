@@ -516,14 +516,14 @@ int display_buffer_destroy(DisplayBufferHandle handle)
     return ret_int((int64_t)syscall1(SYS_DISPLAY_BUFFER_DESTROY, (uint64_t)handle));
 }
 
-uint32_t display_present(const struct DisplayPresentRequest *req)
+int64_t display_present(const struct DisplayPresentRequest *req)
 {
-    return (uint32_t)syscall1(SYS_DISPLAY_PRESENT, (uint64_t)req);
+    return (int64_t)syscall1(SYS_DISPLAY_PRESENT, (uint64_t)req);
 }
 
-uint32_t display_compose_submit(const struct DisplayComposeRequest *req)
+int64_t display_compose_submit(const struct DisplayComposeRequest *req)
 {
-    return (uint32_t)syscall1(SYS_DISPLAY_COMPOSE_SUBMIT, (uint64_t)req);
+    return (int64_t)syscall1(SYS_DISPLAY_COMPOSE_SUBMIT, (uint64_t)req);
 }
 
 uint32_t display_wait(void)

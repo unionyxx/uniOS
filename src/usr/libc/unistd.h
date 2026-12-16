@@ -131,8 +131,9 @@ int display_atomic_commit(const struct DisplayAtomicRequest *request);
 int display_buffer_create(struct DisplayBufferCreate *request);
 int display_buffer_map(struct DisplayBufferMap *request);
 int display_buffer_destroy(DisplayBufferHandle handle);
-uint32_t display_present(const struct DisplayPresentRequest *req);
-uint32_t display_compose_submit(const struct DisplayComposeRequest *req);
+/* Positive u32 present sequence, 0 if not submitted, or a negative syscall error. */
+int64_t display_present(const struct DisplayPresentRequest *req);
+int64_t display_compose_submit(const struct DisplayComposeRequest *req);
 uint32_t display_wait(void);
 int display_wait_event(struct DisplayEvent *event);
 int display_wait_event_timeout_ms(struct DisplayEvent *event, uint32_t timeout_ms);

@@ -1,6 +1,8 @@
+#include <drivers/acpi/acpi.h>
 #include <drivers/bus/pci/pci.h>
 #include <drivers/video/display.h>
 #include <drivers/video/framebuffer.h>
+#include <kernel/arch/x86_64/io.h>
 #include <kernel/boot_display_timing.h>
 #include <kernel/debug.h>
 #include <kernel/mm/pmm.h>
@@ -12,6 +14,7 @@
 #include <kernel/sync/spinlock.h>
 #include <kernel/time/timer.h>
 #include <libk/kstring.h>
+#include <stddef.h>
 
 extern uint64_t gui_get_wm_pid();
 
@@ -575,6 +578,82 @@ static uint64_t display_fallback_reserve_next_deadline(DisplayHead *head)
     return head->next_deadline_tick;
 }
 
+static constexpr uint64_t DISPLAY_FALLBACK_WAIT_LIMIT_US = 20000ULL;
+static constexpr uint32_t DISPLAY_FALLBACK_WAIT_MAX_POLLS = 1000000u;
+static constexpr uint32_t DISPLAY_FALLBACK_WAIT_POLLS_PER_YIELD = 256u;
+static constexpr uint32_t DISPLAY_PM_TIMER_24BIT_MASK = 0xFFFFFFu;
+static constexpr uint32_t ACPI_FADT_FLAG_TMR_VAL_EXT = 1u << 8;
+
+struct DisplayFallbackWaitGuard
+{
+    uint64_t tsc_start;
+    uint64_t tsc_budget;
+    uint32_t pm_block;
+    uint32_t pm_previous;
+    uint32_t pm_elapsed;
+    uint32_t pm_mask;
+    uint32_t polls;
+};
+
+static uint64_t display_read_tsc()
+{
+    uint32_t lo = 0;
+    uint32_t hi = 0;
+    asm volatile("rdtsc" : "=a"(lo), "=d"(hi));
+    return (uint64_t)lo | ((uint64_t)hi << 32u);
+}
+
+static uint32_t display_pm_timer_mask()
+{
+    // FADT TMR_VAL_EXT selects a 32-bit counter instead of the default 24-bit
+    // counter. Older, short FADTs do not have the flags field and are 24-bit.
+    const auto *fadt = static_cast<const AcpiFadt *>(acpi_find_table("FACP"));
+    if (fadt && fadt->header.length >= offsetof(AcpiFadt, flags) + sizeof(fadt->flags) &&
+        (fadt->flags & ACPI_FADT_FLAG_TMR_VAL_EXT) != 0) {
+        return UINT32_MAX;
+    }
+    return DISPLAY_PM_TIMER_24BIT_MASK;
+}
+
+static DisplayFallbackWaitGuard display_fallback_wait_guard_init()
+{
+    DisplayFallbackWaitGuard guard = {};
+    const uint64_t tsc_freq = timer_tsc_freq_hz();
+    if (tsc_freq != 0) {
+        guard.tsc_start = display_read_tsc();
+        guard.tsc_budget = scale_u64(DISPLAY_FALLBACK_WAIT_LIMIT_US, tsc_freq, 1000000ULL);
+        return guard;
+    }
+
+    guard.pm_block = acpi_get_pm_timer_block();
+    if (guard.pm_block != 0) {
+        guard.pm_mask = display_pm_timer_mask();
+        guard.pm_previous = inl(static_cast<uint16_t>(guard.pm_block)) & guard.pm_mask;
+    }
+    return guard;
+}
+
+static bool display_fallback_wait_guard_expired(DisplayFallbackWaitGuard &guard)
+{
+    // Bound every path, including a broken TSC or a present but stalled PM
+    // timer. This also keeps cross-CPU TSC changes after a yield finite.
+    if (++guard.polls >= DISPLAY_FALLBACK_WAIT_MAX_POLLS)
+        return true;
+
+    if (guard.tsc_budget != 0)
+        return display_read_tsc() - guard.tsc_start >= guard.tsc_budget;
+
+    if (guard.pm_block != 0) {
+        const uint32_t current = inl(static_cast<uint16_t>(guard.pm_block)) & guard.pm_mask;
+        guard.pm_elapsed += (current - guard.pm_previous) & guard.pm_mask;
+        guard.pm_previous = current;
+        const uint32_t limit = (DISPLAY_FALLBACK_WAIT_LIMIT_US * TIMER_PM_TIMER_HZ + 999999ULL) / 1000000ULL;
+        return guard.pm_elapsed >= limit;
+    }
+
+    return false;
+}
+
 static void display_fallback_finish_wait(DisplayHead *head, uint64_t target_tick)
 {
     if (!head)
@@ -584,23 +663,21 @@ static void display_fallback_finish_wait(DisplayHead *head, uint64_t target_tick
     if (target_tick != 0 && wait_start > target_tick)
         head->missed_target_vblank_count++;
     if (target_tick > wait_start) {
-        const uint64_t coarse_ticks = target_tick - wait_start;
-        const bool fast_tick = timer_get_frequency() >= 500;
-        if (!fast_tick) {
-            scheduler_sleep(coarse_ticks);
-        } else {
-            // Sleep all but the final tick, then spin to the deadline so the
-            // frame lands on the deadline tick itself instead of one
-            // scheduler round later. Whole-tick sleeps add up to a full tick
-            // of wake latency per frame, which reads as judder at 60 Hz.
-            if (coarse_ticks >= 2)
-                scheduler_sleep(coarse_ticks - 1);
-            const uint64_t spin_start_us = timer_now_us();
-            while (timer_get_ticks() < target_tick) {
-                if (timer_now_us() - spin_start_us > 20000ULL)
-                    break; // tick source stalled: never wedge the compositor
-                asm volatile("pause");
+        // Do not sleep here: scheduler ticks are the only wake source and are
+        // exactly what this independent timeout protects against. Poll the
+        // raw TSC, or the ACPI PM timer when TSC calibration is unavailable,
+        // and yield periodically so runnable work is not starved by the wait.
+        // The poll bound is the final guarantee on clock-less hardware.
+        DisplayFallbackWaitGuard guard = display_fallback_wait_guard_init();
+        while (timer_get_ticks() < target_tick) {
+            if (display_fallback_wait_guard_expired(guard)) {
+                head->missed_target_vblank_count++;
+                break;
             }
+            if ((guard.polls % DISPLAY_FALLBACK_WAIT_POLLS_PER_YIELD) == 0)
+                scheduler_yield();
+            else
+                asm volatile("pause");
         }
     }
     uint64_t wait_end = timer_get_ticks();
