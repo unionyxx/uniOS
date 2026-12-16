@@ -12,7 +12,8 @@ typedef enum
     ProcessState_Blocked,
     ProcessState_Sleeping,
     ProcessState_Zombie,
-    ProcessState_Waiting
+    ProcessState_Waiting,
+    ProcessState_Stopped
 } ProcessStateU;
 
 struct ProcessInfo

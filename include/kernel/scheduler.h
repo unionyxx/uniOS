@@ -39,6 +39,13 @@ void scheduler_wake_process(Process *p);
 // reaped between the lookup and the use.
 struct Process *process_find_by_pid_locked(uint64_t pid);
 void scheduler_wake_for_signal_locked(Process *p);
+// SIGCONT resumes a stopped thread group and reports the transition. Caller
+// holds g_sched_lock. Default-stop delivery calls the second function on the
+// current thread; it returns only after SIGCONT makes the thread runnable.
+// allow_schedule is false on the page-fault IST, where the stop is recorded
+// and requeued for a normal return path instead of switching stacks.
+void process_continue_group_locked(Process *p);
+void process_stop_current_group(int stop_sig, bool allow_schedule);
 
 // Direct access to the scheduler big lock for those find-and-act sequences.
 // Interrupts are disabled while held. Leaf locks (the shared fd table lock, pipe, epoll) may

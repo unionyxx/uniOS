@@ -36,6 +36,8 @@ Process *signal_group_target_locked(uint64_t leader_pid, int sig);
 // group leader, so siginfo carries its pid, uid, and final wait status.
 // Caller holds the scheduler lock.
 void signal_notify_child_exit(Process *parent, const Process *child);
+// Report a stop or continue transition with the child's wait status.
+void signal_notify_child_change(Process *parent, const Process *child, int stop_sig, bool continued);
 
 // A new thread starts with its creator's dispositions and mask. A forked
 // child keeps ignored dispositions; caught ones return to the default.

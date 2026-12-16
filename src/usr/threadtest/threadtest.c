@@ -1733,16 +1733,16 @@ static bool scenario_fault(void)
 /* ---- child: a process reports its final state to its parent. ------------ */
 
 static volatile int g_sigchld_count;
-static volatile int g_sigchld_codes[3];
-static volatile int g_sigchld_pids[3];
-static volatile int g_sigchld_statuses[3];
+static volatile int g_sigchld_codes[6];
+static volatile int g_sigchld_pids[6];
+static volatile int g_sigchld_statuses[6];
 
 static void record_sigchld(int sig, siginfo_t *info, void *context)
 {
     (void)sig;
     (void)context;
     const int index = g_sigchld_count;
-    if (index >= 3)
+    if (index >= 6)
         _exit(94);
     g_sigchld_codes[index] = info->si_code;
     g_sigchld_pids[index] = info->si_pid;
@@ -1754,6 +1754,15 @@ static pid_t wait_for_child(pid_t child, int *status)
 {
     for (;;) {
         const pid_t got = waitpid(child, status, 0);
+        if (got >= 0 || errno != EINTR)
+            return got;
+    }
+}
+
+static pid_t wait_for_child_options(pid_t child, int *status, int options)
+{
+    for (;;) {
+        const pid_t got = waitpid(child, status, options);
         if (got >= 0 || errno != EINTR)
             return got;
     }
@@ -1822,6 +1831,79 @@ static bool scenario_sigchld(void)
                   g_sigchld_count, g_sigchld_pids[0], g_sigchld_pids[1], g_sigchld_pids[2], g_sigchld_codes[0],
                   g_sigchld_codes[1], g_sigchld_codes[2], g_sigchld_statuses[0], g_sigchld_statuses[1],
                   g_sigchld_statuses[2], exit_status, kill_status, threaded_status);
+        return false;
+    }
+    return true;
+}
+
+/* ---- jobs: stop/continue scheduling and wait transitions. -------------- */
+
+static bool scenario_jobctl(void)
+{
+    g_sigchld_count = 0;
+    pid_t child = fork();
+    if (child == 0) {
+        for (;;)
+            (void)pause();
+    }
+    if (child < 0)
+        return false;
+
+    int status = 0;
+    if (kill(child, SIGSTOP) != 0 || wait_for_child_options(child, &status, WUNTRACED) != child ||
+        !WIFSTOPPED(status) || WSTOPSIG(status) != SIGSTOP) {
+        LOG_ERROR(LOG_SCOPE, "scenario jobs: stop wait failed, status %x errno %d", status, errno);
+        return false;
+    }
+    status = 0;
+    if (kill(child, SIGCONT) != 0 || wait_for_child_options(child, &status, WCONTINUED) != child ||
+        !WIFCONTINUED(status)) {
+        LOG_ERROR(LOG_SCOPE, "scenario jobs: continue wait failed, status %x errno %d", status, errno);
+        return false;
+    }
+    status = 0;
+    if (kill(child, SIGKILL) != 0 || wait_for_child(child, &status) != child || !WIFSIGNALED(status) ||
+        WTERMSIG(status) != SIGKILL || g_sigchld_count != 3 || g_sigchld_codes[0] != CLD_STOPPED ||
+        g_sigchld_codes[1] != CLD_CONTINUED || g_sigchld_codes[2] != CLD_KILLED) {
+        LOG_ERROR(LOG_SCOPE, "scenario jobs: final status %x, SIGCHLD count/codes %d %d/%d/%d", status,
+                  g_sigchld_count, g_sigchld_codes[0], g_sigchld_codes[1], g_sigchld_codes[2]);
+        return false;
+    }
+
+    // SA_NOCLDSTOP suppresses the signal, not the wait event. Continuation
+    // and final death still notify normally.
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_sigaction = record_sigchld;
+    sa.sa_flags = SA_SIGINFO | SA_NOCLDSTOP;
+    if (sigaction(SIGCHLD, &sa, NULL) != 0)
+        return false;
+
+    child = fork();
+    if (child == 0) {
+        for (;;)
+            (void)pause();
+    }
+    if (child < 0)
+        return false;
+    status = 0;
+    if (kill(child, SIGSTOP) != 0 || wait_for_child_options(child, &status, WUNTRACED) != child ||
+        !WIFSTOPPED(status) || g_sigchld_count != 3) {
+        LOG_ERROR(LOG_SCOPE, "scenario jobs: SA_NOCLDSTOP still signalled or lost wait, status %x count %d", status,
+                  g_sigchld_count);
+        return false;
+    }
+    status = 0;
+    if (kill(child, SIGCONT) != 0 || wait_for_child_options(child, &status, WCONTINUED) != child ||
+        !WIFCONTINUED(status) || g_sigchld_count != 4 || g_sigchld_codes[3] != CLD_CONTINUED) {
+        LOG_ERROR(LOG_SCOPE, "scenario jobs: continued notification failed, status %x count %d", status,
+                  g_sigchld_count);
+        return false;
+    }
+    status = 0;
+    if (kill(child, SIGKILL) != 0 || wait_for_child(child, &status) != child || !WIFSIGNALED(status) ||
+        g_sigchld_count != 5 || g_sigchld_codes[4] != CLD_KILLED) {
+        LOG_ERROR(LOG_SCOPE, "scenario jobs: second child exit failed, status %x count %d", status, g_sigchld_count);
         return false;
     }
     return true;
@@ -2174,20 +2256,22 @@ int main(int argc, char **argv)
     const bool sig_ok = scenario_signal();
     const bool fault_ok = scenario_fault();
     const bool child_ok = scenario_sigchld();
+    const bool jobs_ok = scenario_jobctl();
     const bool time_ok = scenario_time();
     const bool pty_ok = scenario_pty();
 
     LOG_INFO(LOG_SCOPE,
              "thread self-test summary: create=%s mutex=%s cond=%s join=%s detach=%s tls=%s wavprobe=%s exec=%s "
-             "net=%s sig=%s fault=%s child=%s time=%s pty=%s",
+             "net=%s sig=%s fault=%s child=%s jobs=%s time=%s pty=%s",
              create_ok ? "PASS" : "FAIL", mutex_ok ? "PASS" : "FAIL", cond_ok ? "PASS" : "FAIL",
              join_ok ? "PASS" : "FAIL", detach_ok ? "PASS" : "FAIL", tls_ok ? "PASS" : "FAIL",
              wavprobe_ok ? "PASS" : "FAIL", exec_ok ? "PASS" : "FAIL",
              net_ok ? (g_net_skipped ? "SKIP" : "PASS") : "FAIL", sig_ok ? "PASS" : "FAIL", fault_ok ? "PASS" : "FAIL",
-             child_ok ? "PASS" : "FAIL", time_ok ? "PASS" : "FAIL", pty_ok ? "PASS" : "FAIL");
+             child_ok ? "PASS" : "FAIL", jobs_ok ? "PASS" : "FAIL", time_ok ? "PASS" : "FAIL",
+             pty_ok ? "PASS" : "FAIL");
 
     return (create_ok && mutex_ok && cond_ok && join_ok && detach_ok && tls_ok && wavprobe_ok && exec_ok && net_ok &&
-            sig_ok && fault_ok && child_ok && time_ok && pty_ok)
+            sig_ok && fault_ok && child_ok && jobs_ok && time_ok && pty_ok)
                ? 0
                : 1;
 }

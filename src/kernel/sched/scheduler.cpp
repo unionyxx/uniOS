@@ -863,6 +863,28 @@ int wait_queue_wake_all(WaitQueue *q)
     return woken;
 }
 
+static void scheduler_remove_sleep_locked(Process *p)
+{
+    if (!p || p->state != ProcessState_Sleeping)
+        return;
+    Process *prev = nullptr;
+    Process *cur = g_sleep_queue;
+    while (cur && cur != p) {
+        prev = cur;
+        cur = cur->queue_next;
+    }
+    if (!cur)
+        return;
+    if (prev)
+        prev->queue_next = cur->queue_next;
+    else
+        g_sleep_queue = cur->queue_next;
+    if (cur->queue_next)
+        cur->queue_next->wake_time += cur->wake_time;
+    cur->queue_next = nullptr;
+    cur->wake_time = 0;
+}
+
 static void scheduler_wake_process_locked(Process *p)
 {
     if (!p)
@@ -887,26 +909,10 @@ void scheduler_wake_for_signal_locked(Process *p)
         return;
 
     if (p->state == ProcessState_Sleeping) {
-        // Unlink from the delta-encoded sleep queue, handing our remaining
-        // time to the next sleeper.
-        Process *prev = nullptr;
-        Process *cur = g_sleep_queue;
-        while (cur && cur != p) {
-            prev = cur;
-            cur = cur->queue_next;
-        }
-        if (cur) {
-            if (prev)
-                prev->queue_next = cur->queue_next;
-            else
-                g_sleep_queue = cur->queue_next;
-            if (cur->queue_next)
-                cur->queue_next->wake_time += cur->wake_time;
-            cur->queue_next = nullptr;
-            cur->state = ProcessState_Ready;
-            interactive_boost_if_needed(cur);
-            ready_queue_push(cur);
-        }
+        scheduler_remove_sleep_locked(p);
+        p->state = ProcessState_Ready;
+        interactive_boost_if_needed(p);
+        ready_queue_push(p);
         return;
     }
 
@@ -2540,6 +2546,97 @@ void sys_thread_exit(int64_t status)
         ;
 }
 
+static void report_job_change_locked(Process *leader, int stop_sig, bool continued)
+{
+    if (!leader)
+        return;
+    leader->job_change = continued ? CLD_CONTINUED : CLD_STOPPED;
+    leader->job_status = continued ? 0xFFFFU : static_cast<uint32_t>((stop_sig << 8) | 0x7F);
+
+    Process *parent = process_find_by_pid_locked(leader->parent_pid);
+    // Match the exit path: drain the specific-child queue before the generic
+    // any-child wake can mark the parent Ready. Reversing these can leave a
+    // just-woken parent with on_cpu set and no runqueue entry at all.
+    wait_queue_wake_all(&leader->wait_queue);
+    if (parent && parent->state == ProcessState_Waiting && parent->wait_for_pid == 0)
+        scheduler_wake_process_locked(parent);
+    if (parent)
+        signal_notify_child_change(parent, leader, stop_sig, continued);
+}
+
+void process_continue_group_locked(Process *p)
+{
+    if (!p)
+        return;
+    Process *leader = process_find_by_pid_locked(p->leader_pid);
+    const bool was_stopped = leader && leader->state == ProcessState_Stopped;
+    constexpr uint64_t stop_mask =
+        (1ULL << SIGSTOP) | (1ULL << SIGTSTP) | (1ULL << SIGTTIN) | (1ULL << SIGTTOU);
+
+    Process *scan = g_proc_list;
+    if (scan) {
+        do {
+            if (scan->leader_pid == p->leader_pid) {
+                __sync_fetch_and_and(&scan->signals.pending, ~stop_mask);
+                if (scan->state == ProcessState_Stopped) {
+                    scan->state = ProcessState_Ready;
+                    interactive_boost_if_needed(scan);
+                    ready_queue_push(scan);
+                }
+            }
+            scan = scan->next;
+        } while (scan != g_proc_list);
+    }
+
+    if (was_stopped)
+        report_job_change_locked(leader, SIGCONT, true);
+}
+
+void process_stop_current_group(int stop_sig, bool allow_schedule)
+{
+    Process *self = current_proc();
+    if (!self)
+        return;
+    const uint64_t flags = interrupts_save_disable();
+    spinlock_acquire(&g_sched_lock);
+    Process *leader = process_find_by_pid_locked(self->leader_pid);
+    const bool notify = leader && leader->state != ProcessState_Stopped && leader->state != ProcessState_Zombie;
+
+    Process *scan = g_proc_list;
+    if (scan) {
+        do {
+            if (scan->leader_pid == self->leader_pid && scan->state != ProcessState_Zombie) {
+                scheduler_remove_from_ready_queue_locked(scan);
+                if (scan->waiting_queue)
+                    wait_queue_remove(scan->waiting_queue, scan);
+                scheduler_remove_sleep_locked(scan);
+                scan->state = ProcessState_Stopped;
+                scan->on_cpu = false;
+                __sync_fetch_and_and(&scan->signals.pending, ~(1ULL << SIGCONT));
+            }
+            scan = scan->next;
+        } while (scan != g_proc_list);
+    }
+
+    if (notify)
+        report_job_change_locked(leader, stop_sig, false);
+    // A stopped member running on another core must reach the scheduler and
+    // select somebody else. Page faults use a per-CPU IST: never switch away
+    // from that stack, because another task would reuse it and overwrite the
+    // saved context. Requeue the stop and let the next normal syscall or IRQ
+    // return path park this thread instead. `notify` above is already false
+    // then, so the parent sees only the first transition.
+    scheduler_notify_idle_cpus();
+    if (!allow_schedule) {
+        __sync_or_and_fetch(&self->signals.pending, 1ULL << stop_sig);
+        spinlock_release(&g_sched_lock);
+        interrupts_restore(flags);
+        return;
+    }
+    scheduler_schedule_internal();
+    interrupts_restore(flags);
+}
+
 [[nodiscard]] int64_t process_waitpid(int64_t pid, int32_t *status, int options)
 {
     return process_waitpid_value(pid, status, options, nullptr);
@@ -2550,6 +2647,8 @@ void sys_thread_exit(int64_t status)
 // -errno.
 [[nodiscard]] int64_t process_waitpid_value(int64_t pid, int32_t *status, int options, uint64_t *value)
 {
+    if ((options & ~(WNOHANG | WUNTRACED | WCONTINUED)) != 0)
+        return -EINVAL;
     const bool nohang = (options & WNOHANG) != 0;
     while (true) {
         const uint64_t flags = interrupts_save_disable();
@@ -2619,6 +2718,25 @@ void sys_thread_exit(int64_t status)
                 process_free_now(target);
             KLOG(LogModule::Sched, LogLevel::Info, "reaped zombie pid %d", child_pid);
             return static_cast<int64_t>(child_pid);
+        }
+
+        if ((options & (WUNTRACED | WCONTINUED)) != 0) {
+            for (Process *child = current_proc()->children_list; child; child = child->sibling_next) {
+                if (pid != -1 && static_cast<uint64_t>(pid) != child->pid)
+                    continue;
+                const bool stopped = child->job_change == CLD_STOPPED && (options & WUNTRACED) != 0;
+                const bool continued = child->job_change == CLD_CONTINUED && (options & WCONTINUED) != 0;
+                if (!stopped && !continued)
+                    continue;
+                if (status)
+                    *status = static_cast<int32_t>(child->job_status);
+                child->job_change = 0;
+                child->job_status = 0;
+                const uint64_t child_pid = child->pid;
+                spinlock_release(&g_sched_lock);
+                interrupts_restore(flags);
+                return static_cast<int64_t>(child_pid);
+            }
         }
 
         if (nohang) {

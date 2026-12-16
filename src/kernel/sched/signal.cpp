@@ -315,7 +315,7 @@ bool setup_handler(Process *p, InterruptFrame *regs, const SignalTaken &taken, c
 // return to user mode: at the entry of a handler for the first signal that
 // has one, after the default action for the rest. One handler per return;
 // the others follow its sigreturn.
-void deliver(Process *p, InterruptFrame *regs, int64_t syscall_num)
+void deliver(Process *p, InterruptFrame *regs, int64_t syscall_num, bool allow_stop_schedule)
 {
     while (true) {
         SignalTaken taken{};
@@ -334,8 +334,9 @@ void deliver(Process *p, InterruptFrame *regs, int64_t syscall_num)
             case SigDefault::Continue:
                 continue;
             case SigDefault::Stop:
-                // Group stop arrives with job control; until then a stop
-                // signal is discarded, as it always was.
+                process_stop_current_group(taken.sig, allow_stop_schedule);
+                if (!allow_stop_schedule)
+                    return;
                 continue;
             case SigDefault::Terminate:
             case SigDefault::Core:
@@ -427,8 +428,22 @@ static void signal_send_with_code_locked(Process *p, int sig, const Process *sen
 {
     if (!p || sig <= 0 || sig >= NSIG)
         return;
+    if (sig == SIGCONT)
+        process_continue_group_locked(p);
     if (ignored(p->signals, sig))
         return;
+
+    const bool stop = sig == SIGSTOP || sig == SIGTSTP || sig == SIGTTIN || sig == SIGTTOU;
+    if (stop) {
+        Process *scan = scheduler_get_process_list();
+        if (scan) {
+            do {
+                if (scan->leader_pid == p->leader_pid)
+                    __sync_fetch_and_and(&scan->signals.pending, ~(1ULL << SIGCONT));
+                scan = scan->next;
+            } while (scan != scheduler_get_process_list());
+        }
+    }
 
     SignalOrigin &origin = p->signals.origin[sig];
     origin.code = code;
@@ -505,6 +520,17 @@ void signal_notify_child_exit(Process *parent, const Process *child)
         code = (termsig < NSIG && kDefaultAction[termsig] == SigDefault::Core) ? CLD_DUMPED : CLD_KILLED;
     signal_send_with_code_locked(signal_group_target_locked(parent->leader_pid, SIGCHLD), SIGCHLD, child,
                                  child->exit_status, code);
+}
+
+void signal_notify_child_change(Process *parent, const Process *child, int stop_sig, bool continued)
+{
+    if (!parent || !child)
+        return;
+    if (!continued && (parent->signals.actions[SIGCHLD].flags & SA_NOCLDSTOP) != 0)
+        return;
+    const int32_t status = continued ? 0xFFFF : static_cast<int32_t>((stop_sig << 8) | 0x7F);
+    signal_send_with_code_locked(signal_group_target_locked(parent->leader_pid, SIGCHLD), SIGCHLD, child, status,
+                                 continued ? CLD_CONTINUED : CLD_STOPPED);
 }
 
 void signal_inherit(Process *child, const Process *parent, bool forked)
@@ -769,7 +795,7 @@ extern "C" void signal_check(uint64_t syscall_num, SyscallFrame *frame)
 
     InterruptFrame regs{};
     to_interrupt_frame(frame, &regs);
-    deliver(p, &regs, returning_from);
+    deliver(p, &regs, returning_from, true);
     to_syscall_frame(&regs, frame);
 }
 
@@ -779,7 +805,7 @@ extern "C" void signal_check_interrupt(InterruptFrame *frame)
         return;
     Process *p = process_get_current();
     if (work_pending(p))
-        deliver(p, frame, kNotSyscall);
+        deliver(p, frame, kNotSyscall, frame->int_no != 14);
 }
 
 // A sigreturn the thread cannot be trusted with ends it, like any other

@@ -48,6 +48,8 @@
 #define SYS_EXIT 60
 #define SYS_WAIT4 61
 #define WNOHANG 1
+#define WUNTRACED 2
+#define WCONTINUED 8
 #define SYS_GETPROCS 62
 #define SYS_GETDENTS 78
 #define SYS_MKDIR 83

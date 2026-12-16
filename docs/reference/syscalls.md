@@ -50,7 +50,7 @@ Error conventions: a failing call returns a negative errno value (`-4` EINTR, `-
 | 57 | `SYS_FORK` | Clone the process (CoW) |
 | 59 | `SYS_EXEC` | Replace the process image |
 | 60 | `SYS_EXIT` | Exit with status; kills the other live threads in the group |
-| 61 | `SYS_WAIT4` | Wait for children (`WNOHANG` = 1) |
+| 61 | `SYS_WAIT4` | Wait for exit, stop, or continued events (`WNOHANG` = 1, `WUNTRACED` = 2, `WCONTINUED` = 8) |
 | 62 | `SYS_GETPROCS` | Snapshot the process list |
 | 102 | `SYS_GETUID` | Current uid |
 | 105 | `SYS_SETUID` | Set uid (root only) |
