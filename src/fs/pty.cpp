@@ -173,16 +173,22 @@ bool master_input_char(Pty *p, uint8_t c)
         }
     }
     if (p->tio.c_lflag & ISIG) {
-        if (c == p->tio.c_cc[VINTR]) {
-            pty_signal(p, SIGINT);
-            return true;
-        }
-        if (c == p->tio.c_cc[VQUIT]) {
-            pty_signal(p, SIGQUIT);
-            return true;
-        }
-        if (c == p->tio.c_cc[VSUSP]) {
-            pty_signal(p, SIGTSTP);
+        int sig = 0;
+        if (c == p->tio.c_cc[VINTR])
+            sig = SIGINT;
+        else if (c == p->tio.c_cc[VQUIT])
+            sig = SIGQUIT;
+        else if (c == p->tio.c_cc[VSUSP])
+            sig = SIGTSTP;
+        if (sig != 0) {
+            if (!(p->tio.c_lflag & NOFLSH)) {
+                p->line_len = 0;
+                p->eof_pending = false;
+                p->to_slave.read_pos = p->to_slave.write_pos = p->to_slave.count = 0;
+                p->to_master.read_pos = p->to_master.write_pos = p->to_master.count = 0;
+                wake_pair(p);
+            }
+            pty_signal(p, sig);
             return true;
         }
     }
@@ -224,15 +230,22 @@ bool master_input_char(Pty *p, uint8_t c)
     }
 
     const bool newline = c == '\n' || (p->tio.c_cc[VEOL] != 0 && c == p->tio.c_cc[VEOL]);
-    if (p->line_len == kLineCapacity && !newline) {
-        if (!flush_line(p))
+    if (newline) {
+        // A full line is published before its delimiter can be appended. If
+        // either flush lacks space, leave both the line and its echo untouched
+        // so a nonblocking retry cannot duplicate the delimiter.
+        if (p->line_len == kLineCapacity && !flush_line(p))
             return false;
-    }
-    if (p->line_len < kLineCapacity)
+        if (p->line_len + 1 > kQueueCapacity - p->to_slave.count)
+            return false;
         p->line[p->line_len++] = c;
-    echo_input(p, c);
-    if (newline)
+        echo_input(p, c);
         return flush_line(p);
+    }
+    if (p->line_len == kLineCapacity && !flush_line(p))
+        return false;
+    p->line[p->line_len++] = c;
+    echo_input(p, c);
     return true;
 }
 
@@ -455,6 +468,26 @@ bool write_user(T *ptr, const T &value)
     return copied;
 }
 
+bool pty_pgrp_in_session(int pgid, uint64_t sid)
+{
+    if (pgid <= 0 || sid == 0)
+        return false;
+    const uint64_t flags = scheduler_big_lock_irqsave();
+    bool found = false;
+    Process *scan = scheduler_get_process_list();
+    if (scan) {
+        do {
+            if (scan->state != ProcessState_Zombie && scan->pgid == static_cast<uint64_t>(pgid) && scan->sid == sid) {
+                found = true;
+                break;
+            }
+            scan = scan->next;
+        } while (scan != scheduler_get_process_list());
+    }
+    scheduler_big_unlock_irqrestore(flags);
+    return found;
+}
+
 int pty_ioctl(VNode *node, File *file, uint64_t cmd, uint64_t arg)
 {
     Pty *p = static_cast<Pty *>(node->fs_data);
@@ -510,7 +543,9 @@ int pty_ioctl(VNode *node, File *file, uint64_t cmd, uint64_t arg)
                 result = -EFAULT;
                 break;
             }
-            if (pgid <= 0 || (p->session != 0 && p->session != process_get_current()->sid)) {
+            Process *current = process_get_current();
+            if (!current || (p->session != 0 && p->session != current->sid) ||
+                !pty_pgrp_in_session(pgid, p->session != 0 ? p->session : current->sid)) {
                 result = -EPERM;
                 break;
             }
@@ -523,14 +558,34 @@ int pty_ioctl(VNode *node, File *file, uint64_t cmd, uint64_t arg)
             break;
         }
         case TIOCSCTTY: {
+            if (master) {
+                result = -ENOTTY;
+                break;
+            }
             Process *current = process_get_current();
-            if (!current || current->sid != current->pid || (p->session != 0 && p->session != current->sid)) {
+            if (!current || current->sid != current->pid || current->pgid != current->pid ||
+                (p->session != 0 && p->session != current->sid)) {
                 result = -EPERM;
                 break;
             }
-            p->session = current->sid;
-            if (p->foreground == 0)
-                p->foreground = current->pgid;
+            const uint64_t slot_flags = spinlock_acquire_irqsave(&g_pty_slot_lock);
+            for (Pty &other : g_ptys) {
+                if (&other == p)
+                    continue;
+                const uint64_t session = __atomic_load_n(&other.session, __ATOMIC_ACQUIRE);
+                if (__atomic_load_n(&other.in_use, __ATOMIC_ACQUIRE) &&
+                    !__atomic_load_n(&other.master_closed, __ATOMIC_ACQUIRE) && session == current->sid &&
+                    __atomic_load_n(&other.slave_refs, __ATOMIC_ACQUIRE) != 0) {
+                    result = -EPERM;
+                    break;
+                }
+            }
+            if (result == 0) {
+                p->session = current->sid;
+                if (p->foreground == 0)
+                    p->foreground = current->pgid;
+            }
+            spinlock_release_irqrestore(&g_pty_slot_lock, slot_flags);
             break;
         }
         case TIOCGPTN:
@@ -592,6 +647,7 @@ void master_close(VNode *node)
     p->master_closed = true;
     if (p->slave_refs == 0)
         p->in_use = false;
+    pty_signal(p, SIGHUP);
     wake_pair(p);
     spinlock_release_irqrestore(&p->lock, flags);
 }
@@ -656,7 +712,13 @@ VNode *pty_create_master()
     found->locked = true;
     default_termios(found);
     spinlock_release_irqrestore(&g_pty_slot_lock, flags);
-    return make_node(found, true);
+    VNode *node = make_node(found, true);
+    if (!node) {
+        flags = spinlock_acquire_irqsave(&g_pty_slot_lock);
+        found->in_use = false;
+        spinlock_release_irqrestore(&g_pty_slot_lock, flags);
+    }
+    return node;
 }
 
 VNode *pty_open_slave(uint32_t id)
@@ -669,6 +731,7 @@ VNode *pty_open_slave(uint32_t id)
         spinlock_release_irqrestore(&p->lock, flags);
         return nullptr;
     }
+    const bool had_slave = p->slave_ever_open;
     p->slave_refs++;
     p->slave_ever_open = true;
     spinlock_release_irqrestore(&p->lock, flags);
@@ -677,6 +740,8 @@ VNode *pty_open_slave(uint32_t id)
     if (!node) {
         flags = spinlock_acquire_irqsave(&p->lock);
         p->slave_refs--;
+        p->slave_ever_open = had_slave;
+        wake_pair(p);
         spinlock_release_irqrestore(&p->lock, flags);
     }
     return node;

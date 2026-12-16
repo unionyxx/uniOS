@@ -2075,12 +2075,44 @@ static bool scenario_time(void)
 /* ---- pty: master/slave streams and the line discipline. ----------------- */
 
 static volatile int g_pty_sigint_count;
+static volatile int g_pty_sighup_count;
 static volatile char g_pty_read_byte;
+static char g_pty_io[16384];
+
+static bool pty_read_exact(int fd, void *out, size_t size)
+{
+    size_t done = 0;
+    while (done < size) {
+        const int got = read(fd, (char *)out + done, size - done);
+        if (got <= 0)
+            return false;
+        done += (size_t)got;
+    }
+    return true;
+}
+
+static bool pty_write_exact(int fd, const void *data, size_t size)
+{
+    size_t done = 0;
+    while (done < size) {
+        const int put = write(fd, (const char *)data + done, size - done);
+        if (put <= 0)
+            return false;
+        done += (size_t)put;
+    }
+    return true;
+}
 
 static void record_pty_sigint(int sig)
 {
     (void)sig;
     g_pty_sigint_count++;
+}
+
+static void record_pty_sighup(int sig)
+{
+    (void)sig;
+    g_pty_sighup_count++;
 }
 
 static void *pty_blocking_reader(void *arg)
@@ -2188,6 +2220,49 @@ static bool scenario_pty(void)
     if (write(master, &intr, 1) != 1 || g_pty_sigint_count != 1)
         goto out;
 
+    stage = "signal queue flushing";
+    if (!pty_write_exact(slave, "old", 3) || !pty_write_exact(master, "old", 3) || !pty_write_exact(master, &intr, 1) ||
+        g_pty_sigint_count != 2 || read(master, buf, 1) != -1 || errno != EAGAIN || read(slave, buf, 1) != -1 ||
+        errno != EAGAIN)
+        goto out;
+    tio.c_lflag |= NOFLSH;
+    if (tcsetattr(slave, TCSANOW, &tio) != 0 || !pty_write_exact(slave, "keep", 4) ||
+        !pty_write_exact(master, "keep", 4) || !pty_write_exact(master, &intr, 1) || g_pty_sigint_count != 3 ||
+        !pty_read_exact(master, buf, 4) || memcmp(buf, "keep", 4) != 0 || !pty_read_exact(slave, buf, 4) ||
+        memcmp(buf, "keep", 4) != 0)
+        goto out;
+    tio.c_lflag &= ~NOFLSH;
+    if (tcsetattr(slave, TCSANOW, &tio) != 0)
+        goto out;
+
+    stage = "canonical flush retry";
+    tio.c_lflag &= ~(ICANON | ECHO);
+    memset(g_pty_io, 'f', 16300);
+    if (tcsetattr(slave, TCSANOW, &tio) != 0 || !pty_write_exact(master, g_pty_io, 16300))
+        goto out;
+    tio.c_lflag |= ICANON | ECHO;
+    memset(g_pty_io, 'a', 100);
+    if (tcsetattr(slave, TCSANOW, &tio) != 0 || !pty_write_exact(master, g_pty_io, 100))
+        goto out;
+    errno = 0;
+    if (write(master, "\n", 1) != -1 || errno != EAGAIN || !pty_read_exact(slave, g_pty_io, 16300) ||
+        g_pty_io[0] != 'f' || !pty_write_exact(master, "\n", 1) || !pty_read_exact(slave, g_pty_io, 101) ||
+        g_pty_io[0] != 'a' || g_pty_io[99] != 'a' || g_pty_io[100] != '\n' || read(slave, buf, 1) != -1 ||
+        errno != EAGAIN)
+        goto out;
+
+    stage = "full canonical line delimiter";
+    memset(g_pty_io, 'b', 4096);
+    if (!pty_write_exact(master, g_pty_io, 4096) || !pty_write_exact(master, "\n", 1) ||
+        !pty_read_exact(slave, g_pty_io, 4097) || g_pty_io[0] != 'b' || g_pty_io[4095] != 'b' ||
+        g_pty_io[4096] != '\n')
+        goto out;
+
+    stage = "master cannot acquire controlling tty";
+    errno = 0;
+    if (ioctl(master, TIOCSCTTY, 0) != -1 || errno != ENOTTY)
+        goto out;
+
     stage = "controlling tty";
     tty = open("/dev/tty", O_RDWR | O_NONBLOCK);
     if (tty < 0 || !isatty(tty))
@@ -2203,8 +2278,16 @@ static bool scenario_pty(void)
     peer = -1;
 
     stage = "master hangup";
+    struct sigaction hup;
+    memset(&hup, 0, sizeof(hup));
+    hup.sa_handler = record_pty_sighup;
+    g_pty_sighup_count = 0;
+    if (sigaction(SIGHUP, &hup, NULL) != 0)
+        goto out;
     close(master);
     master = -1;
+    if (g_pty_sighup_count != 1)
+        goto out;
     errno = 0;
     if (read(slave, buf, 1) != 0 || write(slave, "x", 1) != -1 || errno != EIO)
         goto out;
