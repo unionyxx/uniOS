@@ -458,7 +458,7 @@ libmedia = static_library(
 )
 
 app_sources = {
-  'shell' : ['src/usr/shell'],
+  'uosh' : ['src/usr/uosh'],
   'init' : ['src/usr/init'],
   'wm' : ['src/usr/wm'],
   'menubar' : ['src/usr/menubar'],
@@ -497,14 +497,14 @@ foreach app_name, search_roots : app_sources
   app_files = files(source_paths)
   app_link_with = [crt0, libc]
   # Boot self-tests, the shell, and headless services use only crt0 + libc.
-  libc_only_apps = ['shell', 'init', 'threadtest', 'timesync', 'posixtest', 'jobtest']
+  libc_only_apps = ['uosh', 'init', 'threadtest', 'timesync', 'posixtest', 'jobtest']
   if not libc_only_apps.contains(app_name)
     app_link_with += [libapp, libgui]
   endif
   # Heavy libraries linked without --whole-archive: only translation units
   # that resolve undefined symbols are pulled into the final binary.
   app_link_with_lazy = []
-  if app_name == 'imageviewer' or app_name == 'files' or app_name == 'shell' or app_name == 'threadtest' or app_name == 'musicplayer'
+  if app_name == 'imageviewer' or app_name == 'files' or app_name == 'threadtest' or app_name == 'musicplayer'
     app_link_with_lazy += [libmedia]
   endif
   app_archive = static_library(
@@ -597,6 +597,8 @@ foreach app_name, app_target : user_apps
 endforeach
 
 stage_overlays += [
+  # The conventional shell name selects the same uosh program, not a second shell.
+  '--overlay', 'bin/sh', user_apps['uosh'],
   '--overlay', 'bin/zlib-example.elf', zlib_port[0],
   '--overlay', 'bin/minigzip.elf', zlib_port[1],
   '--overlay', 'usr/share/zlib/host-fixture.gz', zlib_port[3],

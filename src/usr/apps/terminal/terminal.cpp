@@ -1900,7 +1900,7 @@ extern "C" int main(int argc, char **argv)
             close(slave_fd);
         if (!ready)
             _exit(127);
-        execl("/bin/shell.elf", "shell", static_cast<char *>(nullptr));
+        execl("/bin/uosh", "uosh", static_cast<char *>(nullptr));
         _exit(127);
     }
 

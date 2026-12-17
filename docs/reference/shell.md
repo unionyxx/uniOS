@@ -1,57 +1,40 @@
 # Shell
 
-The shell (`/bin/shell.elf`, `src/usr/shell/`) is a line-oriented command interpreter with builtins, pipelines, redirection, scripting, history, and tab completion. The terminal app starts it in a new session with a controlling PTY on stdin/stdout/stderr. The PTY is raw with signal characters enabled because the shell performs its own editing and echo; Ctrl+C therefore reaches the foreground process group directly without duplicate forwarding.
+`uosh` (`/bin/uosh`, `src/usr/uosh/`) is the only production command interpreter. `/bin/sh` names the same program, not another shell. The Terminal app starts `uosh` in a new session with a controlling PTY on stdin/stdout/stderr. The PTY is raw with signal characters enabled because the shell performs its own editing and echo; Ctrl+C therefore reaches the foreground process group directly without duplicate forwarding.
+
+Dash is an independently built validation port. It is not used by Terminal, init, or the account database.
 
 ## Starting Programs
 
-External programs run through libc `execvp`, using `PATH` (default `/bin:/usr/bin`) or an explicit path. Every public app is staged under both `/bin/<name>.elf` and `/bin/<name>`; the image deduplicates their contents. There is no separate `exec` builtin. See [Shell scripting](scripting.md) for variables, conditionals, and loops.
+Ordinary commands are native programs resolved through libc `execvp`, using `PATH` (default `/bin:/usr/bin`) or an explicit path. The shell does not have duplicate implementations of `cat`, `echo`, `pwd`, `test`, `sleep`, or other staged utilities. A command that cannot be found exits 127; one that cannot be executed exits 126. Diagnostics go to standard error.
 
-## Builtins
+Each app is staged as `/bin/<name>.elf` and `/bin/<name>` with shared image contents. `/bin/sh` is an additional name for the `uosh` image.
 
-- **File system**: `ls`, `cd`, `pwd`, `cat`, `stat`, `touch`, `rm`, `rmdir`, `mkdir`, `cp`, `mv`, `tree`, `find`, `du`, `df`, `mount`, `write`, `append`, `hexdump`.
-- **Text / pipes**: `echo`, `wc`, `head`, `tail`, `grep`, `sort`, `uniq`, `rev`, `tac`, `nl`, `tr`.
-- **System info**: `mem`, `kheap`, `ps`, `uptime`, `date [-u]` (local time, `-u` for UTC), `version`, `uname`, `sysinfo`, `cpuinfo`, `dmesg`, `storage`.
-- **Networking**: `resolve`, `ifconfig` (live NIC/IP/gateway/DNS via `SYS_NET_STATUS`), `ping <host> [count]` (real ICMP echo via `SYS_PING`, 4 probes by default, per-probe RTT and min/avg/max stats), `dhcp` (force a DHCP renew via `SYS_NET_RENEW`), `ntp [server]` (sync the clock over SNTP, default `pool.ntp.org`; see [Time](time.md)), `fetch [--timeout <ms>] [-o <outfile>|-] <url>` (HTTP/1.0 GET over TCP; saves to `$HOME/Downloads/<basename>` by default (`/Users/root/Downloads/<basename>` for the standard session), `-o -` streams to stdout; only `Content-Length` framing is honored — chunked responses are rejected; a connection that stops sending for 15 seconds fails the fetch by default, overridable with `--timeout`; no TLS).
-- **Audio**: `sound` (kernel parser), `play` (userspace playback; the file is probed with libmedia's `media_audio_probe`, then streamed through `sound_stream_open`/`sound_write`/`sound_stream_end`).
-- **Scripting / session**: `run`, `source`, `set`, `unset`, `alias`, `unalias`, `read`, `test`, `expr`, `time`, `sleep`, `env`, `history`, `which`, `type`, `random`, `true`, `false`, `quiet`.
-- **Process / power**: `kill`, `reboot`, `poweroff`, `help`, `clear`, `exit`.
+## Shell Builtins
 
-`storage` shows and sets the storage guard mode (off / read-only / writable). `df` and `mount` list volumes with devices, mount points, and flags.
+- **Session and environment**: `:`, `cd`, `exec`, `exit`, `export`, `set`, `unset`, `read`, `return`, `type`, `help`.
+- **Aliases and startup files**: `alias`, `unalias`, `source`, `.`.
+- **Job control**: `jobs`, `fg`, `bg`.
+- **Interactive history**: `history`.
 
-## Pipelines and Redirection
+`cd` updates the kernel working directory, `$PWD`, and `$OLDPWD`. It supports `-L`, `-P`, and `cd -`. Native `pwd -L` can therefore print the logical path while `pwd -P` prints the physical path. `set NAME=value` and `export NAME=value` store environment entries inherited by child processes. Prefix assignments are restored after regular builtins and remain isolated to external-command children; assignment-only commands and special builtins keep their persistent environment changes.
 
-- Pipelines: up to 10 stages joined with `|`, each junction a real kernel pipe (64 KiB). Stages run as forked children with `dup2`'d ends in one process group; external stages exec directly in that child, and the parent waits through the process-group selector.
-- Pipeable builtins include `cat`, `wc`, `head`, `tail`, `grep`, `sort`, `uniq`, `rev`, `tac`, `nl`, `tr`.
-- Redirection: `<`, `>`, `>>` via `dup2` with backup descriptors.
-- Exit codes: builtin failure 1, unknown command 127, failed external launch 126, otherwise the child's status. `$?` exposes the last status and the prompt marker reflects it.
+Aliases expand only in command position. Their values are parsed as argument words; shell operators inside alias values are rejected rather than reparsed as a second command language.
 
-```sh
-cat /etc/shell.rc | grep set | wc
-```
+## Pipelines, Lists, and Redirection
 
-## Job Control
+- Pipelines contain up to 32 stages connected by real kernel pipes (64 KiB each).
+- Command lists support `;`, newline, `&&`, `||`, `!`, and trailing `&`.
+- Input/output supports `<`, `>`, `>>`, numbered forms such as `2>` and `2>>`, and descriptor duplication such as `2>&1` and `1>&2`.
+- Redirections on standalone builtins use duplicated backup descriptors and are restored afterward. `exec >file` with no utility is the intentional exception: it keeps the redirected descriptors. `exec utility [args]` replaces the shell image. Builtins in pipelines or background jobs run in forked children and do not mutate the parent shell.
+- Each job has one process group. Foreground execution transfers the controlling terminal to that group and restores it to the shell afterward. Up to 32 jobs are tracked. A close-on-exec handoff keeps argument storage alive until every child has entered exec; background job-owned storage lives through the last stage's reap. `jobs` reports a completed background job once and then releases its slot.
 
-A trailing single `&` runs external commands and pipelines in the background. Each job has its own process group, and the shell retains terminal ownership. `jobs` lists running, stopped, and completed jobs with their statuses. `bg [%job]` sends `SIGCONT` and leaves the job in the background; `fg [%job]` continues it, transfers the terminal to its process group, waits for completion or another stop, then restores the shell's foreground group. Omitting the job selects the newest unfinished job. The table holds 16 jobs and up to 10 stages per pipeline; completed foreground jobs are removed, while completed background jobs remain visible for inspection and slot reuse. Builtins other than external pipeline stages remain synchronous.
+See [Shell scripting](scripting.md) for variables, positional parameters, compound commands, and compatibility boundaries.
 
-The shell ignores `SIGTTOU`, `SIGTTIN`, and `SIGTSTP` while performing terminal handoffs, and resets those dispositions plus `SIGINT` before executing a job. Background terminal reads stop with `SIGTTIN`; `TOSTOP` writes follow `SIGTTOU`. Session leaders can restore foreground ownership even when their own process group has no parent in the session.
+## Interactive Editing
 
-```sh
-/bin/posixtest.elf --case process.signal_wait &
-jobs
-bg %1
-fg %1
-```
+The editor uses the shared `TextEdit` core and supports cursor and word movement, deletion, Ctrl+A/E/K/U/W/L, and Ctrl+D. It keeps 64 commands of history and suppresses consecutive duplicates. Tab completion covers builtins, executable files in `PATH`, and filesystem paths.
 
-## Line Editing
+## Environment and Startup
 
-- Movement: left/right, Home/End, Ctrl-A/E.
-- Editing: backspace, Delete, Ctrl-D (delete or exit on empty line), Ctrl-K (kill to end), Ctrl-U (kill line), Ctrl-W (kill word), Ctrl-L (clear).
-- History: up/down with consecutive-duplicate suppression; 32 entries (`history`).
-- Tab completion: builtin names at the command position; path completion from `SYS_GETDENTS` elsewhere (unique suffix or common prefix, listing on ambiguity).
-
-## Session
-
-- Environment: init supplies `HOME=/Users/root`, `USER=root`, and `SHELL=/bin/shell.elf`; this changes the session identity strings, not the process UID.
-- Prompt: `$USER@unios <cwd> $`, normally `root@unios <cwd> $` (or `!` when the last command failed).
-- Initial cwd: `$HOME`, established with `chdir`. Every successful `cd` updates the kernel cwd, the prompt, and `$PWD`; builtin `pwd` and native `/bin/pwd` therefore agree.
-- Startup: sources `/etc/shell.rc`, falling back to `/data/shell.rc`.
+Init supplies `PATH=/bin:/usr/bin`, `HOME=/Users/root`, `USER=root`, `TERM=unios`, and `SHELL=/bin/uosh`. These strings do not change the process UID. An interactive Terminal session starts in `$HOME` and sources `/etc/uosh.rc`. Noninteractive scripts inherit the caller's working directory and do not source the interactive startup file.

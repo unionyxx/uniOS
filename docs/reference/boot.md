@@ -96,4 +96,4 @@ Kernel logs go through `klog()`: a 16 KiB ring buffer, serial always, and the fr
 
 - Debug builds enable framebuffer logging and verbose boot logs after `debug_init`.
 - Release builds are quiet: only notices and above pass.
-- `dmesg` in the shell reads the kernel log buffer; `SYS_SET_QUIET` toggles framebuffer logging at runtime (the window manager silences it after the first frame).
+- `SYS_SET_QUIET` toggles framebuffer logging at runtime (the window manager silences it after the first frame). There is currently no userspace export of the kernel log ring.

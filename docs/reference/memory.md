@@ -28,7 +28,7 @@ Memory management lives in `src/mm/` and `src/arch/x86_64/mm/`. The kernel runs 
 - `pmm_alloc_frames(count)` allocates physically contiguous frames top-down from ZONE_NORMAL; while NORMAL exists it never falls back to DMA32 (contiguous DMA32 runs are protected for 32-bit devices) and failure logs and returns null. On machines with no RAM above 4 GiB, DMA32 is the only zone and is scanned.
 - `pmm_alloc_frame_dma32()` / `pmm_alloc_frames_dma32(count)` allocate strictly below 4 GiB and never fall back to high memory; 32-bit-only devices (RTL8139, AC97) must use these via `vmm_alloc_dma_with_flags(..., VMM_DMA_32BIT)`, and attach fails when the zone cannot satisfy the request.
 - Refcounts power copy-on-write and shared mappings: `pmm_refcount_inc` panics on a free frame; `pmm_refcount_dec` frees at zero; invalid frees are reported, not silent.
-- Stats: `pmm_get_free_memory()`, `pmm_get_total_memory()` feed the `mem` shell command and `SYS_GETMEMINFO`.
+- Stats: `pmm_get_free_memory()` and `pmm_get_total_memory()` feed `SYS_GETMEMINFO`.
 
 ## Virtual Memory Manager (VMM)
 

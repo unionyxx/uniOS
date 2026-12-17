@@ -2,6 +2,8 @@
 
 The window manager (`/bin/wm.elf`, `src/usr/wm/`) is a userspace compositor process. The kernel provides present/compose syscalls and event plumbing; the WM owns window metadata, decorations, focus, overlays, the cursor, and every frame submitted to the display.
 
+The fd-service bind is the first bootstrap operation and acts as the singleton guard. A duplicate WM exits with status 1 before touching the framebuffer or live registry. Init has a separate abstract Unix-socket singleton (`unios.init`), so a duplicate init also exits with status 1 before spawning or supervising children. Abstract socket ownership disappears automatically when init exits.
+
 ## Module Layout
 
 Headers are layered: `wm_types.h` (POD structs/constants) -> `wm_rect.h` (rect math) -> subsystem headers (`wm_metrics.h`, `wm_damage.h`, `wm_window.h`, `wm_input.h`, `wm_render.h`, `wm_settings.h`) -> pipeline/feature headers (`wm_present.h`, `wm_overlays.h`, `wm_main.h`). Pure rect/queue/present-policy math shared with the kernel ktest suite lives in `include/wm/interaction_policy.h`.

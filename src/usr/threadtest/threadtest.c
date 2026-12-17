@@ -1795,6 +1795,12 @@ out:
         __VA_ARGS__, NULL                                                                                              \
     }
 
+static const char *const coreutil_names[] = {
+    "[",       "base64", "basename", "cat",  "chmod", "chown", "clear", "cp",    "cut", "date",  "dd",    "df",
+    "dirname", "du",     "echo",     "env",  "false", "head",  "id",    "ln",    "ls",  "mkdir", "mv",    "pwd",
+    "rm",      "seq",    "sleep",    "sort", "tail",  "tee",   "test",  "touch", "tr",  "true",  "uname", "wc",
+};
+
 // Reads a descriptor to its end into `buffer`.
 static bool coreutil_read_all(int fd, char *buffer, size_t capacity)
 {
@@ -1984,15 +1990,11 @@ static bool scenario_coreutils(void)
     bool ok = coreutil_write_fixture(fixture, content) && coreutil_write_fixture(utf8, wide);
 
     // Every command is its own program, and all of them are one program.
-    static const char *const names[] = {
-        "[",   "base64", "basename", "cat",   "chmod", "chown", "cp",    "cut", "date",  "dd",    "df",  "dirname",
-        "du",  "echo",   "env",      "false", "head",  "id",    "ln",    "ls",  "mkdir", "mv",    "pwd", "rm",
-        "seq", "sleep",  "sort",     "tail",  "tee",   "test",  "touch", "tr",  "true",  "uname", "wc"};
     struct stat first;
     bool sized = false;
-    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+    for (size_t i = 0; i < sizeof(coreutil_names) / sizeof(coreutil_names[0]); i++) {
         char path[32];
-        snprintf(path, sizeof(path), "/bin/%s", names[i]);
+        snprintf(path, sizeof(path), "/bin/%s", coreutil_names[i]);
         struct stat info;
         if (access(path, X_OK) != 0 || stat(path, &info) != 0 || !S_ISREG(info.st_mode)) {
             LOG_ERROR(LOG_SCOPE, "scenario coreutils: %s is not an executable program", path);
@@ -2041,6 +2043,11 @@ static bool scenario_coreutils(void)
     ok &= coreutil_check("echo -n", CU_ARGS("/bin/echo", "-n", "hi"), 0, "hi", "", NULL);
     ok &= coreutil_check("true", (char *const[]){"/bin/true", NULL}, 0, "", "", NULL);
     ok &= coreutil_check("false", (char *const[]){"/bin/false", NULL}, 1, "", "", NULL);
+    ok &= coreutil_check("clear", CU_ARGS("/bin/clear"), 0, "\x1b[2J\x1b[H", "", NULL);
+    ok &= coreutil_check("clear help", CU_ARGS("/bin/clear", "--help"), 0,
+                         "usage: clear\n\nclear the terminal screen\n", "", NULL);
+    ok &= coreutil_check("clear version", CU_ARGS("/bin/clear", "--version"), 0, "clear (uniOS coreutils) 1.0\n", "",
+                         NULL);
 
     ok &= coreutil_check("head -n", CU_ARGS("/bin/head", "-n", "2", fixture), 0, "alpha\nbeta\n", "", NULL);
     ok &= coreutil_check("head -2", CU_ARGS("/bin/head", "-2", fixture), 0, "alpha\nbeta\n", "", NULL);
@@ -5149,7 +5156,7 @@ static bool scenario_accounts(void)
     // password can match.
     const struct passwd *root = getpwnam("root");
     if (!root || root->pw_uid != 0 || root->pw_gid != 0 || strcmp(root->pw_dir, "/Users/root") != 0 ||
-        strcmp(root->pw_shell, "/bin/shell.elf") != 0 || strcmp(root->pw_passwd, "*") != 0) {
+        strcmp(root->pw_shell, "/bin/uosh") != 0 || strcmp(root->pw_passwd, "*") != 0) {
         LOG_ERROR(LOG_SCOPE, "scenario accounts: the root account is %s uid %u gid %u dir %s shell %s password %s",
                   root ? root->pw_name : "(none)", root ? root->pw_uid : 0u, root ? root->pw_gid : 0u,
                   root ? root->pw_dir : "", root ? root->pw_shell : "", root ? root->pw_passwd : "");
@@ -6343,6 +6350,106 @@ out:
 
 /* ---- terminal: a real shell on its controlling PTY. -------------------- */
 
+static bool scenario_uosh_headless(void)
+{
+    bool ok = coreutil_check("uosh version", CU_ARGS("/bin/uosh", "--version"), 0, "uosh (uniOS) 1.0\n", "", NULL);
+    ok &= coreutil_check("uosh noop", CU_ARGS("/bin/uosh", "-c", ":"), 0, "", "", NULL);
+    ok &= coreutil_check("uosh positional", CU_ARGS("/bin/uosh", "-c", "echo \"$0:$1:$#\"; exit 7", "demo", "a b"), 7,
+                         "demo:a b:1\n", "", NULL);
+    ok &= coreutil_check("uosh native commands and lists",
+                         CU_ARGS("/bin/uosh", "-c",
+                                 "set NAME=world; echo \"hello $NAME\"; echo \"$NAME\" | cat; "
+                                 "test \"$NAME\" = world && echo and-ok; false || echo or-ok"),
+                         0, "hello world\nworld\nand-ok\nor-ok\n", "", NULL);
+    ok &= coreutil_check("uosh assignments",
+                         CU_ARGS("/bin/uosh", "-c",
+                                 "FOO=old; FOO=bar cd /tmp; echo cd-$FOO; FOO=bar /bin/uosh -c 'echo external-$FOO'; "
+                                 "echo parent-$FOO; FOO=bar export FOO; echo special-$FOO; cd /"),
+                         0, "cd-old\nexternal-bar\nparent-old\nspecial-bar\n", "", NULL);
+    ok &= coreutil_check("uosh field expansion",
+                         CU_ARGS("/bin/uosh", "-c",
+                                 "EMPTY=; LIST='one two'; echo x $EMPTY y; echo x \"$EMPTY\" y; "
+                                 "for item in $LIST; do echo field-$item; done"),
+                         0, "x y\nx  y\nfield-one\nfield-two\n", "", NULL);
+    ok &= coreutil_check("uosh positional fields",
+                         CU_ARGS("/bin/uosh", "-c",
+                                 "for item in \"$@\"; do echo at-$item; done; "
+                                 "for item in \"pre$@post\"; do echo wrapped-$item; done; "
+                                 "for item in \"$*\"; do echo star-$item; done",
+                                 "demo", "a b", "c"),
+                         0, "at-a b\nat-c\nwrapped-prea b\nwrapped-cpost\nstar-a b c\n", "", NULL);
+    ok &= coreutil_check("uosh combined -ic", CU_ARGS("/bin/uosh", "-ic", "echo combined-ok; exit 0"), 0,
+                         "combined-ok\n", "", NULL);
+    ok &= coreutil_check("uosh combined -ci", CU_ARGS("/bin/uosh", "-ci", "echo combined-ci; exit 0"), 0,
+                         "combined-ci\n", "", NULL);
+    ok &= coreutil_check("uosh exec utility", CU_ARGS("/bin/uosh", "-c", "exec /bin/echo exec-ok; echo exec-bad"), 0,
+                         "exec-ok\n", "", NULL);
+    unlink("/cu-uosh-exec");
+    ok &=
+        coreutil_check("uosh exec redirection", CU_ARGS("/bin/uosh", "-c", "exec >/cu-uosh-exec; /bin/echo exec-file"),
+                       0, "", "", NULL) &&
+        coreutil_check("uosh exec redirection file", CU_ARGS("/bin/cat", "/cu-uosh-exec"), 0, "exec-file\n", "", NULL);
+    unlink("/cu-uosh-exec");
+    ok &= coreutil_check("uosh compound commands",
+                         CU_ARGS("/bin/uosh", "-c",
+                                 "V=yes; if test \"$V\" = yes; then echo if-ok; else echo if-bad; fi; "
+                                 "V=no; if test \"$V\" = yes; then echo if-bad; elif test \"$V\" = no; then "
+                                 "echo elif-ok; fi; for item in one two; do echo \"loop-$item\"; done; "
+                                 "ONCE=yes; while test \"$ONCE\" = yes; do echo while-ok; set ONCE=no; done"),
+                         0, "if-ok\nelif-ok\nloop-one\nloop-two\nwhile-ok\n", "", NULL);
+    ok &= coreutil_check(
+        "uosh quoting and aliases",
+        CU_ARGS("/bin/uosh", "-c", "echo \"a b\" '' '$HOME' \\$HOME; alias ll='echo alias-ok'; ll; type echo; type cd"),
+        0, "a b  $HOME $HOME\nalias-ok\necho is /bin/echo\ncd is a shell builtin\n", "", NULL);
+
+    const char *redirection = "/cu-uosh-redirection";
+    unlink(redirection);
+    ok &= coreutil_check("uosh redirections",
+                         CU_ARGS("/bin/uosh", "-c",
+                                 "echo first >/cu-uosh-redirection; echo second >>/cu-uosh-redirection; "
+                                 "cat </cu-uosh-redirection; /bin/cat /no/such 2>&1 | cat"),
+                         0, "first\nsecond\ncat: /no/such: No such file or directory\n", "", NULL);
+    unlink(redirection);
+
+    ok &= coreutil_write_fixture("/cu-uosh-stdin", "echo stdin-ok\n") &&
+          coreutil_check("uosh stdin", CU_ARGS("/bin/uosh"), 0, "stdin-ok\n", "", "/cu-uosh-stdin");
+    ok &= coreutil_write_fixture("/cu-uosh-source", "set SOURCED=yes\nreturn 4\necho source-bad\n") &&
+          coreutil_check("uosh source", CU_ARGS("/bin/uosh", "-c", "source /cu-uosh-source; echo source-$SOURCED:$?"),
+                         0, "source-yes:4\n", "", NULL);
+
+    char availability_script[4096] = {0};
+    char availability_output[4096] = {0};
+    size_t script_length = 0;
+    size_t output_length = 0;
+    for (size_t i = 0; i < sizeof(coreutil_names) / sizeof(coreutil_names[0]); i++) {
+        const char *name = coreutil_names[i];
+        const int script_added = snprintf(availability_script + script_length,
+                                          sizeof(availability_script) - script_length, "type %s || exit 1;", name);
+        const int output_added = snprintf(availability_output + output_length,
+                                          sizeof(availability_output) - output_length, "%s is /bin/%s\n", name, name);
+        if (script_added < 0 || output_added < 0 ||
+            (size_t)script_added >= sizeof(availability_script) - script_length ||
+            (size_t)output_added >= sizeof(availability_output) - output_length) {
+            ok = false;
+            break;
+        }
+        script_length += (size_t)script_added;
+        output_length += (size_t)output_added;
+    }
+    ok &= coreutil_check("uosh resolves every coreutil", CU_ARGS("/bin/uosh", "-c", availability_script), 0,
+                         availability_output, "", NULL);
+
+    ok &= coreutil_check("uosh command not found", CU_ARGS("/bin/uosh", "-c", "no-such-uosh-command"), 127, "",
+                         "uosh: no-such-uosh-command: No such file or directory\n", NULL);
+    ok &= coreutil_check("uosh command not executable", CU_ARGS("/bin/uosh", "-c", "/etc/passwd"), 126, "",
+                         "uosh: /etc/passwd: Permission denied\n", NULL);
+    ok &= coreutil_check("uosh duplicate WM exits", CU_ARGS("/bin/uosh", "-c", "/bin/wm.elf"), 1, NULL, NULL, NULL);
+    ok &= coreutil_check("uosh duplicate init exits", CU_ARGS("/bin/uosh", "-c", "/bin/init"), 1, NULL, NULL, NULL);
+    unlink("/cu-uosh-stdin");
+    unlink("/cu-uosh-source");
+    return ok;
+}
+
 static bool terminal_input_queue_ok(void)
 {
     static uint8_t first[7000];
@@ -6380,8 +6487,16 @@ static bool scenario_terminal(void)
         return false;
     }
     // This scenario has its own child lifecycle and does not test SIGCHLD.
-    // Do not let earlier scenarios' recorded events exhaust the shared array.
+    // Do not record the headless fan-out in the shared signal-history fixture.
+    struct sigaction old_chld;
+    struct sigaction default_chld = {0};
+    if (sigaction(SIGCHLD, NULL, &old_chld) != 0 || sigaction(SIGCHLD, &default_chld, NULL) != 0)
+        return false;
+    const bool headless_ok = scenario_uosh_headless();
+    (void)sigaction(SIGCHLD, &old_chld, NULL);
     g_sigchld_count = 0;
+    if (!headless_ok)
+        return false;
     int master = -1, slave = -1, pid = -1, status = 0;
     bool output = false, hung_up = false, reaped = false, ok = false;
     int terminal_read_error = 0;
@@ -6412,7 +6527,7 @@ static bool scenario_terminal(void)
             close(slave);
         if (!ready)
             _exit(127);
-        execl("/bin/shell.elf", "shell", (char *)NULL);
+        execl("/bin/uosh", "uosh", (char *)NULL);
         _exit(127);
     }
     close(slave);
@@ -6422,10 +6537,10 @@ static bool scenario_terminal(void)
     if (!SEND_LINE("cd /tmp\n", 20) || !SEND_LINE("pwd\n", 20) || !SEND_LINE("/bin/pwd\n", 20) ||
         !SEND_LINE("dash -c 'echo path-ok'\n", 50) || !SEND_LINE("cd /\n", 20) ||
         !SEND_LINE("/bin/jobtest.elf sleep 500 &\n", 50) || !SEND_LINE("/bin/jobtest.elf stop 0 &\n", 50) ||
-        !SEND_LINE("jobs\n", 20) || !SEND_LINE("bg %4\n", 50) || !SEND_LINE("/bin/jobtest.elf stop 0 &\n", 50) ||
-        !SEND_LINE("jobs\n", 20) || !SEND_LINE("fg %5\n", 100) ||
-        !SEND_LINE("/bin/jobtest.elf sleep 50 | cat &\n", 50) || !SEND_LINE("sleep 700\n", 750) ||
-        !SEND_LINE("jobs\n", 50) || !SEND_LINE("exit\n", 0))
+        !SEND_LINE("jobs\n", 20) || !SEND_LINE("bg %5\n", 50) || !SEND_LINE("/bin/jobtest.elf stop 0 &\n", 50) ||
+        !SEND_LINE("jobs\n", 20) || !SEND_LINE("fg %6\n", 100) ||
+        !SEND_LINE("/bin/jobtest.elf sleep 50 | cat &\n", 50) || !SEND_LINE("sleep 0.7\n", 750) ||
+        !SEND_LINE("jobs\n", 50) || !SEND_LINE("jobs\n", 20) || !SEND_LINE("clear\n", 20) || !SEND_LINE("exit\n", 0))
         goto out;
 #undef SEND_LINE
 
@@ -6465,11 +6580,16 @@ static bool scenario_terminal(void)
         sleep_ms(2);
     }
     transcript[transcript_len] = '\0';
+    int completed_sleep_reports = 0;
+    static const char completed_sleep[] = "Done(0) /bin/jobtest.elf sleep 500";
+    for (const char *at = transcript; (at = strstr(at, completed_sleep)) != NULL; at += sizeof(completed_sleep) - 1)
+        completed_sleep_reports++;
     const bool jobs_ok = strstr(transcript, "Running") != NULL && strstr(transcript, "Stopped") != NULL &&
                          strstr(transcript, "Done(0) /bin/jobtest.elf sleep 500") != NULL &&
                          strstr(transcript, "Done(0) /bin/jobtest.elf sleep 50 | cat") != NULL &&
                          strstr(transcript, "Done(126)") == NULL && strstr(transcript, "\n/tmp\r\n") != NULL &&
-                         strstr(transcript, "\npath-ok\r\n") != NULL;
+                         strstr(transcript, "\npath-ok\r\n") != NULL && strstr(transcript, "\x1b[2J\x1b[H") != NULL &&
+                         completed_sleep_reports == 1;
     ok = hung_up && output && jobs_ok && reaped && WIFEXITED(status) && WEXITSTATUS(status) == 0;
 
 out:

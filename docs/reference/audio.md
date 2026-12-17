@@ -51,8 +51,7 @@ Mechanics:
 
 ## Userspace Path
 
-| Command / call | Route |
+| Call / client | Route |
 | --- | --- |
-| `sound <file>` (shell) | `SYS_SOUND_PLAY` — kernel-side parser picks WAV/MP3/PCM |
-| `play <file>` (shell) | Userspace WAV parser, then `SYS_SOUND_STREAM_OPEN` + `SYS_SOUND_WRITE` + `SYS_SOUND_STREAM_END` through the streaming ring (payload floored to whole sample frames) |
-| musicplayer / app code | `SYS_SOUND_STREAM_OPEN` + `SYS_SOUND_WRITE` + `SYS_SOUND_STREAM_END`, transport via `SYS_SOUND_STATUS`/`PAUSE`/`RESUME`/`STOP` |
+| `SYS_SOUND_PLAY` | Kernel-side parser picks WAV/MP3/PCM for one-shot playback |
+| musicplayer / app code | Userspace WAV parsing, then `SYS_SOUND_STREAM_OPEN` + `SYS_SOUND_WRITE` + `SYS_SOUND_STREAM_END` through the streaming ring (payload floored to whole sample frames), with transport via `SYS_SOUND_STATUS`/`PAUSE`/`RESUME`/`STOP` |

@@ -1,47 +1,48 @@
 #include <errno.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 #include <sys/wait.h>
 #include <termios.h>
+#include <unistd.h>
 
-#include "shell_internal.h"
+#include "uosh.h"
 
 namespace {
 
-constexpr int k_max_jobs = 16;
-constexpr int k_max_stages = 10;
+constexpr int kMaxJobs = 32;
+constexpr int kMaxStages = 32;
 
-enum class JobState : uint8_t
+enum class JobState : unsigned char
 {
     Running,
     Stopped,
     Done,
 };
 
-struct ShellJob
+struct Job
 {
-    bool in_use;
     int id;
     pid_t pgid;
     int stage_count;
-    pid_t pids[k_max_stages];
-    bool active[k_max_stages];
-    JobState state;
     int status;
-    char command[256];
+    pid_t pids[kMaxStages];
+    bool in_use;
+    JobState state;
+    bool active[kMaxStages];
+    UoshJobCleanup cleanup;
+    void *cleanup_context;
+    char command[512];
 };
 
-ShellJob g_jobs[k_max_jobs] = {};
+Job g_jobs[kMaxJobs];
 int g_next_job_id = 1;
 int g_tty_fd = -2;
 
-int wait_status_code(int status)
+int status_code(int status)
 {
     return WIFSIGNALED(status) ? 128 + WTERMSIG(status) : WEXITSTATUS(status);
-}
-
-void set_last_status(int status)
-{
-    if (g_current_shell)
-        g_current_shell->last_exit_status = status;
 }
 
 int tty_fd()
@@ -58,24 +59,25 @@ void terminal_set_group(pid_t pgid)
         (void)tcsetpgrp(fd, pgid);
 }
 
-ShellJob *find_job(const char *args, bool include_done)
+Job *find_job(const char *argument, bool include_done)
 {
-    while (*args == ' ' || *args == '\t' || *args == '%')
-        args++;
     int wanted = 0;
-    if (*args) {
+    if (argument && *argument) {
+        const char *text = argument;
+        while (*text == '%')
+            text++;
         char *end = nullptr;
-        const long parsed = strtol(args, &end, 10);
-        if (parsed <= 0 || (*end != '\0' && *end != ' ' && *end != '\t'))
+        const long parsed = strtol(text, &end, 10);
+        if (parsed <= 0 || !end || *end != '\0')
             return nullptr;
-        wanted = static_cast<int>(parsed);
+        wanted = (int)parsed;
     }
 
-    ShellJob *found = nullptr;
-    for (ShellJob &job : g_jobs) {
+    Job *found = nullptr;
+    for (Job &job : g_jobs) {
         if (!job.in_use || (!include_done && job.state == JobState::Done))
             continue;
-        if (wanted != 0) {
+        if (wanted) {
             if (job.id == wanted)
                 return &job;
         } else if (!found || job.id > found->id) {
@@ -85,16 +87,23 @@ ShellJob *find_job(const char *args, bool include_done)
     return found;
 }
 
-void mark_done_if_reaped(ShellJob &job)
+void mark_done(Job &job)
 {
     for (int i = 0; i < job.stage_count; i++) {
         if (job.active[i])
             return;
     }
     job.state = JobState::Done;
+    if (job.cleanup) {
+        UoshJobCleanup cleanup = job.cleanup;
+        void *context = job.cleanup_context;
+        job.cleanup = nullptr;
+        job.cleanup_context = nullptr;
+        cleanup(context);
+    }
 }
 
-void reap_job(ShellJob &job)
+void reap_job(Job &job)
 {
     for (int i = 0; i < job.stage_count; i++) {
         if (!job.active[i])
@@ -109,19 +118,19 @@ void reap_job(ShellJob &job)
             } else {
                 job.active[i] = false;
                 if (i == job.stage_count - 1)
-                    job.status = wait_status_code(status);
+                    job.status = status_code(status);
             }
         } else if (got < 0 && errno == ECHILD) {
             job.active[i] = false;
         }
     }
-    mark_done_if_reaped(job);
+    mark_done(job);
 }
 
-void wait_foreground(ShellJob &job)
+void wait_foreground(Job &job)
 {
     terminal_set_group(job.pgid);
-    // Cover a child that touched the terminal before the parent granted it.
+    // A child may stop on the terminal before the parent transfers it.
     (void)kill(-job.pgid, SIGCONT);
     job.state = JobState::Running;
 
@@ -135,7 +144,6 @@ void wait_foreground(ShellJob &job)
                 for (int i = 0; i < job.stage_count; i++)
                     job.active[i] = false;
                 job.state = JobState::Done;
-                break;
             }
             break;
         }
@@ -157,27 +165,28 @@ void wait_foreground(ShellJob &job)
             continue;
         job.active[stage] = false;
         if (stage == job.stage_count - 1)
-            job.status = wait_status_code(status);
-        mark_done_if_reaped(job);
+            job.status = status_code(status);
+        mark_done(job);
     }
 
     terminal_set_group(getpgrp());
     if (job.state == JobState::Stopped)
         printf("[%d]+ Stopped %s\n", job.id, job.command);
-    set_last_status(job.status);
+    g_uosh_last_status = job.status;
 }
 
-int register_job(const char *command, const pid_t *pids, int count, pid_t pgid)
+int register_job(const char *command, const pid_t *pids, int count, pid_t pgid, UoshJobCleanup cleanup,
+                 void *cleanup_context)
 {
     int slot = -1;
-    for (int i = 0; i < k_max_jobs; i++) {
+    for (int i = 0; i < kMaxJobs; i++) {
         if (!g_jobs[i].in_use) {
             slot = i;
             break;
         }
     }
     if (slot < 0) {
-        for (int i = 0; i < k_max_jobs; i++) {
+        for (int i = 0; i < kMaxJobs; i++) {
             if (g_jobs[i].state == JobState::Done) {
                 slot = i;
                 break;
@@ -187,14 +196,15 @@ int register_job(const char *command, const pid_t *pids, int count, pid_t pgid)
     if (slot < 0)
         return -1;
 
-    ShellJob &job = g_jobs[slot];
+    Job &job = g_jobs[slot];
     job = {};
     job.in_use = true;
     job.id = g_next_job_id++;
     job.pgid = pgid;
     job.stage_count = count;
     job.state = JobState::Running;
-    job.status = 0;
+    job.cleanup = cleanup;
+    job.cleanup_context = cleanup_context;
     for (int i = 0; i < count; i++) {
         job.pids[i] = pids[i];
         job.active[i] = true;
@@ -205,88 +215,105 @@ int register_job(const char *command, const pid_t *pids, int count, pid_t pgid)
 
 } // namespace
 
-bool shell_job_track(const char *command, const pid_t *pids, int count, pid_t pgid, bool background)
+bool uosh_job_track(const char *command, const pid_t *pids, int count, pid_t pgid, bool background,
+                    UoshJobCleanup cleanup, void *cleanup_context)
 {
-    if (!pids || count <= 0 || count > k_max_stages || pgid <= 0)
+    if (!pids || count <= 0 || count > kMaxStages || pgid <= 0) {
+        if (cleanup)
+            cleanup(cleanup_context);
         return false;
-    const int slot = register_job(command, pids, count, pgid);
+    }
+    const int slot = register_job(command, pids, count, pgid, cleanup, cleanup_context);
     if (slot < 0) {
-        printf("shell: too many jobs\n");
+        fprintf(stderr, "uosh: too many jobs\n");
         (void)kill(-pgid, SIGKILL);
         for (int i = 0; i < count; i++) {
-            int status = 0;
+            int status;
             while (waitpid(pids[i], &status, 0) < 0 && errno == EINTR) {
             }
         }
-        set_last_status(1);
+        g_uosh_last_status = 1;
+        if (cleanup)
+            cleanup(cleanup_context);
         return false;
     }
 
-    ShellJob &job = g_jobs[slot];
+    Job &job = g_jobs[slot];
     if (background) {
-        printf("[%d] %d\n", job.id, pgid);
-        set_last_status(0);
+        printf("[%d] %d\n", job.id, (int)pgid);
+        g_uosh_last_status = 0;
         return true;
     }
-
     wait_foreground(job);
     if (job.state == JobState::Done)
         job.in_use = false;
     return true;
 }
 
-void shell_job_reap()
+void uosh_job_reap()
 {
-    for (ShellJob &job : g_jobs) {
+    for (Job &job : g_jobs) {
         if (job.in_use && job.state != JobState::Done)
             reap_job(job);
     }
 }
 
-void cmd_jobs(const char *args)
+int uosh_jobs_command(int argc, char **argv)
 {
-    (void)args;
-    shell_job_reap();
-    for (const ShellJob &job : g_jobs) {
+    if (argc != 1) {
+        fprintf(stderr, "jobs: usage: jobs\n");
+        return 2;
+    }
+    (void)argv;
+    uosh_job_reap();
+    for (Job &job : g_jobs) {
         if (!job.in_use)
             continue;
         if (job.state == JobState::Running)
             printf("[%d] Running %s\n", job.id, job.command);
         else if (job.state == JobState::Stopped)
             printf("[%d] Stopped %s\n", job.id, job.command);
-        else
+        else {
             printf("[%d] Done(%d) %s\n", job.id, job.status, job.command);
+            job.in_use = false;
+        }
     }
+    return 0;
 }
 
-void cmd_fg(const char *args)
+int uosh_fg_command(int argc, char **argv)
 {
-    shell_job_reap();
-    ShellJob *job = find_job(args, false);
+    if (argc > 2) {
+        fprintf(stderr, "fg: usage: fg [%%job]\n");
+        return 2;
+    }
+    uosh_job_reap();
+    Job *job = find_job(argc == 2 ? argv[1] : nullptr, false);
     if (!job) {
-        printf("fg: no such job\n");
-        set_last_status(1);
-        return;
+        fprintf(stderr, "fg: no such job\n");
+        return 1;
     }
     printf("%s\n", job->command);
     wait_foreground(*job);
     if (job->state == JobState::Done)
         job->in_use = false;
+    return g_uosh_last_status;
 }
 
-void cmd_bg(const char *args)
+int uosh_bg_command(int argc, char **argv)
 {
-    shell_job_reap();
-    ShellJob *job = find_job(args, false);
-    if (!job) {
-        printf("bg: no such job\n");
-        set_last_status(1);
-        return;
+    if (argc > 2) {
+        fprintf(stderr, "bg: usage: bg [%%job]\n");
+        return 2;
     }
-    // The last sampled state may predate the child's stop. Always continue
-    // the group; an already-running job accepts SIGCONT harmlessly.
+    uosh_job_reap();
+    Job *job = find_job(argc == 2 ? argv[1] : nullptr, false);
+    if (!job) {
+        fprintf(stderr, "bg: no such job\n");
+        return 1;
+    }
     (void)kill(-job->pgid, SIGCONT);
     job->state = JobState::Running;
     printf("[%d]+ %s &\n", job->id, job->command);
-    set_last_status(0);
+    return 0;
 }

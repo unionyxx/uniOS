@@ -10,7 +10,7 @@ Configuration files are plain text, one `key=value` per line (trailing CR/spaces
 | Wallpaper path | `/data/WALLPAPR.CFG` | `/etc/wallpaper.conf` |
 | App view settings | `/data/APPS.CFG` | — |
 | User database | `/etc/passwd`, `/etc/group` | not persisted |
-| Shell startup | `/etc/shell.rc` | `/data/shell.rc` |
+| Shell startup | `/etc/uosh.rc` | — |
 | Default wallpaper | `/usr/share/wallpapers/default.uowp` | — |
 | Closest-city timezone database | `/usr/share/zoneinfo/cities.txt` | — |
 
@@ -33,7 +33,7 @@ The wallpaper config is a single path on the first line, not key/value. The `/Us
 | `input_repeat_delay` | `50..2000` (ms) | `500` | Kernel input layer (USB HID repeat) |
 | `input_repeat_rate` | `10..500` (ms) | `33` | Kernel input layer (USB HID repeat) |
 | `ntp_enabled` | `0`, `1` | `1` | timesync daemon (hourly NTP sync when enabled) |
-| `ntp_server` | hostname | `pool.ntp.org` | timesync daemon, Settings Sync Now, shell `ntp` |
+| `ntp_server` | hostname | `pool.ntp.org` | timesync daemon, Settings Sync Now |
 | `tz_city` | city name | unset (UTC) | Settings closest-city display; init/daemon apply the zone |
 | `tz_country` | country name | unset | Settings display |
 | `tz_std_offset` | `-840..840` (minutes) | `0` | init/daemon/Settings compute the DST-correct display offset |

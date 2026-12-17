@@ -1,6 +1,6 @@
 # Networking
 
-The network stack (`src/net/`) is a freestanding, fully polled IPv4 stack in the kernel. Userspace reaches it through descriptor-based socket syscalls and consumes it through the shell (`resolve`, `ifconfig`, `ping`, `fetch`, and `dhcp`) and native socket APIs. Local AF_UNIX sockets live in the same descriptor backend but need no NIC.
+The network stack (`src/net/`) is a freestanding, fully polled IPv4 stack in the kernel. Userspace reaches it through descriptor-based socket syscalls and native network APIs. Local AF_UNIX sockets live in the same descriptor backend but need no NIC.
 
 ## NIC Selection and Polling
 
@@ -30,7 +30,7 @@ There is no mbuf abstraction: each layer owns static 1600-byte staging buffers u
 - One global configuration (IP, netmask, gateway, DNS). No routing table: the next hop is the destination when on-link, else the gateway.
 - No fragmentation and no reassembly. Payloads are capped at 1480 bytes (MTU 1500 minus the fixed 20-byte header). TTL 64, incrementing ID.
 - Receive validates version/IHL/checksum/destination before dispatching to ICMP, UDP, or TCP.
-- ICMP implements echo request/reply. No ICMP errors are generated or consumed. Echo is exposed to userland through `SYS_PING`: a ring of 8 outstanding probes matched by (identifier, sequence) — the reply path records RTT under the ring lock, the syscall claim/send/wait flow never holds the lock across polls. The shell `ping` resolves the host and sends up to 16 probes with RTT statistics.
+- ICMP implements echo request/reply. No ICMP errors are generated or consumed. Echo is exposed to userland through `SYS_PING`: a ring of 8 outstanding probes matched by (identifier, sequence) — the reply path records RTT under the ring lock, the syscall claim/send/wait flow never holds the lock across polls.
 
 ## UDP
 
@@ -42,7 +42,7 @@ There is no mbuf abstraction: each layer owns static 1600-byte staging buffers u
 
 - Parsed options: subnet mask (1), router (3), DNS (6), server identifier (54), lease time (51; 86400 s default).
 - Lease management: `dhcp_tick()` (called from `net_poll()`) arms T1 at half the lease, unicasts a renewal REQUEST with 5-second retries, and drops the address when the lease expires. No RELEASE/DECLINE is sent on shutdown.
-- `SYS_NET_RENEW` (extended, 296) forces a full `dhcp_request()` exchange on demand — the shell `dhcp` command and the Settings Network "Renew DHCP Lease" button call it. Renewals are gated on `net_init()` completion and serialize through an in-flight guard (`-11` EAGAIN, `-19` ENODEV, `-16` EBUSY, `-100` ENETDOWN).
+- `SYS_NET_RENEW` (extended, 296) forces a full `dhcp_request()` exchange on demand — the Settings Network "Renew DHCP Lease" button calls it. Renewals are gated on `net_init()` completion and serialize through an in-flight guard (`-11` EAGAIN, `-19` ENODEV, `-16` EBUSY, `-100` ENETDOWN).
 - Packets are hand-built Ethernet broadcasts (source 0.0.0.0) since no address exists yet.
 
 ## DNS
@@ -67,7 +67,7 @@ AF_UNIX supports abstract and pathname stream/datagram sockets. Abstract names c
 
 ## NTP
 
-Wall-clock sync is a userspace SNTP client in libc (`src/usr/libc/ntp.c`) over the UDP socket API: a 48-byte mode-3 request to port 123, reply validated by server mode, stratum and an originate-timestamp nonce, UTC taken from the server's transmit timestamp plus half the measured RTT. The timesync daemon (spawned by init) syncs at boot and hourly when `ntp_enabled` is set; Settings and the shell `ntp` command use the same client. The result feeds `SYS_SET_TIME`, which disciplines the kernel wall clock without writing the RTC. See [Time](time.md).
+Wall-clock sync is a userspace SNTP client in libc (`src/usr/libc/ntp.c`) over the UDP socket API: a 48-byte mode-3 request to port 123, reply validated by server mode, stratum and an originate-timestamp nonce, UTC taken from the server's transmit timestamp plus half the measured RTT. The timesync daemon (spawned by init) syncs at boot and hourly when `ntp_enabled` is set; Settings uses the same client. The result feeds `SYS_SET_TIME`, which disciplines the kernel wall clock without writing the RTC. See [Time](time.md).
 
 ## Configuration
 

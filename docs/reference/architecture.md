@@ -32,7 +32,7 @@ Details: [Boot path](boot.md), [Boot images](images.md).
 | Network stack | `src/net/` | [Networking](networking.md), [TCP](tcp.md) |
 | Userspace runtime | `src/usr/` | [Userspace runtime](userspace.md) |
 | Window manager | `src/usr/wm/` | [Window manager](wm.md) |
-| Shell | `src/usr/shell/` | [Shell](shell.md), [Scripting](scripting.md) |
+| Shell | `src/usr/uosh/` | [Shell](shell.md), [Scripting](scripting.md) |
 
 ## Memory Management
 

@@ -1,0 +1,14 @@
+# uniOS shell configuration
+
+alias l='ls'
+alias la='ls -la'
+alias ll='ls -l'
+alias ..='cd ..'
+alias ...='cd ../..'
+alias c='clear'
+alias cls='clear'
+alias h='help'
+
+export OS=uniOS
+export USER=root
+export SHELL=/bin/uosh

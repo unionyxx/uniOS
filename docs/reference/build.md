@@ -124,7 +124,7 @@ clang-tidy reads the curated `.clang-tidy` at the repository root (bugprone, cla
 Kernel and userspace source lists are computed by `tools/meson_list_sources.py` **at meson setup time**:
 
 - A new kernel `.cpp` may be invisible to an already-configured build directory. Run `meson setup --reconfigure build/debug`, or add the file to the hardcoded keep-visible list near the top of `meson.build`.
-- New apps must be registered in the `app_sources` map in `meson.build`. Apps link against `crt0` + libc (+ libgui, unless the app is `shell` or `init`) and are staged automatically as `/bin/<name>.elf`.
+- New apps must be registered in the `app_sources` map in `meson.build`. Apps link against `crt0` + libc (+ libapp/libgui unless registered as libc-only, such as `uosh` or `init`) and are staged automatically as `/bin/<name>.elf` and `/bin/<name>`.
 
 Nothing reaches the runtime image until it is staged into the build rootfs and `unifs.img` is regenerated, which the build does automatically.
 
