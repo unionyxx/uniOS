@@ -14,6 +14,7 @@ static constexpr uint32_t CALC_OPERATOR_BG = 0xFFFFA14Du;
 static constexpr int COLS = 4;
 static constexpr int ROWS = 5;
 static constexpr int MAX_DECIMAL_PLACES = 15;
+static constexpr int64_t MAX_TYPED_INTEGER = 999999999999999LL; // 15 digits
 
 // Menubar command IDs (dispatched through WindowEntry.menu_command_id).
 enum
@@ -53,11 +54,15 @@ struct CalcState
     bool fresh;
     bool has_decimal;
     bool error;
+    // A typed entry is an exact decimal: `entry` holds its digits and
+    // `decimal_places` says how many of them are fraction digits. Results of
+    // operations are plain doubles with `typed` false.
+    bool typed;
+    int64_t entry;
     uint8_t decimal_places;
-    // Sign of the entry being typed. Mirrors the sign of `current` while an
-    // entry is in progress; when `fresh` is set it pre-negates the NEXT entry
+    // Sign of the typed entry, or of the next entry when none is being typed
     // (5, +, +/-, 3 enters -3), matching standard calculator behavior.
-    bool pending_neg;
+    bool negative;
     char display[32];
 };
 
@@ -98,9 +103,37 @@ struct CalcRects
     Rect buttons[ROWS][COLS];
 };
 
-// Pre-computed FPU lookup table to prevent precision drift and division latency
-static constexpr double k_pow10[] = {1e0, 1e1, 1e2,  1e3,  1e4,  1e5,  1e6,  1e7,
-                                     1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15};
+static constexpr int64_t k_pow10[] = {1LL,
+                                      10LL,
+                                      100LL,
+                                      1000LL,
+                                      10000LL,
+                                      100000LL,
+                                      1000000LL,
+                                      10000000LL,
+                                      100000000LL,
+                                      1000000000LL,
+                                      10000000000LL,
+                                      100000000000LL,
+                                      1000000000000LL,
+                                      10000000000000LL,
+                                      100000000000000LL,
+                                      1000000000000000LL};
+
+// General value formatting: integral values print without a fraction and
+// magnitudes outside the exact int64 range use scientific notation.
+static void calc_format_value(char *out, size_t out_size, double val)
+{
+    if (val >= 1e15 || val <= -1e15 || (val != 0.0 && val < 1e-15 && val > -1e-15)) {
+        snprintf(out, out_size, "%.6e", val);
+        return;
+    }
+    int64_t iv = (int64_t)val;
+    if ((double)iv == val)
+        snprintf(out, out_size, "%lld", (long long)iv);
+    else
+        snprintf(out, out_size, "%.10g", val);
+}
 
 static void calc_update_display(CalcState *state)
 {
@@ -108,27 +141,21 @@ static void calc_update_display(CalcState *state)
         snprintf(state->display, sizeof(state->display), "Error");
         return;
     }
-    if (state->has_decimal && state->decimal_places > 0) {
-        snprintf(state->display, sizeof(state->display), "%.*f", state->decimal_places, state->current);
-    } else {
-        double val = state->current;
-        // Use scientific notation for very large (positive or negative) or very
-        // small magnitudes; the int64 cast below is only valid in between.
-        if (val >= 1e15 || val <= -1e15 || (val != 0.0 && val < 1e-15 && val > -1e-15)) {
-            snprintf(state->display, sizeof(state->display), "%.6e", val);
-        } else {
-            int64_t iv = (int64_t)val;
-            if ((double)iv == val)
-                snprintf(state->display, sizeof(state->display), "%lld", (long long)iv);
-            else
-                snprintf(state->display, sizeof(state->display), "%.10g", val);
-        }
+    if (!state->typed) {
+        calc_format_value(state->display, sizeof(state->display), state->current);
+        return;
     }
 
-    size_t len = strlen(state->display);
-    if (len > 0 && len + 1 < sizeof(state->display) && state->has_decimal && !strchr(state->display, '.')) {
-        state->display[len] = '.';
-        state->display[len + 1] = '\0';
+    const int64_t scale = k_pow10[state->decimal_places];
+    const char *sign = (state->negative && state->entry != 0) ? "-" : "";
+    const int64_t whole = state->entry / scale;
+    if (state->has_decimal && state->decimal_places > 0) {
+        snprintf(state->display, sizeof(state->display), "%s%lld.%.*lld", sign, (long long)whole,
+                 (int)state->decimal_places, (long long)(state->entry % scale));
+    } else if (state->has_decimal) {
+        snprintf(state->display, sizeof(state->display), "%s%lld.", sign, (long long)whole);
+    } else {
+        snprintf(state->display, sizeof(state->display), "%s%lld", sign, (long long)whole);
     }
 }
 
@@ -139,40 +166,46 @@ static void calc_init(CalcState *state)
     calc_update_display(state);
 }
 
+// Recomputes `current` from the typed digits.
+static void calc_sync_current(CalcState *state)
+{
+    state->current = (double)state->entry / (double)k_pow10[state->decimal_places];
+    if (state->negative)
+        state->current = -state->current;
+}
+
+static void calc_begin_entry(CalcState *state)
+{
+    state->entry = 0;
+    state->decimal_places = 0;
+    state->has_decimal = false;
+    state->typed = true;
+    state->fresh = false;
+    calc_sync_current(state);
+}
+
 static void calc_input_digit(CalcState *state, uint8_t digit)
 {
-    if (state->fresh) {
-        state->current = 0.0;
-        state->fresh = false;
-        state->has_decimal = false;
-        state->decimal_places = 0;
-    }
+    if (state->fresh || !state->typed)
+        calc_begin_entry(state);
 
     if (state->has_decimal) {
-        if (state->decimal_places < MAX_DECIMAL_PLACES) {
-            double factor = k_pow10[state->decimal_places + 1];
-            double scaled = state->current * factor;
-            // Only append when the scaled value still fits an int64; otherwise
-            // the multiply/cast round-trip would overflow.
-            if (scaled > -9.0e18 && scaled < 9.0e18) {
-                state->decimal_places++;
-                double signed_digit = state->pending_neg ? -(double)digit : (double)digit;
-                state->current = ((double)(int64_t)scaled + signed_digit) / factor;
-            }
+        // Fraction digits stop once the mantissa would leave the int64 range.
+        if (state->decimal_places < MAX_DECIMAL_PLACES && state->entry <= (INT64_MAX - (int64_t)digit) / 10) {
+            state->entry = state->entry * 10 + (int64_t)digit;
+            state->decimal_places++;
         }
-    } else {
-        if (state->current > -1e15 && state->current < 1e15)
-            state->current = state->current * 10.0 + (state->pending_neg ? -(double)digit : (double)digit);
+    } else if (state->entry <= (MAX_TYPED_INTEGER - (int64_t)digit) / 10) {
+        state->entry = state->entry * 10 + (int64_t)digit;
     }
+    calc_sync_current(state);
     calc_update_display(state);
 }
 
 static void calc_input_decimal(CalcState *state)
 {
-    if (state->fresh) {
-        state->current = 0.0;
-        state->fresh = false;
-    }
+    if (state->fresh || !state->typed)
+        calc_begin_entry(state);
     state->has_decimal = true;
     calc_update_display(state);
 }
@@ -206,9 +239,11 @@ static void calc_exec_pending(CalcState *state)
     state->current = state->accumulator;
     state->pending = CalcOp::None;
     state->fresh = true;
+    state->typed = false;
+    state->entry = 0;
     state->has_decimal = false;
     state->decimal_places = 0;
-    state->pending_neg = false;
+    state->negative = false;
     calc_update_display(state);
 }
 
@@ -221,9 +256,10 @@ static void calc_input_op(CalcState *state, CalcOp op)
 
     state->pending = op;
     state->fresh = true;
+    state->typed = false;
     state->has_decimal = false;
     state->decimal_places = 0;
-    state->pending_neg = false;
+    state->negative = false;
 }
 
 static void calc_dispatch_action(CalcState *state, const ButtonDef &btn)
@@ -254,14 +290,18 @@ static void calc_dispatch_action(CalcState *state, const ButtonDef &btn)
             calc_exec_pending(state);
             state->accumulator = state->current;
             state->fresh = true;
-            state->pending_neg = false;
+            state->typed = false;
+            state->negative = false;
+            calc_update_display(state);
             break;
         case BtnAction::Clear:
             state->current = 0.0;
             state->fresh = true;
+            state->typed = false;
+            state->entry = 0;
             state->has_decimal = false;
             state->decimal_places = 0;
-            state->pending_neg = false;
+            state->negative = false;
             calc_update_display(state);
             break;
         case BtnAction::ClearAll:
@@ -272,19 +312,22 @@ static void calc_dispatch_action(CalcState *state, const ButtonDef &btn)
             break;
         case BtnAction::Percent:
             state->current /= 100.0;
-            // The result is a computed value, not typed input: drop the
-            // decimal-places bookkeeping so the true value is shown.
+            // A computed value, not typed input: drop the entry bookkeeping.
+            state->typed = false;
             state->has_decimal = false;
             state->decimal_places = 0;
             calc_update_display(state);
             break;
         case BtnAction::ToggleSign:
-            // Toggle the entry's sign as a whole: `current` (what the display
-            // shows and what operators consume) and `pending_neg` (how the
-            // next typed digit appends) always flip together, so 5 +/- then 4
-            // yields -54, and 5 + +/- then 3 enters -3.
-            state->current = -state->current;
-            state->pending_neg = !state->pending_neg;
+            // The sign flips as a whole: `current` (what the display shows and
+            // operators consume) and the sign the next typed digit keeps always
+            // flip together, so 5 +/- then 4 yields -54, and 5 + +/- then 3
+            // enters -3.
+            state->negative = !state->negative;
+            if (state->typed)
+                calc_sync_current(state);
+            else
+                state->current = -state->current;
             calc_update_display(state);
             break;
     }
