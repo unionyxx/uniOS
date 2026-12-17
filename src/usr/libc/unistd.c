@@ -6,6 +6,7 @@
 #include <stdarg.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/auxv.h>
 #include <sys/epoll.h>
@@ -25,6 +26,7 @@
 
 __LIBC_NORETURN void exit(int status)
 {
+    (void)fflush(NULL);
     syscall1(SYS_EXIT, (uint64_t)status);
     while (1)
         ; // Should never reach here
@@ -32,7 +34,9 @@ __LIBC_NORETURN void exit(int status)
 
 __LIBC_NORETURN void _exit(int status)
 {
-    exit(status);
+    syscall1(SYS_EXIT, (uint64_t)status);
+    while (1)
+        ;
 }
 
 ssize_t write(int fd, const void *buf, size_t count)
