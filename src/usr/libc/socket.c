@@ -44,11 +44,14 @@ int accept4(int sockfd, struct sockaddr *addr, socklen_t *addrlen, int flags)
         errno = err;
         return -1;
     }
-    if ((flags & SOCK_NONBLOCK) != 0 && fcntl(fd, F_SETFL, O_NONBLOCK) != 0) {
-        const int err = errno;
-        close(fd);
-        errno = err;
-        return -1;
+    if ((flags & SOCK_NONBLOCK) != 0) {
+        const int status = fcntl(fd, F_GETFL);
+        if (status < 0 || fcntl(fd, F_SETFL, status | O_NONBLOCK) != 0) {
+            const int err = errno;
+            close(fd);
+            errno = err;
+            return -1;
+        }
     }
     return fd;
 }
@@ -181,12 +184,13 @@ int inet_pton(int af, const char *src, void *dst)
     for (int octet = 0; octet < 4; octet++) {
         int value = 0;
         int digits = 0;
+        const char *first_digit = src;
         while (*src >= '0' && *src <= '9') {
             value = value * 10 + (*src++ - '0');
             if (++digits > 3 || value > 255)
                 return 0;
         }
-        if (digits == 0)
+        if (digits == 0 || (digits > 1 && *first_digit == '0'))
             return 0;
         out[octet] = (unsigned char)value;
         if (octet < 3) {
