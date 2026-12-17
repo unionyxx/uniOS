@@ -156,17 +156,32 @@ int chdir(const char *path)
     return ret_int((int64_t)syscall1(SYS_CHDIR, (uint64_t)path));
 }
 
-// POSIX getcwd: with a null buffer the caller asks for the size (the kernel
-// answers the needed length); otherwise the path is copied and `buf` returned.
+// With a null buffer, use the common allocating getcwd extension: size zero
+// chooses the needed capacity, while a nonzero size is still checked by the
+// kernel. The caller owns the returned buffer. The kernel's size query is
+// used only for allocation and is never returned as a pointer.
 char *getcwd(char *buf, size_t size)
 {
     if (!buf) {
-        int64_t len = (int64_t)syscall2(SYS_GETCWD, 0, 0);
-        if (len < 0) {
-            errno = (int)-len;
+        const int64_t needed = (int64_t)syscall2(SYS_GETCWD, 0, 0);
+        if (needed < 0) {
+            errno = (int)-needed;
             return NULL;
         }
-        return (char *)(uintptr_t)len;
+        const size_t capacity = size ? size : (size_t)needed;
+        char *allocated = malloc(capacity);
+        if (!allocated) {
+            errno = ENOMEM;
+            return NULL;
+        }
+        const int64_t result = (int64_t)syscall2(SYS_GETCWD, (uint64_t)allocated, capacity);
+        if (result < 0) {
+            const int error = (int)-result;
+            free(allocated);
+            errno = error;
+            return NULL;
+        }
+        return allocated;
     }
     int64_t res = (int64_t)syscall2(SYS_GETCWD, (uint64_t)buf, size);
     if (res < 0) {
@@ -251,6 +266,7 @@ static int execv_list(int use_path, const char *file, const char *arg, va_list a
     for (const char *a = arg; a; a = va_arg(ap, const char *)) {
         if (count == EXECL_MAX_ARGS) {
             errno = E2BIG;
+            va_end(ap);
             return -1;
         }
         argv[count++] = (char *)a;
