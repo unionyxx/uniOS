@@ -315,6 +315,7 @@ libc = static_library(
     'src/usr/libc/file.c',
     'src/usr/libc/dir.c',
     'src/usr/libc/path.c',
+    'src/usr/libc/passwd.c',
     'src/usr/libc/textedit.c',
     'src/usr/libc/socket.c',
     'src/usr/libc/log.c',

@@ -13,10 +13,12 @@
 #include <elf.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <grp.h>
 #include <limits.h>
 #include <path.h>
 #include <poll.h>
 #include <pty.h>
+#include <pwd.h>
 #include <setjmp.h>
 #include <signal.h>
 #include <stdbool.h>
@@ -1736,6 +1738,15 @@ static bool scenario_dash(void)
     };
     if (!run_captured("dash", dash, statuses, output, sizeof(output), &output_len))
         goto out;
+
+    // Tilde expansion of another user's name reads the home directory that
+    // libc's account lookup returns; an unknown name is left as written.
+    char *homes[] = {(char *)"dash", (char *)"-c", (char *)"echo ~root; echo ~nosuchuser/x; cd ~root && pwd", NULL};
+    if (!run_captured("dash", dash, homes, output, sizeof(output), &output_len) ||
+        strcmp(output, "/Users/root\n~nosuchuser/x\n/Users/root\n") != 0) {
+        LOG_ERROR(LOG_SCOPE, "scenario dash: tilde expansion output was: %s", output);
+        goto out;
+    }
 
     char *script[] = {(char *)"dash", (char *)"/usr/share/dash/runtime.sh", NULL};
     if (!run_captured("dash", dash, script, output, sizeof(output), &output_len) || !strstr(output, "real-script\n") ||
@@ -4406,6 +4417,132 @@ static void libc_record_signal(int signal_number)
         libc_signal_count++;
 }
 
+/* ---- accounts: lookup in /etc/passwd and /etc/group. ---------------------- */
+
+// Writes `text` to a file in the RAM overlay, replacing what was there.
+static bool accounts_write(const char *path, const char *text)
+{
+    const int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0)
+        return false;
+    const size_t length = strlen(text);
+    const bool ok = write(fd, text, length) == (ssize_t)length;
+    close(fd);
+    return ok;
+}
+
+static bool scenario_accounts(void)
+{
+    bool ok = true;
+
+    // The image ships one account: root, with a password marker that no
+    // password can match.
+    const struct passwd *root = getpwnam("root");
+    if (!root || root->pw_uid != 0 || root->pw_gid != 0 || strcmp(root->pw_dir, "/Users/root") != 0 ||
+        strcmp(root->pw_shell, "/bin/shell.elf") != 0 || strcmp(root->pw_passwd, "*") != 0) {
+        LOG_ERROR(LOG_SCOPE, "scenario accounts: the root account is %s uid %u gid %u dir %s shell %s password %s",
+                  root ? root->pw_name : "(none)", root ? root->pw_uid : 0u, root ? root->pw_gid : 0u,
+                  root ? root->pw_dir : "", root ? root->pw_shell : "", root ? root->pw_passwd : "");
+        ok = false;
+    }
+    root = getpwuid(0);
+    if (!root || strcmp(root->pw_name, "root") != 0 || getpwnam("no-such-user") != NULL || getpwuid(4242) != NULL) {
+        LOG_ERROR(LOG_SCOPE, "scenario accounts: lookup by user id, or of a missing account, is wrong (errno %d)",
+                  errno);
+        ok = false;
+    }
+
+    struct passwd pwd;
+    struct passwd *found = NULL;
+    char buffer[512];
+    if (getpwnam_r("root", &pwd, buffer, sizeof(buffer), &found) != 0 || found != &pwd ||
+        strcmp(pwd.pw_gecos, "System Administrator") != 0 || pwd.pw_name < buffer ||
+        pwd.pw_name >= buffer + sizeof(buffer)) {
+        LOG_ERROR(LOG_SCOPE, "scenario accounts: getpwnam_r failed, errno %d", errno);
+        ok = false;
+    }
+    if (getpwnam_r("root", &pwd, buffer, 8, &found) != ERANGE || found != NULL) {
+        LOG_ERROR(LOG_SCOPE, "scenario accounts: a small buffer was not rejected (errno %d)", errno);
+        ok = false;
+    }
+    if (getpwnam_r("no-such-user", &pwd, buffer, sizeof(buffer), &found) != 0 || found != NULL) {
+        LOG_ERROR(LOG_SCOPE, "scenario accounts: a missing account is not an empty result (errno %d)", errno);
+        ok = false;
+    }
+
+    const struct group *group = getgrnam("root");
+    if (!group || group->gr_gid != 0 || group->gr_mem[0] != NULL || !getgrgid(0) || getgrnam("no-such-group")) {
+        LOG_ERROR(LOG_SCOPE, "scenario accounts: the root group is wrong (errno %d)", errno);
+        ok = false;
+    }
+
+    // A richer file exercises member lists, comments, blank lines and a
+    // record longer than the line buffer, which is skipped whole. The real
+    // file is put back afterwards.
+    static char pad[640];
+    memset(pad, 'x', sizeof(pad) - 1);
+    char richer[1024];
+    snprintf(richer, sizeof(richer),
+             "# a comment\n\nwheel:*:10:root,adm\r\nempty:*:20:\nlong:*:40:%s\nstaff:*:50:alice,bob,\n", pad);
+    if (!accounts_write("/etc/group", richer)) {
+        LOG_ERROR(LOG_SCOPE, "scenario accounts: could not replace /etc/group, errno %d", errno);
+        return false;
+    }
+
+    struct group grp;
+    struct group *group_found = NULL;
+    if (getgrnam_r("wheel", &grp, buffer, sizeof(buffer), &group_found) != 0 || group_found != &grp ||
+        grp.gr_gid != 10 || !grp.gr_mem[0] || strcmp(grp.gr_mem[0], "root") != 0 || strcmp(grp.gr_mem[1], "adm") != 0 ||
+        grp.gr_mem[2] != NULL) {
+        LOG_ERROR(LOG_SCOPE, "scenario accounts: the wheel group's members are wrong (errno %d)", errno);
+        ok = false;
+    }
+    group = getgrgid(20);
+    if (!group || group->gr_gid != 20 || group->gr_mem[0] != NULL) {
+        LOG_ERROR(LOG_SCOPE, "scenario accounts: a group without members is wrong (errno %d)", errno);
+        ok = false;
+    }
+    group = getgrnam("staff");
+    if (!group || !group->gr_mem[0] || strcmp(group->gr_mem[0], "alice") != 0 || strcmp(group->gr_mem[1], "bob") != 0 ||
+        group->gr_mem[2] != NULL) {
+        LOG_ERROR(LOG_SCOPE, "scenario accounts: a trailing comma was not ignored (errno %d)", errno);
+        ok = false;
+    }
+    if (getgrnam("long") || getgrgid(40) || getgrnam_r("wheel", &grp, buffer, 4, &group_found) != ERANGE) {
+        LOG_ERROR(LOG_SCOPE, "scenario accounts: the long record or a small buffer was handled wrongly (errno %d)",
+                  errno);
+        ok = false;
+    }
+    int seen = 0;
+    while ((group = getgrent()) != NULL)
+        seen++;
+    setgrent();
+    group = getgrent();
+    endgrent();
+    if (seen != 3 || !group || strcmp(group->gr_name, "wheel") != 0) {
+        LOG_ERROR(LOG_SCOPE, "scenario accounts: sequential reading saw %d groups", seen);
+        ok = false;
+    }
+
+    seen = 0;
+    while ((root = getpwent()) != NULL) {
+        if (strcmp(root->pw_name, "root") != 0)
+            ok = false;
+        seen++;
+    }
+    endpwent();
+    if (seen != 1) {
+        LOG_ERROR(LOG_SCOPE, "scenario accounts: sequential reading saw %d accounts", seen);
+        ok = false;
+    }
+
+    if (!accounts_write("/etc/group", "root:*:0:\n")) {
+        LOG_ERROR(LOG_SCOPE, "scenario accounts: could not restore /etc/group, errno %d", errno);
+        ok = false;
+    }
+    return ok;
+}
+
 static bool scenario_libc(void)
 {
     errno = 0;
@@ -4413,6 +4550,8 @@ static bool scenario_libc(void)
         LOG_ERROR(LOG_SCOPE, "scenario libc: unknown syscall reported errno %d instead of ENOSYS", errno);
         return false;
     }
+    if (!scenario_accounts())
+        return false;
 
     static const unsigned char bytes[] = {0x00, 0x7f, 0x80, 0xff};
     if (memchr(bytes, 0x00, sizeof(bytes)) != bytes || memchr(bytes, 0x80, sizeof(bytes)) != bytes + 2 ||

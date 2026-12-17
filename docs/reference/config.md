@@ -9,7 +9,7 @@ Configuration files are plain text, one `key=value` per line (trailing CR/spaces
 | System settings | `/data/SYSTEM.CFG` | `/etc/system.conf` |
 | Wallpaper path | `/data/WALLPAPR.CFG` | `/etc/wallpaper.conf` |
 | App view settings | `/data/APPS.CFG` | — |
-| User database | `/etc/passwd`, `/etc/shadow` | persisted to `/data/etc/` |
+| User database | `/etc/passwd`, `/etc/group` | not persisted |
 | Shell startup | `/etc/shell.rc` | `/data/shell.rc` |
 | Default wallpaper | `/usr/share/wallpapers/default.uowp` | — |
 | Closest-city timezone database | `/usr/share/zoneinfo/cities.txt` | — |

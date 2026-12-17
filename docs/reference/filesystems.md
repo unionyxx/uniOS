@@ -82,6 +82,6 @@ Storage modes are not retroactive mapping revocations. A guarded regular-file ma
 
 Configuration writes use a temporary file and a previous-generation backup rather than truncating the destination. The writer syncs `<path>.tmp`, removes any stale backup, renames the primary to `<path>.bak`, installs the temporary file as the new primary, then removes the backup and syncs again. A failed rename leaves the original file intact and reports failure; the writer never falls back to a destructive direct write. If interruption leaves no primary but a backup remains, `cfg_read_text_file` recovers the backup when the primary lookup returns `ENOENT`. This is a recovery protocol, not a filesystem journal or an atomic transaction across multiple configuration files. Open-file rename exclusion can reject a replacement without changing the current configuration.
 
-## User Database Persistence
+## User Database
 
-`/etc/passwd` and `/etc/shadow` are parsed in-kernel; changes are synced to `/data/etc/` and restored from there at boot when present.
+`/etc/passwd` and `/etc/group` are ordinary files of the boot image, read by libc for `getpwnam` and the other account lookups. They hold one root account with a password marker of `*`, and `/etc/shadow` is empty, so nothing in them is a secret. A change made at runtime goes to the RAM overlay like any other write to `/` and is not persisted. See [Processes](processes.md#uid-model-and-privilege-boundary).

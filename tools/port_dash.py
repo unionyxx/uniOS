@@ -158,7 +158,7 @@ def verify_configure(build: Path, output: Path) -> None:
         "checking for sysconf... yes",
         "checking for signal... yes",
         "checking for stat::st_mtim... yes",
-        "checking for getpwnam... no",
+        "checking for getpwnam... yes",
         "checking for getrlimit... no",
     ]
     missing = [marker for marker in required if marker not in log]
@@ -166,10 +166,10 @@ def verify_configure(build: Path, output: Path) -> None:
         raise PortError("configure did not prove the required cross-only feature path: " + "; ".join(missing))
 
     config = (build / "config.h").read_text(encoding="utf-8")
-    for name in ("HAVE_FACCESSAT", "HAVE_ISALPHA", "HAVE_STRSIGNAL", "HAVE_STRTOD", "HAVE_SYSCONF"):
+    for name in ("HAVE_FACCESSAT", "HAVE_GETPWNAM", "HAVE_ISALPHA", "HAVE_STRSIGNAL", "HAVE_STRTOD", "HAVE_SYSCONF"):
         if not re.search(rf"^#define {name} 1$", config, re.MULTILINE):
             raise PortError(f"configure did not enable required implementation {name}")
-    for name in ("HAVE_FNMATCH", "HAVE_GLOB", "HAVE_GETPWNAM", "HAVE_GETRLIMIT"):
+    for name in ("HAVE_FNMATCH", "HAVE_GLOB", "HAVE_GETRLIMIT"):
         if re.search(rf"^#define {name} 1$", config, re.MULTILINE):
             raise PortError(f"configure unexpectedly enabled unavailable implementation {name}")
     if not re.search(r"^#define SMALL 1$", config, re.MULTILINE):
