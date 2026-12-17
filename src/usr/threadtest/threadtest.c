@@ -2497,17 +2497,14 @@ static bool scenario_coreutils(void)
                              CU_ARGS("/bin/dd", "if=/cu-fixture.txt", "of=/data/cu-links/hard", "bs=4", "status=none"),
                              0, "", "", NULL) &&
               zlib_file_matches("/data/cu-links/source", content, strlen(content));
-        if (!ok)
         ok &= coreutil_check("rm FAT original", CU_ARGS("/bin/rm", "/data/cu-links/source"), 0, "", "", NULL) &&
               stat("/data/cu-links/hard", &link_a) == 0 && link_a.st_nlink == 1;
-        if (!ok)
         ok &= coreutil_check("ln FAT symlink", CU_ARGS("/bin/ln", "-s", "/cu-fixture.txt", "/data/cu-links/sym"), 0, "",
                              "", NULL) &&
               lstat("/data/cu-links/sym", &link_a) == 0 && S_ISLNK(link_a.st_mode) &&
               coreutil_check("cat FAT symlink", CU_ARGS("/bin/cat", "/data/cu-links/sym"), 0, content, "", NULL) &&
               coreutil_check("rm FAT symlink", CU_ARGS("/bin/rm", "/data/cu-links/sym"), 0, "", "", NULL) &&
               zlib_file_matches("/cu-fixture.txt", content, strlen(content));
-        if (!ok)
         ok &= coreutil_check("touch FAT empty", CU_ARGS("/bin/touch", "/data/cu-links/empty"), 0, "", "", NULL) &&
               coreutil_check("ln FAT empty", CU_ARGS("/bin/ln", "/data/cu-links/empty", "/data/cu-links/empty2"), 0, "",
                              "", NULL) &&
