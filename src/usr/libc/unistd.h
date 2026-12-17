@@ -68,6 +68,8 @@ pid_t waitpid(pid_t pid, int *status, int options);
 pid_t wait(int *status);
 int kill(pid_t pid, int sig);
 unsigned int alarm(unsigned int seconds);
+unsigned int sleep(unsigned int seconds);
+int usleep(useconds_t usec);
 int pause(void);
 int sched_yield(void);
 void yield(void); // older name of sched_yield

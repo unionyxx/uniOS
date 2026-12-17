@@ -45,6 +45,8 @@ typedef struct
 
 static TzZone g_zone;
 static bool g_zone_ready;
+static bool g_zone_from_env;
+static char *g_zone_tz;
 
 static const TzRule k_us_start = {'M', 3, 2, 0, 0, 2 * 3600};
 static const TzRule k_us_end = {'M', 11, 1, 0, 0, 2 * 3600};
@@ -309,14 +311,29 @@ void tzset(void)
 {
     TzZone zone;
     const char *tz = getenv("TZ");
-    if (tz) {
+    const bool from_env = tz != NULL;
+    if (g_zone_ready && g_zone_from_env == from_env && (!from_env || (g_zone_tz && strcmp(g_zone_tz, tz) == 0)))
+        return;
+
+    if (from_env) {
         if (!parse_posix_tz(tz, &zone))
             utc_zone(&zone);
     } else {
         load_system_zone(&zone);
     }
     g_zone = zone;
-    g_zone_ready = true;
+    g_zone_from_env = from_env;
+    if (from_env) {
+        char *copy = strdup(tz);
+        free(g_zone_tz);
+        g_zone_tz = copy;
+        // An allocation failure merely reparses on the next conversion.
+        g_zone_ready = copy != NULL;
+    } else {
+        free(g_zone_tz);
+        g_zone_tz = NULL;
+        g_zone_ready = true;
+    }
     tzname[0] = g_zone.standard;
     tzname[1] = g_zone.has_dst ? g_zone.summer : g_zone.standard;
     timezone = -g_zone.std_offset;
@@ -568,7 +585,7 @@ size_t strftime(char *s, size_t maxsize, const char *format, const struct tm *tm
         const int year = tm->tm_year + 1900;
         const unsigned weekday = tm->tm_wday >= 0 && tm->tm_wday <= 6 ? (unsigned)tm->tm_wday : 0;
         const unsigned month = tm->tm_mon >= 0 && tm->tm_mon <= 11 ? (unsigned)tm->tm_mon : 0;
-        char text[32];
+        char text[64];
         switch (*f) {
             case 'a':
                 puts_(&out, k_weekdays[weekday]);

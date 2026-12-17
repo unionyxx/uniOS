@@ -10,6 +10,8 @@ extern "C" {
 #endif
 
 int clock_gettime(clockid_t clockid, struct timespec *tp);
+int clock_getres(clockid_t clockid, struct timespec *res);
+int clock_nanosleep(clockid_t clockid, int flags, const struct timespec *req, struct timespec *rem);
 int nanosleep(const struct timespec *req, struct timespec *rem);
 
 // Broken-down time, in the range of the fields the civil calendar defines.

@@ -31,6 +31,8 @@ struct timezone
 #define CLOCK_MONOTONIC_RAW 4
 #define CLOCK_REALTIME_COARSE 5
 #define CLOCK_MONOTONIC_COARSE 6
+
+#define TIMER_ABSTIME 1
 #define CLOCK_BOOTTIME 7
 
 /* Which interval timer (getitimer/setitimer). */
