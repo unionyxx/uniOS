@@ -203,6 +203,46 @@ bool run_fill_case(uint32_t width, uint32_t color)
     return true;
 }
 
+bool run_padded_blit_case()
+{
+    constexpr uint32_t width = 4;
+    constexpr uint32_t height = 3;
+    constexpr uint32_t src_stride = 8;
+    constexpr uint32_t dst_stride = 11;
+    constexpr uint32_t sentinel = 0xDEADBEEFu;
+    static uint32_t src[src_stride * height];
+    static uint32_t dst[dst_stride * height];
+
+    for (uint32_t i = 0; i < src_stride * height; i++)
+        src[i] = 0xFF000000u | (i * 0x00010203u);
+    for (uint32_t i = 0; i < dst_stride * height; i++)
+        dst[i] = sentinel;
+
+    Surface src_surface = {};
+    src_surface.buffer = src;
+    src_surface.width = width;
+    src_surface.height = height;
+    src_surface.pitch = src_stride * sizeof(uint32_t);
+    Surface dst_surface = {};
+    dst_surface.buffer = dst;
+    dst_surface.width = width;
+    dst_surface.height = height;
+    dst_surface.pitch = dst_stride * sizeof(uint32_t);
+
+    gui_blit_rect(&dst_surface, &src_surface, 0, 0, 0, 0, width, height);
+    for (uint32_t y = 0; y < height; y++) {
+        for (uint32_t x = 0; x < width; x++) {
+            if (dst[y * dst_stride + x] != src[y * src_stride + x])
+                return false;
+        }
+        for (uint32_t x = width; x < dst_stride; x++) {
+            if (dst[y * dst_stride + x] != sentinel)
+                return false;
+        }
+    }
+    return true;
+}
+
 } // namespace
 
 bool gui_pixops_self_test(void)
@@ -220,5 +260,5 @@ bool gui_pixops_self_test(void)
         if (!run_fill_case(width, 0x12345678u))
             return false;
     }
-    return true;
+    return run_padded_blit_case();
 }

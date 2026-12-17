@@ -178,6 +178,7 @@ bool wm_build_frame(Registry *registry, bool manip, bool inter, bool resizing, u
         normalize_dirty_rects(inter);
 
         int dirty_count = clamp_dirty_rect_count(g_dirty_count);
+        uint64_t compose_dirty_revision = dirty_set_revision();
 
         uint64_t compose_tsc_start = wm_tsc_now();
         for (int d = 0; d < dirty_count; d++) {
@@ -193,6 +194,15 @@ bool wm_build_frame(Registry *registry, bool manip, bool inter, bool resizing, u
         }
         g_frame_stats.last_compose_ticks = wm_tsc_now() - compose_tsc_start;
         g_frame_stats.total_compose_ticks += g_frame_stats.last_compose_ticks;
+
+        // Decoration tint locking and overlay expiry can enqueue damage from
+        // inside a draw. Those rects were not in this compose pass; keep the
+        // whole changed set queued for another build instead of presenting
+        // stale pixels and then clearing the new damage.
+        if (dirty_set_revision() != compose_dirty_revision) {
+            g_dirty_frame_ready = false;
+            return true;
+        }
 
         if (draw_cursor && draw_software_cursor) {
             // Clear any stale pixels then bake the software cursor; the
@@ -215,6 +225,8 @@ bool wm_build_frame(Registry *registry, bool manip, bool inter, bool resizing, u
             g_frame_stats.cursor_backend_frames++;
         }
         wm_cursor_finish_frame(draw_cursor, draw_software_cursor, cursor_rect);
+        if (fold_present_only_damage())
+            normalize_dirty_rects(inter);
         wm_stats_note_dirty_set(g_dirty_rects, g_dirty_count);
         g_frame_stats.frames_built++;
         g_dirty_frame_ready = true;

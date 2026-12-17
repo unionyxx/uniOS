@@ -75,7 +75,7 @@ Registry *wm_bootstrap()
     run_pixops_selftest = true;
 #endif
     if (run_pixops_selftest) {
-        bool pixops_ok = gui_pixops_self_test();
+        bool pixops_ok = gui_pixops_self_test() && wm_alpha_blit_self_test() && wm_decoration_self_test();
         LOG_INFO("wm", "pixel op self-test: %s", pixops_ok ? "PASS" : "FAIL");
         if (!pixops_ok)
             LOG_ERROR("wm", "simd pixel ops diverge from scalar reference; rendering may be corrupt");

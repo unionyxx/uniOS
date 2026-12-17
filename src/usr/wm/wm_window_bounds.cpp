@@ -1,9 +1,11 @@
 #include "wm_damage.h"
 #include "wm_input.h"
+#include "wm_main.h"
 #include "wm_metrics.h"
 #include "wm_overlays.h"
 #include "wm_present.h"
 #include "wm_render.h"
+#include "wm_settings.h"
 #include "wm_window.h"
 
 // Branchless integer absolute difference
@@ -96,7 +98,8 @@ static bool compositor_state_allows_fast_move()
         return false;
     if (g_window_visibility_cache_dirty)
         return false;
-    if (g_context_menu.open || g_storage_prompt.visible)
+    if (g_context_menu.open || g_storage_prompt.visible || g_index.active || g_control_center.open ||
+        toast_overlay_active() || (g_system_flags & SYSTEM_FLAG_SHOW_DEBUG_STATS) != 0)
         return false;
     if (g_input.hover_frame_index >= 0 || g_input.hover_resize_edges != RESIZE_NONE || g_input.hover_button >= 0)
         return false;
@@ -109,6 +112,14 @@ static bool can_fast_move_window(int moving_index, const DirtyRect &old_outer, c
         return false;
     if (!compositor_state_allows_fast_move())
         return false;
+    if (g_scene_is_presentbuffer && (new_outer.x - old_outer.x != g_input.mouse_x - g_input.old_mouse_x ||
+                                     new_outer.y - old_outer.y != g_input.mouse_y - g_input.old_mouse_y)) {
+        // Identity alias has the old software cursor baked into the scene.
+        // A matching window/pointer delta moves those pixels under the new
+        // cursor rect, which is recomposed before the cursor is drawn again.
+        // Snapping and clamping break that relationship, so use the full path.
+        return false;
+    }
     DirtyRect move_union = rect_union(old_outer, new_outer);
     for (int i = 0; i < g_window_count; i++) {
         if (i == moving_index || !is_window_visible(g_windows[i]) || !g_windows[i].buffer)
@@ -247,7 +258,12 @@ void apply_window_bounds_now(Window &w, int x, int y, int width, int height, boo
 
             int shadow_pad = wm_frame_shadow_offset_x() > wm_frame_shadow_offset_y() ? wm_frame_shadow_offset_x()
                                                                                      : wm_frame_shadow_offset_y();
-            enqueue_damage_rect_expanded(window_outer_bounds(old), shadow_pad);
+            // The copied interior still has to reach the display, but it does
+            // not need another bottom-up compose. Add it after the compose
+            // pass instead of forcing the whole old/new union through it.
+            DirtyRect present_damage =
+                rect_expand(rect_union(window_outer_bounds(old), window_outer_bounds(w)), shadow_pad);
+            mark_present_only_damage(present_damage);
         } else if (size_changed) {
             int pad = (g_input.pointer_down && g_input.drag_edges != RESIZE_NONE) ? wm_window_damage_pad_interactive()
                                                                                   : wm_window_damage_pad();

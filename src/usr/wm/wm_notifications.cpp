@@ -94,6 +94,17 @@ void wm_pump_notification_expiry(void)
     }
 }
 
+bool toast_overlay_active()
+{
+    if (g_control_center.open)
+        return false;
+    for (int i = 0; i < g_notifications.count; i++) {
+        if (g_notifications.history[i].active_toast)
+            return true;
+    }
+    return false;
+}
+
 // Shared notification card content, used identically by the live toast and the
 // Notification Center rows: an accent glyph well on the left, then a title and
 // a message line vertically centered as one block, and an optional trailing

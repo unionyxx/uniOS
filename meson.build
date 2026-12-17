@@ -1061,6 +1061,10 @@ if qemu.found() and ovmf_code != '' and fs.exists(ovmf_code)
     qemu_smoke_success_args += [
       '--success', 'task teardown audit: PASS',
     ]
+    # SIMD/canvas pixel operations, including padded-stride surface blits.
+    qemu_smoke_success_args += [
+      '--success', 'pixel op self-test: PASS',
+    ]
     # The WM's font rasterizer self-test (outline coverage, subpixel phases,
     # variation instances, cache budget, draw-vs-measure).
     qemu_smoke_success_args += [
@@ -1100,6 +1104,7 @@ if qemu.found() and ovmf_code != '' and fs.exists(ovmf_code)
       '--fail', 'detach=FAIL',
       '--fail', 'tls=FAIL',
       '--fail', 'task teardown audit: FAIL',
+      '--fail', 'pixel op self-test: FAIL',
       '--fail', 'font self-test: FAIL',
       '--fail', 'textedit self-test: FAIL',
       '--fail', 'glass self-test: FAIL',

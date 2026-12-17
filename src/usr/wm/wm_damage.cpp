@@ -9,6 +9,10 @@ int g_dirty_count = 0;
 bool g_window_visibility_cache_dirty = true;
 bool g_dirty_frame_ready = false;
 
+static bool g_present_only_damage_pending = false;
+static DirtyRect g_present_only_damage = {};
+static uint64_t g_dirty_set_revision = 0;
+
 void collapse_dirty_rects_to_bounds()
 {
     int count = clamp_dirty_rect_count(g_dirty_count);
@@ -137,7 +141,13 @@ void enqueue_damage_rect(int x, int y, int w, int h)
 
 void invalidate_dirty_frame()
 {
+    g_dirty_set_revision++;
     g_dirty_frame_ready = false;
+}
+
+uint64_t dirty_set_revision()
+{
+    return g_dirty_set_revision;
 }
 
 void invalidate_window_visibility_cache()
@@ -219,4 +229,24 @@ void enqueue_damage_rect_expanded(const DirtyRect &rect, int pad)
 {
     DirtyRect expanded = rect_expand(rect, pad);
     enqueue_damage_rect(expanded.x, expanded.y, expanded.w, expanded.h);
+}
+
+void mark_present_only_damage(const DirtyRect &rect)
+{
+    DirtyRect clipped = rect;
+    if (!clip_dirty_rect_to_screen(clipped))
+        return;
+    g_present_only_damage = g_present_only_damage_pending ? rect_union(g_present_only_damage, clipped) : clipped;
+    g_present_only_damage_pending = true;
+}
+
+bool fold_present_only_damage()
+{
+    if (!g_present_only_damage_pending)
+        return false;
+    DirtyRect rect = g_present_only_damage;
+    g_present_only_damage = {};
+    g_present_only_damage_pending = false;
+    enqueue_damage_rect(rect.x, rect.y, rect.w, rect.h);
+    return true;
 }

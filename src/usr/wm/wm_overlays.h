@@ -72,6 +72,7 @@ void wm_push_notification(const char *title, const char *message);
 // every iteration so toast lifetime is independent of frame damage (an idle
 // desktop with the hardware cursor plane otherwise builds no frames at all).
 void wm_pump_notification_expiry(void);
+bool toast_overlay_active();
 void draw_toast_overlay_clipped(const DirtyRect &clip);
 void draw_notification_center_clipped(const DirtyRect &clip, int start_y);
 // Shared height of a notification pill: the live toast and notification-center

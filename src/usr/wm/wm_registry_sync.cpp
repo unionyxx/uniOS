@@ -91,6 +91,7 @@ void wm_sync_registry(Registry *registry)
     if (registry->wallpaper_reload_requested) {
         registry->wallpaper_reload_requested = false;
         reload_wallpaper(registry, true);
+        recapture_shell_glass_sources(registry);
         enqueue_damage_rect(0, 0, static_cast<int>(g_screen.width), static_cast<int>(g_screen.height));
     }
 

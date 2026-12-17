@@ -9,6 +9,7 @@ int color_luma(uint32_t color);
 uint32_t blend_rgb(uint32_t dst, uint32_t src, uint8_t coverage);
 void blit_alpha_blend_rect(uint32_t *__restrict__ dst, uint32_t dst_stride, const uint32_t *__restrict__ src,
                            uint32_t src_stride, int w, int h);
+bool wm_alpha_blit_self_test();
 void copy_surface_rect(Surface *dst, int dst_x, int dst_y, const Surface *src, int src_x, int src_y, int w, int h);
 bool ensure_surface_capacity(Surface *surface, uint32_t width, uint32_t height);
 
@@ -48,6 +49,7 @@ bool glass_self_test(void);
 
 // Window decoration and client drawing.
 void invalidate_window_decoration_cache(Window &w);
+bool wm_decoration_self_test();
 void draw_window_decoration_clipped(Surface *dst, Window &w, const DirtyRect &clip);
 void draw_window_decoration_buttons_clipped(Surface *dst, const Window &w, const DirtyRect &clip, bool focused,
                                             int hovered_button);

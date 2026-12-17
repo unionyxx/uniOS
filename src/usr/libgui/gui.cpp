@@ -1609,14 +1609,10 @@ void gui_blit_rect(Surface *dest, Surface *src, int32_t dx, int32_t dy, int32_t 
 
     size_t row_bytes = static_cast<size_t>(w) * sizeof(uint32_t);
 
+    // Rows are contiguous only when both pitches exactly cover the copied
+    // width. Equal logical widths are not sufficient: capacity-backed
+    // surfaces can have different padded strides.
     if (!overlap && dx == 0 && sx == 0 && static_cast<uint32_t>(w) == sp_u32 && static_cast<uint32_t>(w) == dp_u32) {
-        memcpy(&dest->buffer[static_cast<size_t>(dy) * dp_u32], &src->buffer[static_cast<size_t>(sy) * sp_u32],
-               row_bytes * static_cast<size_t>(h));
-        return;
-    }
-
-    if (!overlap && dx == 0 && sx == 0 && static_cast<uint32_t>(w) == src->width &&
-        static_cast<uint32_t>(w) == dest->width) {
         memcpy(&dest->buffer[static_cast<size_t>(dy) * dp_u32], &src->buffer[static_cast<size_t>(sy) * sp_u32],
                row_bytes * static_cast<size_t>(h));
         return;
@@ -3494,7 +3490,10 @@ void gui_draw_panel_shadow_clipped(Surface *s, int32_t x, int32_t y, int32_t w, 
             const float ax = qx > 0.0f ? qx : 0.0f;
             const float ay = qy > 0.0f ? qy : 0.0f;
             const float out = (ax > ay ? ax : ay);
-            const float dist = sqrtf(ax * ax + ay * ay) + (out < 0.0f ? out : 0.0f) - fr;
+            // Straight edges dominate the shadow rim and need no Euclidean
+            // distance square root; only rounded corners combine both axes.
+            const float outside = (ax == 0.0f || ay == 0.0f) ? out : sqrtf(ax * ax + ay * ay);
+            const float dist = outside - fr;
             if (dist <= 0.0f)
                 continue; // interior: the body covers it
             if (dist >= fpad)

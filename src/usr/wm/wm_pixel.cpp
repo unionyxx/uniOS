@@ -52,6 +52,10 @@ void blit_alpha_blend_rect(uint32_t *__restrict__ dst, uint32_t dst_stride, cons
             if (_mm_movemask_epi8(_mm_cmpeq_epi32(s_alpha, _mm_setzero_si128())) == 0xFFFF) {
                 continue;
             }
+            if (_mm_movemask_epi8(_mm_cmpeq_epi32(s_alpha, alpha_mask)) == 0xFFFF) {
+                _mm_storeu_si128(reinterpret_cast<__m128i *>(&drow[x]), s_vec);
+                continue;
+            }
 
             __m128i d_vec = _mm_loadu_si128(reinterpret_cast<const __m128i *>(&drow[x]));
             __m128i d_alpha = _mm_and_si128(d_vec, alpha_mask);
@@ -149,6 +153,41 @@ void blit_alpha_blend_rect(uint32_t *__restrict__ dst, uint32_t dst_stride, cons
             }
         }
     }
+}
+
+bool wm_alpha_blit_self_test()
+{
+    constexpr int stride = 8;
+    constexpr int height = 2;
+    static const int widths[] = {1, 3, 4, 5, 8};
+    static uint32_t src[stride * height];
+    static uint32_t actual[stride * height];
+    static uint32_t expected[stride * height];
+
+    for (int blend_case = 0; blend_case < 4; blend_case++) {
+        for (int width : widths) {
+            for (int i = 0; i < stride * height; i++) {
+                uint32_t value = static_cast<uint32_t>(i);
+                uint32_t src_alpha = 0;
+                if (blend_case == 0)
+                    src_alpha = 255;
+                else if (blend_case == 2 || blend_case == 3)
+                    src_alpha = (value * 73u + 31u) & 0xFFu;
+
+                uint32_t dst_alpha = blend_case == 3 ? ((value * 47u + 19u) & 0xFFu) : 255u;
+                src[i] = (src_alpha << 24) | (value * 0x000C2137u) | 0x00402080u;
+                uint32_t dst = (dst_alpha << 24) | (value * 0x00071329u) | 0x00103050u;
+                actual[i] = dst;
+                expected[i] = i % stride >= width ? dst : blend_rgb(dst, src[i], 255);
+            }
+            blit_alpha_blend_rect(actual, stride, src, stride, width, height);
+            for (int i = 0; i < stride * height; i++) {
+                if (actual[i] != expected[i])
+                    return false;
+            }
+        }
+    }
+    return true;
 }
 
 void copy_surface_rect(Surface *dst, int dst_x, int dst_y, const Surface *src, int src_x, int src_y, int w, int h)

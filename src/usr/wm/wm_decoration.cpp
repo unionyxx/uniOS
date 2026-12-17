@@ -81,13 +81,48 @@ static void gui_draw_rounded_rect_clipped(Surface *dst, int x, int y, int w, int
         gui_draw_rounded_rect(dst, x, y, w, h, r, color);
         return;
     }
-    // Outline drawing outside the clip would overwrite neighbours already
-    // composed this frame; draw the full outline into a scratch view of the
-    // cache and blit only the visible intersection.
-    // For the common case (decoration frame stroke) the cache path handles
-    // this; the direct-draw path during resize falls through to the full
-    // gui_draw_rounded_rect which clips to surface bounds only.
-    gui_draw_rounded_rect(dst, x, y, w, h, r, color);
+    if (w > 2 && h > 2 && ix >= x + 1 && iy >= y + 1 && ix + iw <= x + w - 1 && iy + ih <= y + h - 1)
+        return;
+
+    uint8_t base_alpha = static_cast<uint8_t>(color >> 24);
+    if (base_alpha == 0)
+        return;
+    if (r < 0)
+        r = 0;
+    if (r > w / 2)
+        r = w / 2;
+    if (r > h / 2)
+        r = h / 2;
+
+    const uint32_t pitch = dst->pitch / 4;
+    const int dst_h = static_cast<int>(dst->height);
+    const int dst_w = static_cast<int>(dst->width);
+    for (int py = iy; py < iy + ih; py++) {
+        if (py < 0 || py >= dst_h)
+            continue;
+        uint32_t *row = &dst->buffer[static_cast<size_t>(py) * pitch];
+        for (int px = ix; px < ix + iw; px++) {
+            if (px < 0 || px >= dst_w)
+                continue;
+            int local_x = px - x;
+            int local_y = py - y;
+            uint8_t outer = gui_rounded_rect_coverage_local(local_x, local_y, w, h, r, GUI_ROUNDED_EDGE_ALL);
+            if (outer == 0)
+                continue;
+            uint8_t coverage = outer;
+            if (w > 2 && h > 2) {
+                uint8_t inner = gui_rounded_rect_coverage_local(local_x - 1, local_y - 1, w - 2, h - 2,
+                                                                r > 0 ? r - 1 : 0, GUI_ROUNDED_EDGE_ALL);
+                coverage = inner >= outer ? 0 : static_cast<uint8_t>(outer - inner);
+            }
+            if (coverage == 0)
+                continue;
+            if (coverage == 255 && base_alpha == 255)
+                row[px] = color;
+            else
+                row[px] = blend_rgb(row[px], color, coverage);
+        }
+    }
 }
 
 static Surface g_icon_close = {};
@@ -100,15 +135,47 @@ static void scale_surface_alpha(Surface *s, uint8_t scale)
     if (!s || !s->buffer || scale == 255)
         return;
 
+    // UOIC surfaces are premultiplied: scaling only alpha would leave RGB
+    // above the new alpha and over-brighten the icon on the next blit.
     const uint32_t stride = s->pitch / 4;
     for (uint32_t y = 0; y < s->height; ++y) {
         uint32_t *row = &s->buffer[y * stride];
         for (uint32_t x = 0; x < s->width; ++x) {
             uint32_t p = row[x];
             uint8_t a = scale_alpha_u8(static_cast<uint8_t>(p >> 24), scale);
-            row[x] = (static_cast<uint32_t>(a) << 24) | (p & 0x00FFFFFFu);
+            uint8_t r = scale_alpha_u8(static_cast<uint8_t>(p >> 16), scale);
+            uint8_t g = scale_alpha_u8(static_cast<uint8_t>(p >> 8), scale);
+            uint8_t b = scale_alpha_u8(static_cast<uint8_t>(p), scale);
+            row[x] = (static_cast<uint32_t>(a) << 24) | (static_cast<uint32_t>(r) << 16) |
+                     (static_cast<uint32_t>(g) << 8) | b;
         }
     }
+}
+
+bool wm_decoration_self_test()
+{
+    constexpr uint8_t scale = 166;
+    static const uint32_t source[] = {0xFFFFFFFFu, 0x807F7E7Du, 0x00000000u, 0xA6467A9Cu};
+    uint32_t pixels[4] = {};
+    Surface surface = {};
+    surface.buffer = pixels;
+    surface.width = 4;
+    surface.height = 1;
+    surface.pitch = sizeof(pixels);
+    memcpy(pixels, source, sizeof(pixels));
+    scale_surface_alpha(&surface, scale);
+
+    for (size_t i = 0; i < 4; i++) {
+        uint32_t original = source[i];
+        uint32_t a = scale_alpha_u8(static_cast<uint8_t>(original >> 24), scale);
+        uint32_t r = scale_alpha_u8(static_cast<uint8_t>(original >> 16), scale);
+        uint32_t g = scale_alpha_u8(static_cast<uint8_t>(original >> 8), scale);
+        uint32_t b = scale_alpha_u8(static_cast<uint8_t>(original), scale);
+        uint32_t expected = (a << 24) | (r << 16) | (g << 8) | b;
+        if (pixels[i] != expected || r > a || g > a || b > a)
+            return false;
+    }
+    return true;
 }
 
 static void ensure_button_icons()
@@ -395,15 +462,13 @@ void draw_window_decoration_clipped(Surface *dst, Window &w, const DirtyRect &cl
     if (!dst || !dst->buffer || w.transparent)
         return;
 
-    bool actively_resizing = g_input.pointer_down && g_input.drag_edges != RESIZE_NONE && g_input.drag_index >= 0 &&
-                             g_input.drag_index < g_window_count && g_windows[g_input.drag_index].entry == w.entry;
-
-    if (!actively_resizing) {
-        ensure_window_decoration_cache(w);
-    }
+    // Resize geometry changes only on client acknowledgement, which already
+    // invalidates this cache. Reuse it between those flips instead of
+    // re-evaluating the shadow distance field on every compose.
+    ensure_window_decoration_cache(w);
     DirtyRect outer = window_outer_bounds(w);
 
-    if (w.decoration_cache.buffer && !actively_resizing) {
+    if (w.decoration_cache.buffer) {
         DirtyRect visible = {};
         if (rect_intersection(outer, clip, &visible)) {
             int src_x = visible.x - outer.x, src_y = visible.y - outer.y;
@@ -414,13 +479,7 @@ void draw_window_decoration_clipped(Surface *dst, Window &w, const DirtyRect &cl
                                   cache_stride, visible.w, visible.h);
         }
     } else {
-        // Active resize or no cache: draw frame directly for the dirty rect.
-        // Re-lock the background tint first: resize invalidation releases the
-        // lock and the cache path (which re-acquires it) is skipped during
-        // the drag, so without this the whole resize would render without a
-        // shadow. The lock samples the resize snapshot (the last committed
-        // frame), keeping the tint stable through the drag.
-        lock_window_decoration_background(w);
+        // Allocation-failure fallback: draw only the requested frame region.
         draw_window_decoration_frame(dst, w, clip);
     }
     // Traffic-light buttons are drawn separately AFTER the client blit (called
