@@ -1959,6 +1959,17 @@ static void coreutil_cleanup_tree(const char *path, unsigned int depth)
     rmdir(path);
 }
 
+static bool coreutil_mode_is(const char *path, mode_t expected, const char *label)
+{
+    struct stat info = {0};
+    if (stat(path, &info) != 0 || (info.st_mode & 07777) != expected) {
+        LOG_ERROR(LOG_SCOPE, "scenario coreutils: %s: mode %o, expected %o (errno %d)", label,
+                  info.st_mode & 07777, expected, errno);
+        return false;
+    }
+    return true;
+}
+
 static bool scenario_coreutils(void)
 {
     static char fixture[] = "/cu-fixture.txt";
@@ -1973,10 +1984,11 @@ static bool scenario_coreutils(void)
     bool ok = coreutil_write_fixture(fixture, content) && coreutil_write_fixture(utf8, wide);
 
     // Every command is its own program, and all of them are one program.
-    static const char *const names[] = {"[",     "base64", "basename", "cat",  "cp",    "cut",  "date", "dd",
-                                        "df",    "dirname", "du",      "echo", "env",   "false", "head", "id",
-                                        "ls",    "mkdir",  "mv",       "pwd",  "rm",    "seq",  "sleep", "sort",
-                                        "tail",  "tee",    "test",     "tr",   "true",  "uname", "wc"};
+    static const char *const names[] = {"[",     "base64", "basename", "cat",  "chmod", "chown", "cp",   "cut",
+                                        "date",  "dd",     "df",       "dirname", "du", "echo", "env", "false",
+                                        "head",  "id",     "ls",       "mkdir", "mv",  "pwd",  "rm",  "seq",
+                                        "sleep", "sort",   "tail",     "tee",  "test", "touch", "tr",  "true",
+                                        "uname", "wc"};
     struct stat first;
     bool sized = false;
     for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
@@ -2332,6 +2344,82 @@ static bool scenario_coreutils(void)
               strstr(output, " UTC ") != NULL;
     }
     ok &= coreutil_check("date operand", CU_ARGS("/bin/date", "tomorrow"), 2, "", "usage: date [-u] [+format]\n", NULL);
+
+    coreutil_cleanup_tree("/cu-attrs", 0);
+    coreutil_cleanup_tree("/data/cu-attrs-file", 0);
+    if (mkdir("/cu-attrs", 0755) != 0 || mkdir("/cu-attrs/tree", 0755) != 0 || mkdir("/cu-attrs/mode-dir", 0755) != 0 ||
+        !coreutil_write_fixture("/cu-attrs/existing", "keep\n") ||
+        !coreutil_write_fixture("/cu-attrs/file", "mode\n") ||
+        !coreutil_write_fixture("/cu-attrs/tree/plain", "plain\n")) {
+        LOG_ERROR(LOG_SCOPE, "%s", "scenario coreutils: could not create attribute fixtures");
+        ok = false;
+    }
+    struct stat attr;
+    ok &= coreutil_check("touch create", CU_ARGS("/bin/touch", "/cu-attrs/new"), 0, "", "", NULL) &&
+          stat("/cu-attrs/new", &attr) == 0 && attr.st_size == 0;
+    ok &= coreutil_check("touch existing", CU_ARGS("/bin/touch", "/cu-attrs/existing"), 0, "", "", NULL) &&
+          zlib_file_matches("/cu-attrs/existing", "keep\n", 5);
+    struct tm epoch_tm = {.tm_year = 100, .tm_mon = 0, .tm_mday = 1, .tm_isdst = -1};
+    const time_t epoch_expected = mktime(&epoch_tm);
+    ok &= coreutil_check("touch -t", CU_ARGS("/bin/touch", "-t", "200001010000.00", "/cu-attrs/timestamp"), 0, "", "",
+                         NULL) &&
+          stat("/cu-attrs/timestamp", &attr) == 0 && attr.st_atime == epoch_expected && attr.st_mtime == epoch_expected;
+    struct tm touch_tm = {
+        .tm_year = 101, .tm_mon = 1, .tm_mday = 3, .tm_hour = 4, .tm_min = 5, .tm_sec = 6, .tm_isdst = -1};
+    const time_t touch_expected = mktime(&touch_tm);
+    ok &= coreutil_check("touch -a", CU_ARGS("/bin/touch", "-a", "-t", "200102030405.06", "/cu-attrs/timestamp"), 0, "",
+                         "", NULL) &&
+          stat("/cu-attrs/timestamp", &attr) == 0 && attr.st_atime == touch_expected && attr.st_mtime == epoch_expected;
+    ok &= coreutil_check("touch -m -r", CU_ARGS("/bin/touch", "-m", "-r", "/cu-attrs/timestamp", "/cu-attrs/existing"),
+                         0, "", "", NULL) &&
+          stat("/cu-attrs/existing", &attr) == 0 && attr.st_mtime == epoch_expected;
+    ok &= coreutil_check("touch -c missing", CU_ARGS("/bin/touch", "-c", "/cu-attrs/missing"), 1, "",
+                         "touch: /cu-attrs/missing: No such file or directory\n", NULL);
+    ok &= coreutil_check("touch invalid date", CU_ARGS("/bin/touch", "-t", "202302300000", "/cu-attrs/bad"), 2, "",
+                         "touch: invalid date format: 202302300000\n", NULL);
+    ok &= coreutil_check("chmod octal", CU_ARGS("/bin/chmod", "0600", "/cu-attrs/mode-dir"), 0, "", "", NULL) &&
+          coreutil_mode_is("/cu-attrs/mode-dir", 0600, "chmod octal");
+    ok &= coreutil_check("chmod u+x", CU_ARGS("/bin/chmod", "u+x", "/cu-attrs/mode-dir"), 0, "", "", NULL) &&
+          coreutil_mode_is("/cu-attrs/mode-dir", 0700, "chmod u+x");
+    ok &= coreutil_check("chmod g+w", CU_ARGS("/bin/chmod", "g+w", "/cu-attrs/mode-dir"), 0, "", "", NULL) &&
+          coreutil_mode_is("/cu-attrs/mode-dir", 0720, "chmod g+w");
+    ok &= coreutil_check("chmod a+r", CU_ARGS("/bin/chmod", "a+r", "/cu-attrs/mode-dir"), 0, "", "", NULL) &&
+          coreutil_mode_is("/cu-attrs/mode-dir", 0764, "chmod a+r");
+    ok &= coreutil_check("chmod u=rw", CU_ARGS("/bin/chmod", "u=rw", "/cu-attrs/mode-dir"), 0, "", "", NULL) &&
+          coreutil_mode_is("/cu-attrs/mode-dir", 0664, "chmod u=rw");
+    ok &= coreutil_check("chmod clear", CU_ARGS("/bin/chmod", "a=", "/cu-attrs/mode-dir"), 0, "", "", NULL) &&
+          coreutil_mode_is("/cu-attrs/mode-dir", 0, "chmod clear");
+    ok &= coreutil_check("chmod restore", CU_ARGS("/bin/chmod", "0644", "/cu-attrs/mode-dir"), 0, "", "", NULL);
+    ok &= coreutil_check("chmod invalid", CU_ARGS("/bin/chmod", "u+rwq", "/cu-attrs/mode-dir"), 2, "",
+                         "chmod: invalid mode: u+rwq\n", NULL) &&
+          coreutil_mode_is("/cu-attrs/mode-dir", 0644, "chmod final mode");
+    ok &= coreutil_check("chmod recursive X", CU_ARGS("/bin/chmod", "-R", "a+X", "/cu-attrs/tree"), 0, "", "", NULL) &&
+          coreutil_mode_is("/cu-attrs/tree/plain", 0644, "chmod plain file");
+    ok &= coreutil_check("chmod content-derived mode", CU_ARGS("/bin/chmod", "-R", "a+x", "/cu-attrs/tree"), 1, "",
+                         "chmod: /cu-attrs/tree/plain: Operation not permitted\n", NULL) &&
+          coreutil_mode_is("/cu-attrs/tree/plain", 0644, "chmod plain file");
+    ok &= coreutil_check("chown root", CU_ARGS("/bin/chown", "root:root", "/cu-attrs/file"), 0, "", "", NULL) &&
+          stat("/cu-attrs/file", &attr) == 0 && attr.st_uid == 0 && attr.st_gid == 0;
+    ok &= coreutil_check("chown numeric root", CU_ARGS("/bin/chown", "0:0", "/cu-attrs/file"), 0, "", "", NULL);
+    ok &= coreutil_check("chown other user", CU_ARGS("/bin/chown", "1:0", "/cu-attrs/file"), 1, "",
+                         "chown: /cu-attrs/file: Operation not permitted\n", NULL);
+    ok &= coreutil_check("chown other group", CU_ARGS("/bin/chown", "root:1", "/cu-attrs/file"), 1, "",
+                         "chown: /cu-attrs/file: Operation not permitted\n", NULL);
+    ok &= coreutil_check("chown invalid user", CU_ARGS("/bin/chown", "cu-no-user", "/cu-attrs/file"), 2, "",
+                         "chown: invalid user: cu-no-user\n", NULL);
+    ok &=
+        coreutil_check("chown recursive", CU_ARGS("/bin/chown", "-R", "root:root", "/cu-attrs/tree"), 0, "", "", NULL);
+    if (stat("/", &root_df) == 0 && stat("/data", &data_df) == 0 && root_df.st_dev != data_df.st_dev) {
+        ok &= coreutil_write_fixture("/data/cu-attrs-file", "fat\n") &&
+              coreutil_check("chmod FAT refused", CU_ARGS("/bin/chmod", "0644", "/data/cu-attrs-file"), 1, "",
+                             "chmod: /data/cu-attrs-file: Operation not permitted\n", NULL) &&
+              coreutil_check("chmod FAT read-only", CU_ARGS("/bin/chmod", "0555", "/data/cu-attrs-file"), 0, "", "",
+                             NULL) &&
+              coreutil_check("chown FAT root", CU_ARGS("/bin/chown", "root", "/data/cu-attrs-file"), 0, "", "", NULL) &&
+              stat("/data/cu-attrs-file", &attr) == 0 && (attr.st_mode & 07777) == 0555;
+    }
+    coreutil_cleanup_tree("/cu-attrs", 0);
+    coreutil_cleanup_tree("/data/cu-attrs-file", 0);
 
     static char sort_text[] = "/cu-sort-text.txt";
     static char sort_numeric[] = "/cu-sort-numeric.txt";

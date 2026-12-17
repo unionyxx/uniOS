@@ -37,6 +37,8 @@ typedef struct
 COREUTIL_COMMAND(base64);
 COREUTIL_COMMAND(basename);
 COREUTIL_COMMAND(cat);
+COREUTIL_COMMAND(chmod);
+COREUTIL_COMMAND(chown);
 COREUTIL_COMMAND(cp);
 COREUTIL_COMMAND(cut);
 COREUTIL_COMMAND(date);
@@ -60,6 +62,7 @@ COREUTIL_COMMAND(sort);
 COREUTIL_COMMAND(tail);
 COREUTIL_COMMAND(tee);
 COREUTIL_COMMAND(test);
+COREUTIL_COMMAND(touch);
 COREUTIL_COMMAND(tr);
 COREUTIL_COMMAND(true);
 COREUTIL_COMMAND(uname);
@@ -152,6 +155,9 @@ bool cu_target_path(char *out, size_t capacity, const char *source, const char *
 bool cu_copy_entry(const char *source, const char *destination, bool preserve, bool force, unsigned int depth);
 // Removes one file or tree. `force` ignores an operand that has disappeared.
 bool cu_remove_entry(const char *path, bool recursive, bool force, unsigned int depth);
+// Applies an attribute operation pre-order to one path or an entire tree.
+typedef bool (*CuPathAction)(const char *path, void *context);
+bool cu_apply_tree(const char *path, bool recursive, unsigned int depth, CuPathAction action, void *context);
 
 // ---- numbers ----------------------------------------------------------------
 

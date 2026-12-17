@@ -25,6 +25,8 @@ Every command follows the same rules.
 | `base64` | `[-d] [-D] [-w count] [file ...]` | Encodes or decodes base64. `-w` sets the exact output width, and zero disables wrapping. |
 | `basename` | `string [suffix]` | Prints the final component of a path, with an optional suffix removed when it is shorter than that component. |
 | `cat` | `[-u] [file ...]` | Prints files in order; `-u` is accepted because output is never buffered. |
+| `chmod` | `[-Rf] mode file ...` | Applies octal or symbolic mode changes, recursively with `-R` and without most diagnostics with `-f`. |
+| `chown` | `[-Rh] owner[:group] file ...` | Confirms root ownership by name or ID; other owners are refused. |
 | `cp` | `[-Rrpf] source ... target` | Copies regular files and recursive directory trees; `-p` preserves modes and times. |
 | `cut` | `-b list \| -c list \| -f list [-d delim] [-s] [file ...]` | Selects byte ranges or delimiter-separated fields from each line. |
 | `date` | `[-u] [+format]` | Prints the local date and time, or UTC with `-u`, using `strftime` formats. |
@@ -48,6 +50,7 @@ Every command follows the same rules.
 | `tail` | `[-f] [-c bytes \| -n lines] [file ...]` | Prints the last lines or bytes, or from the N-th with `+N`; `-f` keeps watching. |
 | `tee` | `[-ai] [file ...]` | Copies standard input to standard output and to each file; `-a` appends and `-i` ignores `SIGINT`. |
 | `test` | `[!] [operand ...]` | Evaluates string, integer and file predicates, negation, `-a`, `-o`, and parentheses. |
+| `touch` | `[-acm] [-r reference] [-t time] file ...` | Creates missing files and sets access and modification times without truncating data. |
 | `tr` | `[-c\|-C] [-d] [-s] string1 [string2]` | Translates, deletes and squeezes bytes, with ranges, escapes, character classes and complements. |
 | `true` | | Does nothing and exits 0. |
 | `uname` | `[-asnrvm]` | Prints the system name, node, kernel commit, build type and architecture selected by short flags. |
@@ -67,6 +70,8 @@ Details worth knowing:
 - `env` uses the libc environment operations, including `clearenv` for `-i`. It returns 127 when the utility cannot be found, 126 when it cannot be executed, and 125 when `env` itself cannot start or wait for it.
 - `mkdir -p` creates missing parents with mode `0777` and the final directory with the requested or default mode, all subject to the umask. Existing directories are accepted; existing non-directories are errors.
 - `cp`, `mv` and `rm` share checked path and tree operations. Paths are normalized before same-file and containment checks, recursive depth is bounded at 12, and `rm` snapshots child names before deleting any of them. `mv` tries `rename` first and copies then removes only when the backend cannot complete the rename.
+- `chmod` accepts up to 32 symbolic clauses using `u/g/o/a`, `+/-/=`, and `rwxXst`. `X` executes only directories or files that already have an execute bit, and omitted-who `+` clauses honor the umask. `chown` supports root by name or ID, including `root:`, `:root` and `root:root`; other identities fail with `EPERM`. Both use the same bounded pre-order attribute walker for `-R`.
+- `touch` accepts `[[CC]YY]MMDDhhmm[.ss]` in local time, validates the normalized calendar fields, and takes timestamps from `-r` files or the current clock. `-a` and `-m` select times independently, and `-c` prevents creation.
 - `cp -p` and cross-volume `mv` preserve modes and timestamps when the destination filesystem can represent them. An unsupported mode is an error and the source is not removed. FAT32 accepts only `0555` and `0755` after creation; UNIFS regular-file modes remain content-derived.
 - `dd` accepts decimal values with `b`, `k`, `m` or `g` suffixes and an `x` product. It reports full and partial input and output records unless `status=none` is given. `skip` reads through a non-seekable input, while `seek` requires a seekable output.
 - `du` uses `st_blocks`, which VFS derives from logical file size in 512-byte units. It is apparent-size accounting, not physical FAT cluster allocation or UNIFS memory consumption.
@@ -96,4 +101,4 @@ Debug boots run the threadtest `coreutils` scenario, which:
 
 ## Boundaries
 
-This is not a complete Unix userland. There is no pattern matching yet, so `grep`, `sed` and `expr` are absent; `uniq`, `touch`, `chmod`, `chown` and `ln` come next. `ls` has no recursive mode, color or column layout, and `df` has no human-readable mode. `sort` uses byte order and ASCII case folding, with no locale collation or `-k` field keys. `cut -c` and `tr` operate on bytes, not locale-specific multibyte characters. Until symbolic links exist, `test -h` and `test -L` are false and `pwd -L` is the same as `pwd -P`. The base64 decoder ignores newlines but no other non-alphabet bytes. `head` does not accept negative counts, and `echo` does not interpret escapes. `dd` works on files and standard streams; there are no `/dev/zero`, `/dev/null`, `/dev/urandom` or raw block-device nodes, and no per-file `fsync` conversion. The [POSIX compatibility baseline](compatibility.md) makes no claim about these utilities beyond the scenario above.
+This is not a complete Unix userland. There is no pattern matching yet, so `grep`, `sed` and `expr` are absent; `uniq` and `ln` come next. `touch` has no free-form `-d` date parser, and `chown` cannot change ownership because the account and filesystem models have only root. `ls` has no recursive mode, color or column layout, and `df` has no human-readable mode. `sort` uses byte order and ASCII case folding, with no locale collation or `-k` field keys. `cut -c` and `tr` operate on bytes, not locale-specific multibyte characters. Until symbolic links exist, `test -h` and `test -L` are false and `pwd -L` is the same as `pwd -P`. The base64 decoder ignores newlines but no other non-alphabet bytes. `head` does not accept negative counts, and `echo` does not interpret escapes. `dd` works on files and standard streams; there are no `/dev/zero`, `/dev/null`, `/dev/urandom` or raw block-device nodes, and no per-file `fsync` conversion. The [POSIX compatibility baseline](compatibility.md) makes no claim about these utilities beyond the scenario above.

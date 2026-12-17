@@ -499,3 +499,52 @@ bool cu_remove_entry(const char *path, bool recursive, bool force, unsigned int 
     cu_fail(path);
     return false;
 }
+
+bool cu_apply_tree(const char *path, bool recursive, unsigned int depth, CuPathAction action, void *context)
+{
+    struct stat info;
+    if (stat(path, &info) != 0) {
+        cu_fail(path);
+        return false;
+    }
+    bool ok = action(path, context);
+    if (!S_ISDIR(info.st_mode) || !recursive)
+        return ok;
+    if (depth > CU_TREE_MAX_DEPTH) {
+        errno = ELOOP;
+        cu_fail(path);
+        return false;
+    }
+
+    DIR *dir = opendir(path);
+    if (!dir) {
+        cu_fail(path);
+        return false;
+    }
+    for (;;) {
+        errno = 0;
+        struct dirent *entry = readdir(dir);
+        if (!entry) {
+            if (errno != 0) {
+                cu_fail(path);
+                ok = false;
+            }
+            break;
+        }
+        if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0)
+            continue;
+        char child[CU_PATH_MAX];
+        if (!cu_path_join(child, sizeof(child), path, entry->d_name)) {
+            cu_fail(entry->d_name);
+            ok = false;
+            continue;
+        }
+        if (!cu_apply_tree(child, true, depth + 1, action, context))
+            ok = false;
+    }
+    if (closedir(dir) != 0) {
+        cu_fail(path);
+        ok = false;
+    }
+    return ok;
+}
