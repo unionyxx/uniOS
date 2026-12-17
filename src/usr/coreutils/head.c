@@ -113,8 +113,17 @@ COREUTIL_COMMAND(head)
     for (int i = 0; i < count; i++) {
         const char *path = argv[optind + i];
         const bool standard_input = strcmp(path, "-") == 0;
-        if (count > 1)
-            printf("==> %s <==\n", path);
+        if (count > 1) {
+            CuBuf header = {0};
+            cu_buf_puts(&header, "==> ");
+            cu_buf_puts(&header, path);
+            cu_buf_puts(&header, " <==\n");
+            if (cu_write_all(STDOUT_FILENO, header.data, header.size) != CU_COPY_OK) {
+                cu_fail("stdout");
+                status = 1;
+            }
+            free(header.data);
+        }
 
         int fd = STDIN_FILENO;
         bool opened = true;
@@ -132,8 +141,10 @@ COREUTIL_COMMAND(head)
             status = 1;
         }
 
-        if (count > 1 && i + 1 < count)
-            putchar('\n');
+        if (count > 1 && i + 1 < count && cu_write_all(STDOUT_FILENO, "\n", 1) != CU_COPY_OK) {
+            cu_fail("stdout");
+            status = 1;
+        }
     }
     return status;
 }

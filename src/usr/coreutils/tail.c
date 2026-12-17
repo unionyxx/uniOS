@@ -42,6 +42,19 @@ static bool put(int fd, const uint8_t *data, size_t size)
     return true;
 }
 
+static bool print_header(const char *path, bool leading_newline)
+{
+    CuBuf header = {0};
+    if (leading_newline)
+        cu_buf_putc(&header, '\n');
+    cu_buf_puts(&header, "==> ");
+    cu_buf_puts(&header, path);
+    cu_buf_puts(&header, " <==\n");
+    const bool ok = put(STDOUT_FILENO, header.data, header.size);
+    free(header.data);
+    return ok;
+}
+
 // Where the output starts inside a complete input of `size` bytes.
 static size_t tail_start(const TailOptions *options, const uint8_t *data, size_t size)
 {
@@ -373,7 +386,7 @@ COREUTIL_COMMAND(tail)
         const bool standard_input = strcmp(path, "-") == 0;
         const char *operand = standard_input ? "stdin" : path;
         if (count > 1) {
-            printf("==> %s <==\n", path);
+            (void)print_header(path, false);
             last_printed = path;
         }
 
@@ -414,7 +427,8 @@ COREUTIL_COMMAND(tail)
         }
 
         if (count > 1 && i + 1 < inputs)
-            putchar('\n');
+            if (cu_write_all(STDOUT_FILENO, "\n", 1) != CU_COPY_OK)
+                cu_fail("stdout");
     }
 
     if (options.follow) {
@@ -430,7 +444,7 @@ COREUTIL_COMMAND(tail)
                     continue;
                 live++;
                 if (count > 1 && file->operand != last_printed) {
-                    printf("\n==> %s <==\n", file->operand);
+                    (void)print_header(file->operand, true);
                     last_printed = file->operand;
                 }
                 const bool ok = file->regular ? follow_regular(file, buffer) : follow_stream(file, buffer);
