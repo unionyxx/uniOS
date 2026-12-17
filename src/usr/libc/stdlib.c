@@ -44,6 +44,23 @@ struct AllocRegion
 
 static AllocRegion *g_regions = NULL;
 static unsigned int g_rand_seed = 1;
+static volatile int g_alloc_lock;
+
+static void alloc_lock(void)
+{
+    while (__sync_lock_test_and_set(&g_alloc_lock, 1)) {
+    }
+}
+
+static void alloc_unlock(void)
+{
+    __sync_lock_release(&g_alloc_lock);
+}
+
+void __libc_malloc_fork_child(void)
+{
+    g_alloc_lock = 0;
+}
 
 static size_t align_up(size_t value, size_t alignment)
 {
@@ -192,7 +209,7 @@ static int region_is_completely_free(const AllocRegion *region)
            block->size == region_capacity(region->mapped_size);
 }
 
-void *malloc(size_t size)
+static void *malloc_locked(size_t size)
 {
     if (size == 0)
         return NULL;
@@ -219,7 +236,7 @@ void *malloc(size_t size)
     return (void *)(block + 1);
 }
 
-void free(void *ptr)
+static void free_locked(void *ptr)
 {
     if (!ptr)
         return;
@@ -246,8 +263,10 @@ void *calloc(size_t nmemb, size_t size)
 {
     if (nmemb == 0 || size == 0)
         return NULL;
-    if (nmemb > (SIZE_MAX / size))
+    if (nmemb > (SIZE_MAX / size)) {
+        errno = ENOMEM;
         return NULL;
+    }
 
     size_t total = nmemb * size;
     void *ptr = malloc(total);
@@ -257,12 +276,12 @@ void *calloc(size_t nmemb, size_t size)
     return ptr;
 }
 
-void *realloc(void *ptr, size_t size)
+static void *realloc_locked(void *ptr, size_t size)
 {
     if (!ptr)
-        return malloc(size);
+        return malloc_locked(size);
     if (size == 0) {
-        free(ptr);
+        free_locked(ptr);
         return NULL;
     }
 
@@ -276,11 +295,11 @@ void *realloc(void *ptr, size_t size)
 
     if (block->size >= size) {
         if (block->region && block->region->dedicated && (block->size - size) >= DEDICATED_THRESHOLD) {
-            void *moved = malloc(size);
+            void *moved = malloc_locked(size);
             if (!moved)
                 return NULL;
             memcpy(moved, ptr, size);
-            free(ptr);
+            free_locked(ptr);
             return moved;
         }
         split_block(block, size);
@@ -300,12 +319,39 @@ void *realloc(void *ptr, size_t size)
         }
     }
 
-    void *new_ptr = malloc(size);
+    void *new_ptr = malloc_locked(size);
     if (!new_ptr)
         return NULL;
     memcpy(new_ptr, ptr, block->size);
-    free(ptr);
+    free_locked(ptr);
     return new_ptr;
+}
+
+void *malloc(size_t size)
+{
+    alloc_lock();
+    void *result = malloc_locked(size);
+    alloc_unlock();
+    if (!result && size != 0)
+        errno = ENOMEM;
+    return result;
+}
+
+void free(void *ptr)
+{
+    alloc_lock();
+    free_locked(ptr);
+    alloc_unlock();
+}
+
+void *realloc(void *ptr, size_t size)
+{
+    alloc_lock();
+    void *result = realloc_locked(ptr, size);
+    alloc_unlock();
+    if (!result && size != 0)
+        errno = ENOMEM;
+    return result;
 }
 
 static void qsort_swap(unsigned char *a, unsigned char *b, size_t size)
@@ -710,7 +756,7 @@ static char *env_join(const char *name, const char *value)
 
 int setenv(const char *name, const char *value, int overwrite)
 {
-    if (!env_valid_name(name)) {
+    if (!env_valid_name(name) || !value) {
         errno = EINVAL;
         return -1;
     }

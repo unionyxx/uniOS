@@ -176,9 +176,14 @@ char *getcwd(char *buf, size_t size)
     return buf;
 }
 
+extern void __libc_malloc_fork_child(void);
+
 int fork(void)
 {
-    return ret_int((int64_t)syscall1(SYS_FORK, 0));
+    const int pid = ret_int((int64_t)syscall1(SYS_FORK, 0));
+    if (pid == 0)
+        __libc_malloc_fork_child();
+    return pid;
 }
 
 int execve(const char *path, char *const argv[], char *const envp[])
