@@ -2581,11 +2581,14 @@ extern "C" uint64_t syscall_handler(uint64_t syscall_num, uint64_t arg1, uint64_
             Process *p = process_get_current();
             if (!p)
                 return static_cast<uint64_t>(-EBADF);
-            char cwd[256];
+            char cwd[512];
             const uint64_t lock_flags = spinlock_acquire_irqsave(&p->cwd_lock);
-            kstring::memcpy(cwd, p->cwd, sizeof(cwd));
-            cwd[sizeof(cwd) - 1] = '\0';
+            kstring::memcpy(cwd, p->cwd, 256);
+            cwd[255] = '\0';
             spinlock_release_irqrestore(&p->cwd_lock, lock_flags);
+            const int realpath_result = vfs_realpath(cwd, cwd);
+            if (realpath_result != 0)
+                return static_cast<uint64_t>(realpath_result);
 
             const size_t len = kstring::strlen(cwd) + 1;
             if (arg1 == 0)
@@ -3487,7 +3490,7 @@ extern "C" uint64_t syscall_handler(uint64_t syscall_num, uint64_t arg1, uint64_
             if (!validate_user_ptr(reinterpret_cast<void *>(arg2), sizeof(struct stat), true))
                 return static_cast<uint64_t>(-EFAULT);
             struct stat st = {};
-            const int res = vfs_stat(k_path, &st);
+            const int res = syscall_num == SYS_LSTAT ? vfs_lstat(k_path, &st) : vfs_stat(k_path, &st);
             if (res == 0) {
                 STAC();
                 const bool copied = safe_copy_to_user(reinterpret_cast<void *>(arg2), &st, sizeof(st));
@@ -3565,6 +3568,38 @@ extern "C" uint64_t syscall_handler(uint64_t syscall_num, uint64_t arg1, uint64_
             vfs_resolve_relative_path(p->cwd, old_path, resolved_old);
             vfs_resolve_relative_path(p->cwd, new_path, resolved_new);
             return static_cast<uint64_t>(vfs_rename(resolved_old, resolved_new));
+        }
+        case SYS_LINK: {
+            char old_path[512];
+            char new_path[512];
+            if (!copy_string_from_user(reinterpret_cast<const char *>(arg1), old_path, 511) ||
+                !copy_string_from_user(reinterpret_cast<const char *>(arg2), new_path, 511))
+                return static_cast<uint64_t>(-EFAULT);
+            return static_cast<uint64_t>(vfs_link(old_path, new_path));
+        }
+        case SYS_SYMLINK: {
+            char target[512];
+            char linkpath[512];
+            if (!copy_string_from_user(reinterpret_cast<const char *>(arg1), target, 511) ||
+                !copy_string_from_user(reinterpret_cast<const char *>(arg2), linkpath, 511))
+                return static_cast<uint64_t>(-EFAULT);
+            return static_cast<uint64_t>(vfs_symlink(target, linkpath));
+        }
+        case SYS_READLINK: {
+            char path[512];
+            if (!copy_string_from_user(reinterpret_cast<const char *>(arg1), path, 511) || arg3 == 0)
+                return static_cast<uint64_t>(-EFAULT);
+            if (!validate_user_ptr(reinterpret_cast<void *>(arg2), arg3, true))
+                return static_cast<uint64_t>(-EFAULT);
+            char target[512];
+            const int result = vfs_readlink(path, target, arg3 < sizeof(target) ? arg3 : sizeof(target));
+            if (result != 0)
+                return static_cast<uint64_t>(result);
+            const size_t length = kstring::strlen(target);
+            STAC();
+            const bool copied = safe_copy_to_user(reinterpret_cast<void *>(arg2), target, length + 1);
+            CLAC();
+            return copied ? static_cast<uint64_t>(length) : static_cast<uint64_t>(-EFAULT);
         }
         case SYS_GETVOLUMES: {
             if (arg2 > 16)

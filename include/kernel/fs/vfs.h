@@ -52,6 +52,10 @@ struct VNodeOps
     int (*mkdir)(struct VNode *dir, const char *name, mode_t mode);
     int (*unlink)(struct VNode *dir, const char *name);
     int (*rename)(struct VNode *old_dir, const char *old_name, struct VNode *new_dir, const char *new_name);
+    // Create a hard link to a regular file and a symbolic link carrying text.
+    int (*link)(struct VNode *old_dir, const char *old_name, struct VNode *new_dir, const char *new_name);
+    int (*symlink)(struct VNode *dir, const char *name, const char *target);
+    int (*readlink)(struct VNode *node, char *out, size_t capacity);
     int (*truncate)(struct VNode *node, uint64_t size);
     // Stores the attributes selected by `mask` and updates the node to match.
     // Returns 0 or -errno: -EPERM when the filesystem cannot represent a
@@ -123,7 +127,9 @@ int vfs_get_mount_info(uint64_t index, VfsMountInfo *out);
 // Path resolution helper: returns a VNode with ref_count incremented, or
 // null with *err set to the errno. Caller must call vfs_close_vnode.
 [[nodiscard]] VNode *vfs_lookup_vnode_ex(const char *path, int *err);
+[[nodiscard]] VNode *vfs_lookup_vnode_ex_flags(const char *path, int *err, bool follow_final);
 [[nodiscard]] VNode *vfs_lookup_vnode(const char *path);
+int vfs_realpath(const char *path, char *out);
 void vfs_close_vnode(VNode *node);
 void vfs_resolve_relative_path(const char *cwd, const char *path, char *out);
 [[nodiscard]] bool vfs_check_permission(const VNode *node, int mask);
@@ -135,6 +141,11 @@ void vfs_resolve_relative_path(const char *cwd, const char *path, char *out);
 void vfs_fill_stat(const VNode *node, struct stat *out);
 // Fill capacity information for the filesystem that owns a path.
 int vfs_statfs(const char *path, struct statfs *out);
+// Links and final-component lookup policy.
+int vfs_link(const char *oldpath, const char *newpath);
+int vfs_symlink(const char *target, const char *linkpath);
+int vfs_lstat(const char *path, struct stat *out);
+int vfs_readlink(const char *path, char *out, size_t capacity);
 
 // ---- Open file descriptions and descriptors ------------------------------
 //

@@ -31,7 +31,7 @@ static void print_blocks(DuContext *context, uint64_t blocks, const char *path)
 static uint64_t disk_usage(const char *path, DuContext *context, unsigned int depth, bool operand)
 {
     struct stat info;
-    if (stat(path, &info) != 0) {
+    if (lstat(path, &info) != 0) {
         cu_fail(path);
         context->ok = false;
         return 0;

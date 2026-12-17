@@ -9,7 +9,7 @@ static const char synopsis[] = "[-f] source ... target";
 static bool move_one(const char *source, const char *destination)
 {
     struct stat source_info;
-    if (stat(source, &source_info) != 0) {
+    if (lstat(source, &source_info) != 0) {
         cu_fail(source);
         return false;
     }
@@ -21,7 +21,7 @@ static bool move_one(const char *source, const char *destination)
     }
 
     struct stat destination_info;
-    const bool destination_exists = stat(destination, &destination_info) == 0;
+    const bool destination_exists = lstat(destination, &destination_info) == 0;
     if (destination_exists && cu_same_file(source, destination, &source_info, &destination_info)) {
         cu_error("%s and %s are the same file", source, destination);
         return false;

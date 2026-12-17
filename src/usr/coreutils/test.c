@@ -74,8 +74,7 @@ static bool test_unary(TestParser *p)
             return stat(value, &info) == 0 && (info.st_mode & S_ISGID) != 0;
         case 'h':
         case 'L':
-            // Nothing in this filesystem is a symbolic link, so nothing matches.
-            return false;
+            return lstat(value, &info) == 0 && S_ISLNK(info.st_mode);
         case 'n':
             return value[0] != '\0';
         case 'p':

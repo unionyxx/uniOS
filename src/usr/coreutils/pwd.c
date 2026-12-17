@@ -1,5 +1,7 @@
 #include <limits.h>
+#include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include "coreutils.h"
@@ -8,10 +10,10 @@ static const char synopsis[] = "[-L|-P]";
 
 COREUTIL_COMMAND(pwd)
 {
+    bool physical = false;
     int option;
     while ((option = cu_getopt(argc, argv, "LP", synopsis)) != -1) {
-        // Without symlinks the logical and the physical path are the same.
-        (void)option;
+        physical = option == 'P';
     }
     if (optind != argc)
         cu_usage(synopsis);
@@ -19,6 +21,18 @@ COREUTIL_COMMAND(pwd)
     if (!getcwd(path, sizeof(path))) {
         cu_fail("getcwd");
         return 1;
+    }
+    if (!physical) {
+        const char *logical = getenv("PWD");
+        struct stat logical_info;
+        struct stat physical_info;
+        if (logical && logical[0] == '/' && stat(logical, &logical_info) == 0 && S_ISDIR(logical_info.st_mode) &&
+            stat(path, &physical_info) == 0 && logical_info.st_dev == physical_info.st_dev &&
+            logical_info.st_ino == physical_info.st_ino) {
+            const size_t logical_length = strlen(logical);
+            if (logical_length < sizeof(path))
+                memcpy(path, logical, logical_length + 1);
+        }
     }
     const size_t length = strlen(path);
     path[length] = '\n';

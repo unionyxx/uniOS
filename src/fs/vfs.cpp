@@ -799,10 +799,24 @@ void vfs_resolve_relative_path(const char *cwd, const char *path, char *out)
     out[out_len] = '\0';
 }
 
-[[nodiscard]] VNode *vfs_lookup_vnode_ex(const char *path, int *err)
+static int vfs_readlink_node(VNode *node, char *out, size_t capacity)
+{
+    if (!node || !out || capacity == 0 || !node->ops->readlink)
+        return -EINVAL;
+    out[0] = '\0';
+    return node->ops->readlink(node, out, capacity);
+}
+
+[[nodiscard]] static VNode *vfs_lookup_vnode_ex_impl(const char *path, int *err, bool follow_final, unsigned int depth,
+                                                     char *canonical)
 {
     if (err)
         *err = 0;
+    if (depth >= 8) {
+        if (err)
+            *err = ELOOP;
+        return nullptr;
+    }
     const char *rel_path = nullptr;
     VNode *root = vfs_resolve_path(string_view(path), &rel_path);
     if (!root) {
@@ -812,6 +826,8 @@ void vfs_resolve_relative_path(const char *cwd, const char *path, char *out)
     }
 
     if (*rel_path == '\0') {
+        if (canonical)
+            kstring::strncpy(canonical, path, 511);
         __sync_fetch_and_add(&root->ref_count, 1);
         return root;
     }
@@ -862,12 +878,82 @@ void vfs_resolve_relative_path(const char *cwd, const char *path, char *out)
                     *err = ENOENT;
                 return nullptr;
             }
+
+            const bool final_component = !next || *next == '\0';
+            if ((next_node->mode & S_IFMT) == S_IFLNK && (!final_component || follow_final)) {
+                char target[256];
+                const int read_result = vfs_readlink_node(next_node, target, sizeof(target));
+                if (read_result != 0) {
+                    vfs_close_vnode(next_node);
+                    if (err)
+                        *err = -read_result;
+                    return nullptr;
+                }
+
+                char resolved[512];
+                if (target[0] == '/') {
+                    kstring::strncpy(resolved, target, 511);
+                    resolved[511] = '\0';
+                } else {
+                    char parent[512];
+                    kstring::strncpy(parent, path, 511);
+                    parent[511] = '\0';
+                    char *slash = kstring::strrchr(parent, '/');
+                    if (slash && slash != parent)
+                        *slash = '\0';
+                    else
+                        kstring::strncpy(parent, "/", 2);
+                    kstring::strncpy(resolved, parent, 511);
+                    resolved[511] = '\0';
+                    if (kstring::strlen(resolved) > 1)
+                        kstring::strncat(resolved, "/", 511 - kstring::strlen(resolved));
+                    kstring::strncat(resolved, target, 511 - kstring::strlen(resolved));
+                }
+                const size_t suffix = next && *next ? 1 + kstring::strlen(next) : 0;
+                if (kstring::strlen(resolved) + suffix >= sizeof(resolved)) {
+                    vfs_close_vnode(next_node);
+                    if (err)
+                        *err = ENAMETOOLONG;
+                    return nullptr;
+                }
+                if (next && *next) {
+                    kstring::strncat(resolved, "/", 511 - kstring::strlen(resolved));
+                    kstring::strncat(resolved, next, 511 - kstring::strlen(resolved));
+                }
+                vfs_close_vnode(next_node);
+                return vfs_lookup_vnode_ex_impl(resolved, err, follow_final, depth + 1, canonical);
+            }
             current = next_node;
         }
         name = next;
     }
 
+    if (canonical)
+        kstring::strncpy(canonical, path, 511);
     return current;
+}
+
+[[nodiscard]] VNode *vfs_lookup_vnode_ex_flags(const char *path, int *err, bool follow_final)
+{
+    return vfs_lookup_vnode_ex_impl(path, err, follow_final, 0, nullptr);
+}
+
+[[nodiscard]] VNode *vfs_lookup_vnode_ex(const char *path, int *err)
+{
+    return vfs_lookup_vnode_ex_flags(path, err, true);
+}
+
+int vfs_realpath(const char *path, char *out)
+{
+    if (!path || !out)
+        return -EFAULT;
+    int err = 0;
+    VNode *node = vfs_lookup_vnode_ex_impl(path, &err, true, 0, out);
+    if (!node)
+        return -err;
+    out[511] = '\0';
+    vfs_close_vnode(node);
+    return 0;
 }
 
 [[nodiscard]] VNode *vfs_lookup_vnode(const char *path)
@@ -1956,7 +2042,7 @@ int vfs_open(const char *path, int flags, mode_t mode)
 
     int err = 0;
     bool created = false;
-    VNode *node = vfs_lookup_vnode_ex(resolved, &err);
+    VNode *node = vfs_lookup_vnode_ex_flags(resolved, &err, (flags & O_NOFOLLOW) == 0);
     if (!node && (flags & O_CREAT)) {
         // Only a missing final component may be created; a permission or
         // not-a-directory failure on the walk is reported as is.
@@ -1969,6 +2055,10 @@ int vfs_open(const char *path, int flags, mode_t mode)
     }
     if (!node)
         return -err;
+    if ((node->mode & S_IFMT) == S_IFLNK) {
+        vfs_close_vnode(node);
+        return -ELOOP;
+    }
     if (!created)
         pc_adopt_file_size(node);
 
@@ -2023,7 +2113,7 @@ int vfs_open(const char *path, int flags, mode_t mode)
     return fd;
 }
 
-int vfs_stat(const char *path, struct stat *out)
+static int vfs_stat_common(const char *path, struct stat *out, bool follow_final)
 {
     if (!out)
         return -EFAULT;
@@ -2033,7 +2123,7 @@ int vfs_stat(const char *path, struct stat *out)
         return -EACCES;
 
     int err = 0;
-    VNode *node = vfs_lookup_vnode_ex(resolved, &err);
+    VNode *node = vfs_lookup_vnode_ex_flags(resolved, &err, follow_final);
     if (!node)
         return -err;
     pc_adopt_file_size(node);
@@ -2042,6 +2132,16 @@ int vfs_stat(const char *path, struct stat *out)
     node->atime = vfs_now();
     vfs_close_vnode(node);
     return 0;
+}
+
+int vfs_stat(const char *path, struct stat *out)
+{
+    return vfs_stat_common(path, out, true);
+}
+
+int vfs_lstat(const char *path, struct stat *out)
+{
+    return vfs_stat_common(path, out, false);
 }
 
 int vfs_statfs(const char *path, struct statfs *out)
@@ -2169,7 +2269,7 @@ int vfs_unlink(const char *path)
         return -EROFS;
 
     int err = 0;
-    VNode *target = vfs_lookup_vnode_ex(resolved, &err);
+    VNode *target = vfs_lookup_vnode_ex_flags(resolved, &err, false);
     if (!target)
         return -err;
     const bool is_dir = target->is_dir;
@@ -2226,7 +2326,7 @@ int vfs_rmdir(const char *path)
         return -EROFS;
 
     int err = 0;
-    VNode *target = vfs_lookup_vnode_ex(resolved, &err);
+    VNode *target = vfs_lookup_vnode_ex_flags(resolved, &err, false);
     if (!target)
         return -err;
 
@@ -2287,7 +2387,7 @@ int vfs_rename(const char *oldpath, const char *newpath)
         return -EROFS;
 
     int err = 0;
-    VNode *src = vfs_lookup_vnode_ex(resolved_old, &err);
+    VNode *src = vfs_lookup_vnode_ex_flags(resolved_old, &err, false);
     if (!src)
         return -err;
     vfs_close_vnode(src);
@@ -2338,6 +2438,108 @@ int vfs_rename(const char *oldpath, const char *newpath)
     vfs_close_vnode(old_parent);
     vfs_close_vnode(new_parent);
     return res;
+}
+
+int vfs_link(const char *oldpath, const char *newpath)
+{
+    if (!oldpath || !newpath)
+        return -EFAULT;
+    char old_resolved[512];
+    char new_resolved[512];
+    vfs_resolve(oldpath, old_resolved);
+    vfs_resolve(newpath, new_resolved);
+    if ((vfs_path_is_storage_guarded(old_resolved) || vfs_path_is_storage_guarded(new_resolved)) &&
+        !storage_writes_allowed())
+        return -EROFS;
+
+    int err = 0;
+    VNode *source = vfs_lookup_vnode_ex(old_resolved, &err);
+    if (!source)
+        return -err;
+    if (source->is_dir) {
+        vfs_close_vnode(source);
+        return -EPERM;
+    }
+    vfs_close_vnode(source);
+
+    char old_parent_path[512];
+    char new_parent_path[512];
+    kstring::strncpy(old_parent_path, old_resolved, 511);
+    kstring::strncpy(new_parent_path, new_resolved, 511);
+    old_parent_path[511] = new_parent_path[511] = '\0';
+    const char *old_lookup = nullptr;
+    const char *new_lookup = nullptr;
+    const char *old_name = nullptr;
+    const char *new_name = nullptr;
+    err = vfs_split_parent(old_parent_path, &old_lookup, &old_name);
+    if (err)
+        return err;
+    err = vfs_split_parent(new_parent_path, &new_lookup, &new_name);
+    if (err)
+        return err;
+
+    VNode *old_parent = vfs_lookup_vnode_ex(old_lookup, &err);
+    if (!old_parent)
+        return -err;
+    VNode *new_parent = vfs_lookup_vnode_ex(new_lookup, &err);
+    if (!new_parent) {
+        vfs_close_vnode(old_parent);
+        return -err;
+    }
+    int result = -EXDEV;
+    if (!old_parent->is_dir || !new_parent->is_dir) {
+        result = -ENOTDIR;
+    } else if (old_parent->ops == new_parent->ops) {
+        if (old_parent->ops->link)
+            result = old_parent->ops->link(old_parent, old_name, new_parent, new_name);
+        else
+            result = -EOPNOTSUPP;
+    }
+    vfs_close_vnode(old_parent);
+    vfs_close_vnode(new_parent);
+    return result;
+}
+
+int vfs_symlink(const char *target, const char *linkpath)
+{
+    if (!target || !linkpath || target[0] == '\0')
+        return -ENOENT;
+    char resolved[512];
+    vfs_resolve(linkpath, resolved);
+    if (vfs_path_is_storage_guarded(resolved) && !storage_writes_allowed())
+        return -EROFS;
+    char parent_path[512];
+    kstring::strncpy(parent_path, resolved, 511);
+    parent_path[511] = '\0';
+    const char *lookup = nullptr;
+    const char *name = nullptr;
+    const int err = vfs_split_parent(parent_path, &lookup, &name);
+    if (err)
+        return err;
+
+    int lookup_error = 0;
+    VNode *parent = vfs_lookup_vnode_ex(lookup, &lookup_error);
+    if (!parent)
+        return -lookup_error;
+    const int result =
+        !parent->is_dir ? -ENOTDIR : (parent->ops->symlink ? parent->ops->symlink(parent, name, target) : -EOPNOTSUPP);
+    vfs_close_vnode(parent);
+    return result;
+}
+
+int vfs_readlink(const char *path, char *out, size_t capacity)
+{
+    if (!path || !out || capacity == 0)
+        return -EFAULT;
+    char resolved[512];
+    vfs_resolve(path, resolved);
+    int err = 0;
+    VNode *node = vfs_lookup_vnode_ex_flags(resolved, &err, false);
+    if (!node)
+        return -err;
+    const int result = vfs_readlink_node(node, out, capacity);
+    vfs_close_vnode(node);
+    return result;
 }
 
 // ---- stored attributes ------------------------------------------------------

@@ -393,7 +393,7 @@ bool cu_copy_entry(const char *source, const char *destination, bool preserve, b
 bool cu_remove_entry(const char *path, bool recursive, bool force, unsigned int depth)
 {
     struct stat info;
-    if (stat(path, &info) != 0) {
+    if (lstat(path, &info) != 0) {
         if (force && errno == ENOENT)
             return true;
         cu_fail(path);

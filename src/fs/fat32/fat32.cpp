@@ -103,6 +103,7 @@ struct DirRecord
     uint16_t write_time;
     uint16_t write_date;
     uint16_t access_date;
+    uint8_t create_time_tenth;
     uint16_t create_time;
     uint16_t create_date;
     uint32_t entry_start_index;
@@ -115,6 +116,11 @@ static constexpr uint8_t FAT_ATTR_SYSTEM = 0x04;
 static constexpr uint8_t FAT_ATTR_VOLUME_ID = 0x08;
 static constexpr uint8_t FAT_ATTR_DIRECTORY = 0x10;
 static constexpr uint8_t FAT_ATTR_ARCHIVE = 0x20;
+// uniOS uses the two reserved FAT attribute bits to describe links. LFN slots
+// are recognized by their exact attribute value, so these bits cannot make a
+// short entry look like part of a long name.
+static constexpr uint8_t FAT_ATTR_HARD_LINK = 0x40;
+static constexpr uint8_t FAT_ATTR_SYMLINK = 0x80;
 static constexpr uint8_t FAT_ATTR_LFN = 0x0F;
 
 // ---- timestamps -------------------------------------------------------------
@@ -792,6 +798,7 @@ static bool dir_scan_record(DirChain *chain, uint32_t *cursor, DirRecord *out)
         out->write_time = entry->wrt_time;
         out->write_date = entry->wrt_date;
         out->access_date = entry->lst_acc_date;
+        out->create_time_tenth = entry->crt_time_tenth;
         out->create_time = entry->crt_time;
         out->create_date = entry->crt_date;
         kstring::memcpy(out->short_name, entry->name, 11);
@@ -944,7 +951,7 @@ static void format_short_name(const char *name, uint32_t suffix, uint8_t out[11]
         return;
     }
 
-    char suffix_buf[8];
+    char suffix_buf[8] = {0};
     kstring::itoa((int)suffix, suffix_buf, 10);
     size_t suffix_len = kstring::strlen(suffix_buf);
     int prefix_len = 8 - 1 - (int)suffix_len;
@@ -1053,6 +1060,16 @@ static int build_dir_entries(DirChain *chain, const char *name, uint8_t attr, ui
     return lfn_count + 1;
 }
 
+static void dir_copy_record_times(FAT32DirEntry *entry, const DirRecord &record)
+{
+    entry->crt_time_tenth = record.create_time_tenth;
+    entry->crt_time = record.create_time;
+    entry->crt_date = record.create_date;
+    entry->lst_acc_date = record.access_date;
+    entry->wrt_time = record.write_time;
+    entry->wrt_date = record.write_date;
+}
+
 static bool dir_find_free_range(DirChain *chain, uint32_t needed_entries, uint32_t *out_index)
 {
     uint32_t run_start = 0;
@@ -1081,9 +1098,240 @@ static bool dir_find_free_range(DirChain *chain, uint32_t needed_entries, uint32
     return true;
 }
 
-static bool dir_update_short_entry(FAT32Filesystem *fs, FAT32Node *node_data,
-                                   void (*mutator)(FAT32DirEntry *entry, void *ctx), void *ctx)
+using FAT32EntryMutator = void (*)(FAT32DirEntry *entry, void *ctx);
+
+struct FAT32HardLink
 {
+    uint32_t dir_cluster;
+    uint32_t entry_index;
+    FAT32DirEntry original;
+};
+
+struct FAT32HardLinkWalk
+{
+    FAT32Filesystem *fs;
+    uint32_t first_cluster;
+    bool collect;
+    FAT32HardLink *links;
+    size_t link_count;
+    size_t link_capacity;
+    uint64_t matches;
+    uint32_t *visited;
+    size_t visited_count;
+    size_t visited_capacity;
+};
+
+static int fat32_walk_append_cluster(uint32_t **items, size_t *count, size_t *capacity, uint32_t cluster)
+{
+    if (*count == *capacity) {
+        size_t new_capacity = *capacity ? *capacity * 2 : 16;
+        if (new_capacity <= *capacity || new_capacity > SIZE_MAX / sizeof(uint32_t))
+            return -ENOMEM;
+        auto *grown = static_cast<uint32_t *>(realloc(*items, new_capacity * sizeof(uint32_t)));
+        if (!grown)
+            return -ENOMEM;
+        *items = grown;
+        *capacity = new_capacity;
+    }
+    (*items)[(*count)++] = cluster;
+    return 0;
+}
+
+static int fat32_walk_append_link(FAT32HardLinkWalk *walk, uint32_t dir_cluster, uint32_t entry_index,
+                                  const FAT32DirEntry *entry)
+{
+    if (!walk->collect)
+        return 0;
+    if (walk->link_count == walk->link_capacity) {
+        size_t new_capacity = walk->link_capacity ? walk->link_capacity * 2 : 8;
+        if (new_capacity <= walk->link_capacity || new_capacity > SIZE_MAX / sizeof(FAT32HardLink))
+            return -ENOMEM;
+        auto *grown = static_cast<FAT32HardLink *>(realloc(walk->links, new_capacity * sizeof(FAT32HardLink)));
+        if (!grown)
+            return -ENOMEM;
+        walk->links = grown;
+        walk->link_capacity = new_capacity;
+    }
+    FAT32HardLink &link = walk->links[walk->link_count++];
+    link.dir_cluster = dir_cluster;
+    link.entry_index = entry_index;
+    link.original = *entry;
+    return 0;
+}
+
+// FAT has no inode table in which a link count or shared metadata can live.
+// Find every marked alias of a first cluster by walking the directory tree.
+// Visited clusters suppress corrupt directory cycles, and both the recursion
+// depth and every allocation are checked. The filesystem lock must be held.
+static int fat32_walk_hard_links(FAT32HardLinkWalk *walk, uint32_t dir_cluster, uint32_t depth)
+{
+    static constexpr uint32_t MAX_DEPTH = 64;
+    if (!fat_cluster_valid(walk->fs, dir_cluster))
+        return -EIO;
+    for (size_t i = 0; i < walk->visited_count; i++) {
+        if (walk->visited[i] == dir_cluster)
+            return 0;
+    }
+    if (depth >= MAX_DEPTH)
+        return -ELOOP;
+
+    int result = fat32_walk_append_cluster(&walk->visited, &walk->visited_count, &walk->visited_capacity, dir_cluster);
+    if (result != 0)
+        return result;
+
+    DirChain chain;
+    if (!dir_chain_load(walk->fs, dir_cluster, &chain))
+        return -EIO;
+
+    uint32_t *children = nullptr;
+    size_t child_count = 0;
+    size_t child_capacity = 0;
+    uint32_t cursor = 0;
+    DirRecord record = {};
+    result = 0;
+    while (dir_scan_record(&chain, &cursor, &record)) {
+        if (record.is_dir) {
+            if (kstring::strcmp(record.name, ".") != 0 && kstring::strcmp(record.name, "..") != 0) {
+                result = fat32_walk_append_cluster(&children, &child_count, &child_capacity, record.cluster);
+                if (result != 0)
+                    break;
+            }
+            continue;
+        }
+
+        if ((record.attr & (FAT_ATTR_HARD_LINK | FAT_ATTR_SYMLINK)) != FAT_ATTR_HARD_LINK ||
+            record.cluster != walk->first_cluster) {
+            continue;
+        }
+        if (walk->matches == UINT64_MAX) {
+            result = -EIO;
+            break;
+        }
+        walk->matches++;
+        const uint32_t entry_index = record.entry_start_index + record.entry_count - 1;
+        const FAT32DirEntry *entry = dir_chain_entry(&chain, entry_index);
+        if (!entry) {
+            result = -EIO;
+            break;
+        }
+        result = fat32_walk_append_link(walk, dir_cluster, entry_index, entry);
+        if (result != 0)
+            break;
+    }
+    dir_chain_free(&chain);
+
+    for (size_t i = 0; result == 0 && i < child_count; i++)
+        result = fat32_walk_hard_links(walk, children[i], depth + 1);
+    free(children);
+    return result;
+}
+
+static void fat32_hard_link_walk_free(FAT32HardLinkWalk *walk)
+{
+    free(walk->links);
+    free(walk->visited);
+    walk->links = nullptr;
+    walk->visited = nullptr;
+    walk->link_count = walk->link_capacity = 0;
+    walk->visited_count = walk->visited_capacity = 0;
+}
+
+static int fat32_find_hard_links(FAT32Filesystem *fs, uint32_t first_cluster, bool collect, FAT32HardLinkWalk *walk)
+{
+    *walk = {};
+    walk->fs = fs;
+    walk->first_cluster = first_cluster;
+    walk->collect = collect;
+    if (!fat_cluster_valid(fs, first_cluster))
+        return -EIO;
+    const int result = fat32_walk_hard_links(walk, fs->root_dir_cluster, 0);
+    if (result != 0)
+        fat32_hard_link_walk_free(walk);
+    return result;
+}
+
+static bool fat32_mutate_link_group(FAT32Filesystem *fs, const FAT32HardLink *links, size_t first, size_t end,
+                                    FAT32EntryMutator mutator, void *ctx, bool restore)
+{
+    DirChain chain;
+    if (!dir_chain_load(fs, links[first].dir_cluster, &chain))
+        return false;
+    bool ok = true;
+    for (size_t i = first; i < end; i++) {
+        FAT32DirEntry *entry = dir_chain_entry(&chain, links[i].entry_index);
+        if (!entry) {
+            ok = false;
+            break;
+        }
+        if (restore)
+            *entry = links[i].original;
+        else
+            mutator(entry, ctx);
+    }
+    if (ok)
+        ok = dir_chain_save(&chain);
+    dir_chain_free(&chain);
+    return ok;
+}
+
+static bool fat32_restore_link_groups(FAT32Filesystem *fs, const FAT32HardLink *links, size_t count)
+{
+    bool ok = true;
+    size_t first = 0;
+    while (first < count) {
+        size_t end = first + 1;
+        while (end < count && links[end].dir_cluster == links[first].dir_cluster)
+            end++;
+        if (!fat32_mutate_link_group(fs, links, first, end, nullptr, nullptr, true))
+            ok = false;
+        first = end;
+    }
+    return ok;
+}
+
+static bool fat32_update_hard_link_entries(FAT32Filesystem *fs, const FAT32Node *node_data, uint32_t first_cluster,
+                                           FAT32EntryMutator mutator, void *ctx)
+{
+    FAT32HardLinkWalk walk;
+    if (fat32_find_hard_links(fs, first_cluster, true, &walk) != 0)
+        return false;
+
+    bool found_source = false;
+    for (size_t i = 0; i < walk.link_count; i++) {
+        if (walk.links[i].dir_cluster == node_data->dir_cluster &&
+            walk.links[i].entry_index == node_data->entry_start_index + node_data->entry_count - 1) {
+            found_source = true;
+            break;
+        }
+    }
+    if (!found_source) {
+        fat32_hard_link_walk_free(&walk);
+        return false;
+    }
+
+    size_t first = 0;
+    while (first < walk.link_count) {
+        size_t end = first + 1;
+        while (end < walk.link_count && walk.links[end].dir_cluster == walk.links[first].dir_cluster)
+            end++;
+        if (!fat32_mutate_link_group(fs, walk.links, first, end, mutator, ctx, false)) {
+            // A short-directory write can fail after another alias was saved.
+            // Restore every attempted alias, including the failing group, so a
+            // transient error cannot leave different sizes or times on disk.
+            fat32_restore_link_groups(fs, walk.links, end);
+            fat32_hard_link_walk_free(&walk);
+            return false;
+        }
+        first = end;
+    }
+    fat32_hard_link_walk_free(&walk);
+    return true;
+}
+
+static bool dir_update_short_entry(FAT32Filesystem *fs, FAT32Node *node_data, FAT32EntryMutator mutator, void *ctx)
+{
+    if (!fs || !node_data || !mutator || node_data->entry_count == 0)
+        return false;
     DirChain chain;
     if (!dir_chain_load(fs, node_data->dir_cluster, &chain))
         return false;
@@ -1092,10 +1340,55 @@ static bool dir_update_short_entry(FAT32Filesystem *fs, FAT32Node *node_data,
         dir_chain_free(&chain);
         return false;
     }
+
+    const uint8_t attr = entry->attr;
+    const uint32_t first_cluster = dir_record_cluster(entry);
+    if ((attr & FAT_ATTR_DIRECTORY) == 0 && (attr & (FAT_ATTR_HARD_LINK | FAT_ATTR_SYMLINK)) == FAT_ATTR_HARD_LINK) {
+        dir_chain_free(&chain);
+        // Zero is not an identity: every hard-linked file, including an empty
+        // one, must have storage before this path can update its aliases.
+        return first_cluster != 0 && fat32_update_hard_link_entries(fs, node_data, first_cluster, mutator, ctx);
+    }
+
     mutator(entry, ctx);
-    bool ok = dir_chain_save(&chain);
+    const bool ok = dir_chain_save(&chain);
     dir_chain_free(&chain);
     return ok;
+}
+
+static int fat32_read_node_entry(FAT32Filesystem *fs, const FAT32Node *node_data, FAT32DirEntry *out)
+{
+    if (!fs || !node_data || !out || node_data->entry_count == 0)
+        return -EIO;
+    DirChain chain;
+    if (!dir_chain_load(fs, node_data->dir_cluster, &chain))
+        return -EIO;
+    const FAT32DirEntry *entry = dir_chain_entry(&chain, node_data->entry_start_index + node_data->entry_count - 1);
+    if (entry)
+        *out = *entry;
+    dir_chain_free(&chain);
+    return entry ? 0 : -EIO;
+}
+
+// An already-open empty file can gain its first cluster when another path
+// links to it. Adopt that on-disk identity before a subsequent write or resize
+// instead of allocating a replacement chain and orphaning the linked one.
+static int fat32_adopt_file_storage(VNode *node, FAT32Node *node_data)
+{
+    if (node->inode_id != 0)
+        return 0;
+    FAT32DirEntry entry;
+    const int result = fat32_read_node_entry(node_data->fs, node_data, &entry);
+    if (result != 0)
+        return result;
+    const uint32_t cluster = dir_record_cluster(&entry);
+    if (cluster == 0)
+        return 0;
+    if (!fat_cluster_valid(node_data->fs, cluster))
+        return -EIO;
+    node->inode_id = cluster;
+    node->size = entry.size;
+    return 0;
 }
 
 static void set_entry_size(FAT32DirEntry *entry, void *ctx)
@@ -1331,6 +1624,19 @@ static int fat32_truncate_shrink(VNode *node, FAT32Node *node_data, const FAT32F
     const uint32_t old_first = static_cast<uint32_t>(node->inode_id);
     const uint32_t old_size = static_cast<uint32_t>(node->size);
 
+    // A hard-linked empty file still needs a nonzero identity shared by every
+    // alias. Keep one allocated cluster when shrinking it to zero; ordinary
+    // empty files retain the usual FAT representation of cluster zero.
+    bool keep_first = false;
+    if (size == 0 && chain.count != 0) {
+        FAT32DirEntry entry;
+        const int attr_result = fat32_read_node_entry(fs, node_data, &entry);
+        if (attr_result != 0)
+            return attr_result;
+        keep_first = (entry.attr & FAT_ATTR_DIRECTORY) == 0 &&
+                     (entry.attr & (FAT_ATTR_HARD_LINK | FAT_ATTR_SYMLINK)) == FAT_ATTR_HARD_LINK;
+    }
+
     // A zero-first-cluster file is the FAT32 representation of an unallocated
     // file. Treat any nonzero logical size as an all-zero sparse prefix: a
     // shrink changes only its directory size and cannot free storage.
@@ -1345,7 +1651,7 @@ static int fat32_truncate_shrink(VNode *node, FAT32Node *node_data, const FAT32F
     }
 
     const uint32_t cluster_size = fs->bytes_per_sector * fs->sectors_per_cluster;
-    const uint32_t new_count = static_cast<uint32_t>(size / cluster_size + (size % cluster_size != 0));
+    const uint32_t new_count = keep_first ? 1 : static_cast<uint32_t>(size / cluster_size + (size % cluster_size != 0));
     const uint32_t tail_offset = static_cast<uint32_t>(size % cluster_size);
     uint8_t *tail_original = nullptr;
     uint8_t *tail_zeroed = nullptr;
@@ -1471,6 +1777,11 @@ static int fat32_vfs_truncate(VNode *node, uint64_t size)
     spinlock_acquire(&fs->lock);
     node_data->read_cluster_index = UINT64_MAX;
     node_data->read_cluster = 0;
+    const int storage_result = fat32_adopt_file_storage(node, node_data);
+    if (storage_result != 0) {
+        spinlock_release(&fs->lock);
+        return storage_result;
+    }
     if (size == node->size) {
         spinlock_release(&fs->lock);
         return 0;
@@ -1693,6 +2004,10 @@ static int64_t fat32_vfs_write(VNode *node, const void *buf, uint64_t size, uint
     node_data->read_cluster = 0;
     const uint32_t sector_size = fs->bytes_per_sector;
     const uint32_t cluster_size = sector_size * fs->sectors_per_cluster;
+    if (fat32_adopt_file_storage(node, node_data) != 0) {
+        spinlock_release(&fs->lock);
+        return -1;
+    }
     uint32_t cluster = (uint32_t)node->inode_id;
 
     if (cluster == 0) {
@@ -1848,6 +2163,9 @@ static int fat32_vfs_create(VNode *dir, const char *name);
 static int fat32_vfs_mkdir(VNode *dir, const char *name, mode_t mode);
 static int fat32_vfs_unlink(VNode *dir, const char *name);
 static int fat32_vfs_rename(VNode *old_dir, const char *old_name, VNode *new_dir, const char *new_name);
+static int fat32_vfs_link(VNode *old_dir, const char *old_name, VNode *new_dir, const char *new_name);
+static int fat32_vfs_symlink(VNode *dir, const char *name, const char *target);
+static int fat32_vfs_readlink(VNode *node, char *out, size_t capacity);
 
 } // namespace
 
@@ -1867,6 +2185,9 @@ VNodeOps fat32_file_ops = {.read = fat32_vfs_read,
                            .mkdir = nullptr,
                            .unlink = nullptr,
                            .rename = nullptr,
+                           .link = nullptr,
+                           .symlink = nullptr,
+                           .readlink = fat32_vfs_readlink,
                            .truncate = fat32_vfs_truncate,
                            .setattr = fat32_vfs_setattr,
                            .sync = fat32_vfs_sync,
@@ -1882,6 +2203,9 @@ VNodeOps fat32_dir_ops = {.read = nullptr,
                           .mkdir = fat32_vfs_mkdir,
                           .unlink = fat32_vfs_unlink,
                           .rename = fat32_vfs_rename,
+                          .link = fat32_vfs_link,
+                          .symlink = fat32_vfs_symlink,
+                          .readlink = nullptr,
                           .truncate = nullptr,
                           .setattr = fat32_vfs_setattr,
                           .sync = fat32_vfs_sync,
@@ -1891,6 +2215,24 @@ namespace {
 
 static VNode *make_vnode_from_record(FAT32Filesystem *fs, uint32_t dir_cluster, const DirRecord &record)
 {
+    const bool is_symlink = !record.is_dir && (record.attr & FAT_ATTR_SYMLINK) != 0;
+    const bool is_hard_link = !record.is_dir && !is_symlink && (record.attr & FAT_ATTR_HARD_LINK) != 0;
+    uint64_t nlink = 1;
+    if (is_hard_link) {
+        FAT32HardLinkWalk walk;
+        const uint64_t flags = spinlock_acquire_irqsave(&fs->lock);
+        const int walk_result = fat32_find_hard_links(fs, record.cluster, false, &walk);
+        if (walk_result == 0) {
+            nlink = walk.matches;
+            fat32_hard_link_walk_free(&walk);
+        }
+        spinlock_release_irqrestore(&fs->lock, flags);
+        // Zero cannot distinguish hard-linked empty files, and a lookup must
+        // not invent a link count when part of the directory tree is unreadable.
+        if (walk_result != 0 || nlink == 0)
+            return nullptr;
+    }
+
     auto *node_data = static_cast<FAT32Node *>(malloc(sizeof(FAT32Node)));
     if (!node_data)
         return nullptr;
@@ -1904,16 +2246,20 @@ static VNode *make_vnode_from_record(FAT32Filesystem *fs, uint32_t dir_cluster, 
     VNode *node = vfs_create_vnode(record.cluster, record.size, record.is_dir,
                                    record.is_dir ? &fat32_dir_ops : &fat32_file_ops, node_data);
     // FAT has no mode bits: everything is executable, and the read-only
-    // attribute clears the write bits.
+    // attribute clears the write bits. Link type bits come from the reserved
+    // attributes rather than from the contents of the target file.
     if (node) {
-        const uint32_t type = record.is_dir ? S_IFDIR : S_IFREG;
+        const uint32_t type = record.is_dir ? S_IFDIR : (is_symlink ? S_IFLNK : S_IFREG);
         node->mode = type | ((record.attr & FAT_ATTR_READ_ONLY) != 0 ? 0555 : 0755);
+        node->nlink = nlink;
         node->mtime = fat_decode_datetime(record.write_date, record.write_time);
         node->atime = fat_decode_date(record.access_date);
         node->ctime = fat_decode_datetime(record.create_date, record.create_time);
         // FAT leaves the access date empty more often than not.
         if (node->atime == 0)
             node->atime = node->mtime;
+    } else {
+        free(node_data);
     }
     return node;
 }
@@ -1961,7 +2307,7 @@ static int fat32_vfs_getdent(VNode *node, uint64_t index, VfsDirent *out)
     while (dir_scan_record(&chain, &cursor, &record)) {
         if (current++ == index) {
             out->ino = record.cluster;
-            out->type = record.is_dir ? DT_DIR : DT_REG;
+            out->type = record.is_dir ? DT_DIR : ((record.attr & FAT_ATTR_SYMLINK) != 0 ? DT_LNK : DT_REG);
             kstring::strncpy(out->name, record.name, sizeof(out->name) - 1);
             out->name[sizeof(out->name) - 1] = '\0';
             result = 0;
@@ -2165,6 +2511,23 @@ static int fat32_vfs_unlink(VNode *dir, const char *name)
         return -1;
     }
 
+    const bool is_hard_link =
+        !record.is_dir && (record.attr & FAT_ATTR_SYMLINK) == 0 && (record.attr & FAT_ATTR_HARD_LINK) != 0;
+    uint64_t link_count = 1;
+    if (is_hard_link) {
+        FAT32HardLinkWalk walk;
+        const int walk_result = fat32_find_hard_links(fs, record.cluster, false, &walk);
+        if (walk_result == 0) {
+            link_count = walk.matches;
+            fat32_hard_link_walk_free(&walk);
+        }
+        if (walk_result != 0 || link_count == 0) {
+            dir_chain_free(&chain);
+            spinlock_release(&fs->lock);
+            return -1;
+        }
+    }
+
     if (!dir_mark_deleted(&chain, record.entry_start_index, record.entry_count)) {
         dir_chain_free(&chain);
         spinlock_release(&fs->lock);
@@ -2177,7 +2540,9 @@ static int fat32_vfs_unlink(VNode *dir, const char *name)
         return -1;
     }
 
-    if (record.cluster >= 2)
+    // Removing one of several names only removes that directory entry. The
+    // last marked alias owns the shared chain and releases it.
+    if ((!is_hard_link || link_count == 1) && record.cluster >= 2)
         fat32_free_chain(fs, record.cluster);
     spinlock_release(&fs->lock);
     return 0;
@@ -2246,6 +2611,10 @@ static int fat32_vfs_rename(VNode *old_dir, const char *old_name, VNode *new_dir
         FAT32DirEntry entries[21];
         int entry_count =
             build_dir_entries(&old_chain, new_name, record.attr, record.cluster, record.size, entries, 21);
+        if (entry_count > 0 && !record.is_dir && (record.attr & FAT_ATTR_SYMLINK) == 0 &&
+            (record.attr & FAT_ATTR_HARD_LINK) != 0) {
+            dir_copy_record_times(&entries[entry_count - 1], record);
+        }
         if (entry_count <= 0) {
             dir_chain_free(&old_chain);
             spinlock_release(&fs->lock);
@@ -2287,6 +2656,10 @@ static int fat32_vfs_rename(VNode *old_dir, const char *old_name, VNode *new_dir
 
     FAT32DirEntry entries[21];
     int entry_count = build_dir_entries(&new_chain, new_name, record.attr, record.cluster, record.size, entries, 21);
+    if (entry_count > 0 && !record.is_dir && (record.attr & FAT_ATTR_SYMLINK) == 0 &&
+        (record.attr & FAT_ATTR_HARD_LINK) != 0) {
+        dir_copy_record_times(&entries[entry_count - 1], record);
+    }
     if (entry_count <= 0) {
         dir_chain_free(&old_chain);
         dir_chain_free(&new_chain);
@@ -2333,6 +2706,365 @@ static int fat32_vfs_rename(VNode *old_dir, const char *old_name, VNode *new_dir
     if (record.is_dir)
         update_directory_parent(fs, record.cluster, (uint32_t)new_dir->inode_id);
     spinlock_release(&fs->lock);
+    return 0;
+}
+
+static int fat32_vfs_link(VNode *old_dir, const char *old_name, VNode *new_dir, const char *new_name)
+{
+    if (!old_dir || !new_dir || !old_name || !new_name || old_name[0] == '\0' || new_name[0] == '\0')
+        return -EINVAL;
+    if (!old_dir->is_dir || !new_dir->is_dir)
+        return -ENOTDIR;
+    auto *old_data = static_cast<FAT32Node *>(old_dir->fs_data);
+    auto *new_data = static_cast<FAT32Node *>(new_dir->fs_data);
+    if (!old_data || !new_data || !old_data->fs || !new_data->fs)
+        return -EIO;
+    if (old_data->fs != new_data->fs)
+        return -EXDEV;
+    FAT32Filesystem *fs = old_data->fs;
+
+    spinlock_acquire(&fs->lock);
+    DirChain old_chain = {};
+    DirChain new_chain = {};
+    bool old_loaded = false;
+    bool new_loaded = false;
+    bool same_directory = false;
+    bool source_changed = false;
+    bool source_committed = false;
+    bool destination_save_attempted = false;
+    DirRecord record = {};
+    FAT32DirEntry source_original = {};
+    FAT32DirEntry entries[21];
+    uint32_t allocated_cluster = 0;
+    uint32_t source_index = 0;
+    int result = 0;
+
+    do {
+        if (!dir_chain_load(fs, static_cast<uint32_t>(old_dir->inode_id), &old_chain)) {
+            result = -EIO;
+            break;
+        }
+        old_loaded = true;
+        if (!dir_find_record(&old_chain, old_name, &record)) {
+            result = -ENOENT;
+            break;
+        }
+        if (record.is_dir || (record.attr & FAT_ATTR_DIRECTORY) != 0) {
+            result = -EPERM;
+            break;
+        }
+        if ((record.attr & FAT_ATTR_SYMLINK) != 0) {
+            result = -EPERM;
+            break;
+        }
+        if (record.cluster != 0 && !fat_cluster_valid(fs, record.cluster)) {
+            result = -EIO;
+            break;
+        }
+
+        same_directory = old_dir->inode_id == new_dir->inode_id;
+        DirChain *destination = &old_chain;
+        if (!same_directory) {
+            if (!dir_chain_load(fs, static_cast<uint32_t>(new_dir->inode_id), &new_chain)) {
+                result = -EIO;
+                break;
+            }
+            new_loaded = true;
+            destination = &new_chain;
+        }
+        if (dir_find_record(destination, new_name, nullptr)) {
+            result = -EEXIST;
+            break;
+        }
+
+        source_index = record.entry_start_index + record.entry_count - 1;
+        FAT32DirEntry *source = dir_chain_entry(&old_chain, source_index);
+        if (!source) {
+            result = -EIO;
+            break;
+        }
+        source_original = *source;
+        if ((record.attr & FAT_ATTR_HARD_LINK) == 0) {
+            source_changed = true;
+            if (record.cluster == 0) {
+                result = fat32_allocate_cluster_checked(fs, 0, &allocated_cluster);
+                if (result != 0)
+                    break;
+                record.cluster = allocated_cluster;
+            }
+            source = dir_chain_entry(&old_chain, source_index);
+            if (!source) {
+                result = -EIO;
+                break;
+            }
+            source->attr |= FAT_ATTR_HARD_LINK;
+            source->cluster_low = static_cast<uint16_t>(record.cluster & 0xFFFF);
+            source->cluster_high = static_cast<uint16_t>((record.cluster >> 16) & 0xFFFF);
+            if (!dir_chain_save(&old_chain)) {
+                source = dir_chain_entry(&old_chain, source_index);
+                if (source) {
+                    *source = source_original;
+                    if (dir_chain_save(&old_chain) && allocated_cluster != 0) {
+                        fat32_free_chain(fs, allocated_cluster);
+                        allocated_cluster = 0;
+                    }
+                }
+                result = -EIO;
+                break;
+            }
+            source_committed = true;
+            record.attr |= FAT_ATTR_HARD_LINK;
+        } else if (record.cluster == 0) {
+            // Alias scans deliberately reject inode zero; never propagate a
+            // malformed pre-existing hard link to another directory.
+            result = -EIO;
+            break;
+        }
+
+        const int entry_count =
+            build_dir_entries(destination, new_name, record.attr, record.cluster, record.size, entries, 21);
+        if (entry_count <= 0) {
+            result = -EINVAL;
+            break;
+        }
+        // All names of one file carry the same creation, access and
+        // modification timestamps, not the time at which this alias was made.
+        dir_copy_record_times(&entries[entry_count - 1], record);
+
+        uint32_t start = 0;
+        if (!dir_find_free_range(destination, static_cast<uint32_t>(entry_count), &start)) {
+            result = -ENOSPC;
+            break;
+        }
+        bool slots_ok = true;
+        for (int i = 0; i < entry_count; i++) {
+            FAT32DirEntry *slot = dir_chain_entry(destination, start + static_cast<uint32_t>(i));
+            if (!slot) {
+                slots_ok = false;
+                break;
+            }
+            *slot = entries[i];
+        }
+        if (!slots_ok) {
+            result = -EIO;
+            break;
+        }
+
+        destination_save_attempted = true;
+        if (!dir_chain_save(destination)) {
+            // The device may have accepted part of the new alias. Keep the
+            // source marked (and its newly allocated cluster, if any), so even
+            // that uncertain outcome cannot leave an unmarked shared owner.
+            result = -EIO;
+            break;
+        }
+    } while (false);
+
+    if (result != 0 && source_changed && source_committed && !destination_save_attempted) {
+        // No destination write was attempted, so restoring the source cannot
+        // strand a visible alias. Only release an allocated empty-file cluster
+        // after that restoration itself reaches the device.
+        FAT32DirEntry *source = dir_chain_entry(&old_chain, source_index);
+        if (source) {
+            *source = source_original;
+            if (dir_chain_save(&old_chain) && allocated_cluster != 0) {
+                fat32_free_chain(fs, allocated_cluster);
+                allocated_cluster = 0;
+            }
+        }
+    }
+
+    if (old_loaded)
+        dir_chain_free(&old_chain);
+    if (new_loaded)
+        dir_chain_free(&new_chain);
+    spinlock_release(&fs->lock);
+    return result;
+}
+
+// Write a new, unreachable chain containing exactly the target bytes. The
+// caller publishes its directory entry only after this succeeds.
+static int fat32_store_symlink_target(FAT32Filesystem *fs, const char *target, size_t target_len, uint32_t *out_first)
+{
+    *out_first = 0;
+    const uint32_t cluster_size = fs->bytes_per_sector * fs->sectors_per_cluster;
+    const uint32_t needed = static_cast<uint32_t>(target_len / cluster_size + (target_len % cluster_size != 0));
+    auto *buffer = static_cast<uint8_t *>(malloc(cluster_size));
+    if (!buffer)
+        return -ENOMEM;
+
+    uint32_t first = 0;
+    uint32_t last = 0;
+    int result = 0;
+    for (uint32_t i = 0; i < needed; i++) {
+        uint32_t cluster = 0;
+        result = fat32_allocate_cluster_checked(fs, last, &cluster);
+        if (result != 0)
+            break;
+        if (first == 0)
+            first = cluster;
+        last = cluster;
+    }
+
+    size_t offset = 0;
+    uint32_t cluster = first;
+    while (result == 0 && offset < target_len) {
+        size_t chunk = target_len - offset;
+        if (chunk > cluster_size)
+            chunk = cluster_size;
+        kstring::zero_memory(buffer, cluster_size);
+        kstring::memcpy(buffer, target + offset, chunk);
+        if (fs->dev->write_blocks(fs->dev, cluster_to_lba(fs, cluster), fs->sectors_per_cluster, buffer) !=
+            fs->sectors_per_cluster) {
+            result = -EIO;
+            break;
+        }
+        offset += chunk;
+        if (offset < target_len) {
+            uint32_t next = 0;
+            result = fat32_read_entry(fs, cluster, &next);
+            if (result != 0 || !fat_cluster_valid(fs, next)) {
+                result = result != 0 ? result : -EIO;
+                break;
+            }
+            cluster = next;
+        }
+    }
+    free(buffer);
+
+    if (result != 0) {
+        if (first != 0)
+            fat32_free_chain(fs, first);
+        return result;
+    }
+    *out_first = first;
+    return 0;
+}
+
+static int fat32_vfs_symlink(VNode *dir, const char *name, const char *target)
+{
+    if (!dir || !name || !target || name[0] == '\0')
+        return -EINVAL;
+    if (!dir->is_dir)
+        return -ENOTDIR;
+    if (target[0] == '\0')
+        return -ENOENT;
+    auto *dir_data = static_cast<FAT32Node *>(dir->fs_data);
+    if (!dir_data || !dir_data->fs)
+        return -EIO;
+    FAT32Filesystem *fs = dir_data->fs;
+    const size_t target_len = kstring::strlen(target);
+    if (target_len > UINT32_MAX)
+        return -EFBIG;
+
+    spinlock_acquire(&fs->lock);
+    DirChain chain = {};
+    bool loaded = false;
+    FAT32DirEntry entries[21];
+    FAT32DirEntry previous[21];
+    uint32_t first_cluster = 0;
+    int result = 0;
+
+    do {
+        if (!dir_chain_load(fs, static_cast<uint32_t>(dir->inode_id), &chain)) {
+            result = -EIO;
+            break;
+        }
+        loaded = true;
+        if (dir_find_record(&chain, name, nullptr)) {
+            result = -EEXIST;
+            break;
+        }
+
+        const int entry_count = build_dir_entries(&chain, name, FAT_ATTR_ARCHIVE | FAT_ATTR_SYMLINK, 0,
+                                                  static_cast<uint32_t>(target_len), entries, 21);
+        if (entry_count <= 0) {
+            result = -EINVAL;
+            break;
+        }
+        uint32_t start = 0;
+        if (!dir_find_free_range(&chain, static_cast<uint32_t>(entry_count), &start)) {
+            result = -ENOSPC;
+            break;
+        }
+        for (int i = 0; i < entry_count; i++) {
+            const FAT32DirEntry *slot = dir_chain_entry(&chain, start + static_cast<uint32_t>(i));
+            if (!slot) {
+                result = -EIO;
+                break;
+            }
+            previous[i] = *slot;
+        }
+        if (result != 0)
+            break;
+
+        result = fat32_store_symlink_target(fs, target, target_len, &first_cluster);
+        if (result != 0)
+            break;
+        entries[entry_count - 1].cluster_low = static_cast<uint16_t>(first_cluster & 0xFFFF);
+        entries[entry_count - 1].cluster_high = static_cast<uint16_t>((first_cluster >> 16) & 0xFFFF);
+        for (int i = 0; i < entry_count; i++) {
+            FAT32DirEntry *slot = dir_chain_entry(&chain, start + static_cast<uint32_t>(i));
+            if (!slot) {
+                result = -EIO;
+                break;
+            }
+            *slot = entries[i];
+        }
+        if (result != 0) {
+            fat32_free_chain(fs, first_cluster);
+            first_cluster = 0;
+            break;
+        }
+
+        if (!dir_chain_save(&chain)) {
+            // Restore the old free/deleted slots before releasing the target
+            // chain. If the rollback itself fails, retain the chain because a
+            // partially written symlink may already refer to it.
+            for (int i = 0; i < entry_count; i++) {
+                FAT32DirEntry *slot = dir_chain_entry(&chain, start + static_cast<uint32_t>(i));
+                if (slot)
+                    *slot = previous[i];
+            }
+            if (dir_chain_save(&chain)) {
+                fat32_free_chain(fs, first_cluster);
+                first_cluster = 0;
+            }
+            result = -EIO;
+            break;
+        }
+    } while (false);
+
+    if (loaded)
+        dir_chain_free(&chain);
+    spinlock_release(&fs->lock);
+    return result;
+}
+
+static int fat32_vfs_readlink(VNode *node, char *out, size_t capacity)
+{
+    if (!node || !out || capacity == 0)
+        return -EINVAL;
+    out[0] = '\0';
+    if ((node->mode & S_IFMT) != S_IFLNK)
+        return -EINVAL;
+    auto *node_data = static_cast<FAT32Node *>(node->fs_data);
+    if (!node_data || !node_data->fs || node->size > UINT32_MAX)
+        return -EIO;
+    const size_t length = static_cast<size_t>(node->size);
+    if (length >= capacity)
+        return -ENAMETOOLONG;
+    if (length == 0)
+        return 0;
+    if (node->inode_id == 0)
+        return -EIO;
+
+    const int64_t read = fat32_vfs_read(node, out, length, 0, nullptr);
+    if (read != static_cast<int64_t>(length)) {
+        out[0] = '\0';
+        return -EIO;
+    }
+    out[length] = '\0';
     return 0;
 }
 
@@ -2477,9 +3209,9 @@ bool fat32_vnodes_same_file(const VNode *a, const VNode *b)
         a_data->entry_count == b_data->entry_count) {
         return true;
     }
-    // Rename can change the directory coordinates of a newer lookup. FAT has
-    // no hard links, so a shared nonzero first cluster still identifies the
-    // same underlying file across that change.
+    // Rename can change the directory coordinates of a newer lookup. A shared
+    // nonzero first cluster identifies the same storage across that change and
+    // across every hard-linked name. Empty hard links retain a cluster too.
     return a->inode_id != 0 && a->inode_id == b->inode_id;
 }
 

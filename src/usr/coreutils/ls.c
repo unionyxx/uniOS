@@ -28,6 +28,7 @@ typedef struct
 typedef struct
 {
     char name[256];
+    char link_target[256];
     struct stat info;
 } LsEntry;
 
@@ -74,7 +75,7 @@ static void mode_text(mode_t mode, char text[11])
     text[10] = '\0';
 }
 
-static void append_name(LsEntries *entries, const char *name, const struct stat *info)
+static void append_name(LsEntries *entries, const char *name, const char *full_path, const struct stat *info)
 {
     if (entries->count == entries->capacity) {
         const size_t capacity = entries->capacity ? entries->capacity * 2 : 32;
@@ -92,6 +93,9 @@ static void append_name(LsEntries *entries, const char *name, const struct stat 
     }
     LsEntry *entry = &entries->items[entries->count++];
     strlcpy(entry->name, name, sizeof(entry->name));
+    entry->link_target[0] = '\0';
+    if (S_ISLNK(info->st_mode))
+        readlink(full_path, entry->link_target, sizeof(entry->link_target));
     entry->info = *info;
 }
 
@@ -169,18 +173,25 @@ static void append_entry(LsEntries *entries, const LsEntry *entry)
         append_long(entries, entry);
     cu_buf_puts(&entries->out, entry->name);
     append_indicator(entries, entry);
+    if (g_options.long_format && S_ISLNK(entry->info.st_mode)) {
+        cu_buf_puts(&entries->out, " -> ");
+        cu_buf_puts(&entries->out, entry->link_target);
+    }
     cu_buf_putc(&entries->out, '\n');
 }
 
 static bool list_file(const char *path, LsEntries *entries)
 {
     struct stat info;
-    if (stat(path, &info) != 0) {
+    if (lstat(path, &info) != 0) {
         cu_fail(path);
         return false;
     }
     LsEntry entry;
     strlcpy(entry.name, path, sizeof(entry.name));
+    entry.link_target[0] = '\0';
+    if (S_ISLNK(info.st_mode))
+        readlink(path, entry.link_target, sizeof(entry.link_target));
     entry.info = info;
     append_entry(entries, &entry);
     return true;
@@ -197,10 +208,10 @@ static bool list_directory(const char *path, LsEntries *entries)
     if (g_options.all) {
         struct stat info;
         if (stat(path, &info) == 0)
-            append_name(entries, ".", &info);
+            append_name(entries, ".", path, &info);
         char parent[CU_PATH_MAX];
         if (cu_path_join(parent, sizeof(parent), path, "..") && stat(parent, &info) == 0)
-            append_name(entries, "..", &info);
+            append_name(entries, "..", parent, &info);
     }
     for (;;) {
         errno = 0;
@@ -225,12 +236,12 @@ static bool list_directory(const char *path, LsEntries *entries)
             continue;
         }
         struct stat info;
-        if (stat(full, &info) != 0) {
+        if (lstat(full, &info) != 0) {
             cu_fail(full);
             ok = false;
             continue;
         }
-        append_name(entries, entry->d_name, &info);
+        append_name(entries, entry->d_name, full, &info);
     }
     if (closedir(dir) != 0) {
         cu_fail(path);

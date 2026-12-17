@@ -5,10 +5,14 @@ The virtual filesystem switch lives in `src/fs/vfs.cpp`. Device files live in de
 ## Core Objects
 
 - `VNode`: inode id, size, uid, mode, is_dir, ops table, filesystem data, and a volatile refcount.
-- `VNodeOps`: read, write, readdir, poll, ioctl, lookup, create, mkdir, unlink, rename, truncate, sync, close, create_socket.
+- `VNodeOps`: read, write, readdir, poll, ioctl, lookup, create, mkdir, unlink, rename, link, symlink, readlink, truncate, sync, close, create_socket.
 - `Mount`: path (63 chars plus NUL), root vnode, flags, linked list. Mount lookup picks the **longest matching path prefix**. Multiple mount entries may reference a directory vnode alias, as `/Users` does for `/data/Users`; an alias is not another filesystem instance or volume registration.
 
 Path resolution merges relative paths against the process cwd, normalizes `.`/`..` (up to 256 segments), and walks segments through `ops->lookup` with refcounting at each hop.
+
+## Links
+
+`stat` and ordinary `open` follow symbolic links, including intermediate components, with relative targets resolved against the link's parent and a depth limit of eight. `lstat` and `readlink` stop at the final link. Unlink and rename also operate on the link itself rather than its target. `vfs_realpath` exposes the resolved physical path used by `getcwd`, while `pwd -L` can retain a logical `$PWD`. Hard links require one filesystem and a non-directory source; they share identity and data rather than copying.
 
 ## Permissions
 

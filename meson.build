@@ -302,6 +302,7 @@ libc = static_library(
     'src/usr/libc/errno.c',
     'src/usr/libc/fileattrs.c',
     'src/usr/libc/statfs.c',
+    'src/usr/libc/links.c',
     'src/usr/libc/getopt.c',
     'src/usr/libc/unistd.c',
     'src/usr/libc/signal.c',

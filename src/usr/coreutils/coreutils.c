@@ -34,6 +34,7 @@ static const Coreutil k_commands[] = {
     {"false", "", "do nothing unsuccessfully", coreutil_false},
     {"head", "[-n lines | -c bytes] [file ...]", "print the first part of files", coreutil_head},
     {"id", "[-u|-g|-G] [-r] [-n] [user]", "print user and group identity", coreutil_id},
+    {"ln", "[-sf] source ... target", "create hard and symbolic links", coreutil_ln},
     {"ls", "[-aAdFlSrt] [file ...]", "list directory contents", coreutil_ls},
     {"mkdir", "[-p] [-m mode] directory ...", "create directories", coreutil_mkdir},
     {"mv", "[-f] source ... target", "move or rename files and directories", coreutil_mv},

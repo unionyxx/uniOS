@@ -56,9 +56,19 @@ struct UniFSFile
     const uint8_t *data;
 };
 
+enum class RAMKind : uint8_t
+{
+    File,
+    HardLink,
+    SymLink,
+};
+
 struct RAMFile
 {
     char name[64];
+    char link_target[64];
+    RAMKind kind;
+    bool hidden;
     uint8_t *data;
     uint64_t size;
     uint64_t capacity;
@@ -80,7 +90,6 @@ static UniFSEntry *g_boot_entries = nullptr;
 static bool g_mounted = false;
 
 static RAMFile g_ram_files[MAX_FILES];
-static uint64_t g_ram_file_count = 0;
 static Spinlock g_ram_lock = SPINLOCK_INIT;
 
 static void normalize_boot_entry_name(char *name)
@@ -113,13 +122,66 @@ static const uint8_t ELF_MAGIC[] = {0x7F, 'E', 'L', 'F'};
 
 [[nodiscard]] static RAMFile *find_ram_file(string_view name)
 {
+    RAMFile *hidden = nullptr;
     for (auto &file : g_ram_files) {
-        if (file.used && name == string_view(file.name)) {
+        if (!file.used || name != string_view(file.name))
+            continue;
+        if (!file.hidden)
             return &file;
-        }
+        if (!hidden)
+            hidden = &file;
+    }
+    return hidden;
+}
+
+[[nodiscard]] static RAMFile *find_visible_ram_file(string_view name)
+{
+    for (auto &file : g_ram_files) {
+        if (file.used && !file.hidden && name == string_view(file.name))
+            return &file;
     }
     return nullptr;
 }
+
+[[nodiscard]] static RAMFile *find_hidden_ram_file(string_view name)
+{
+    for (auto &file : g_ram_files) {
+        if (file.used && file.hidden && name == string_view(file.name))
+            return &file;
+    }
+    return nullptr;
+}
+
+[[nodiscard]] static string_view unifs_link_target(string_view name)
+{
+    if (auto *ram = find_ram_file(name); ram && ram->kind == RAMKind::HardLink)
+        return string_view(ram->link_target);
+    return name;
+}
+
+[[nodiscard]] static RAMFile *unifs_link_ram(string_view name)
+{
+    if (auto *hidden = find_hidden_ram_file(name))
+        return hidden;
+    return find_ram_file(name);
+}
+
+[[nodiscard]] static RAMFile *unifs_ram_for_lookup(string_view name)
+{
+    if (auto *alias = find_ram_file(name); alias && alias->kind == RAMKind::HardLink)
+        return unifs_link_ram(string_view(alias->link_target));
+    return find_ram_file(name);
+}
+
+[[nodiscard]] static RAMFile *unifs_ram_by_inode(uint64_t inode)
+{
+    if (inode < 0x100 || inode >= 0x100 + MAX_FILES)
+        return nullptr;
+    RAMFile *file = &g_ram_files[inode - 0x100];
+    return file->used ? file : nullptr;
+}
+
+static uint64_t unifs_inode_number(string_view name);
 
 [[nodiscard]] static RAMFile *find_free_slot()
 {
@@ -132,14 +194,15 @@ static const uint8_t ELF_MAGIC[] = {0x7F, 'E', 'L', 'F'};
 
 [[nodiscard]] static bool unifs_file_exists(string_view name)
 {
-    return find_ram_file(name) || find_boot_entry(name);
+    return find_visible_ram_file(name) || find_boot_entry(name);
 }
 
 [[nodiscard]] static uint64_t unifs_get_file_size(string_view name)
 {
-    if (auto *ram = find_ram_file(name))
+    const string_view target = unifs_link_target(name);
+    if (auto *ram = unifs_ram_for_lookup(name))
         return ram->size;
-    if (auto *boot = find_boot_entry(name))
+    if (auto *boot = find_boot_entry(target))
         return boot->size;
     return 0;
 }
@@ -147,6 +210,21 @@ static const uint8_t ELF_MAGIC[] = {0x7F, 'E', 'L', 'F'};
 [[nodiscard]] static bool unifs_open_into(string_view name, UniFSFile &out_file)
 {
     if (auto *ram = find_ram_file(name)) {
+        if (ram->kind == RAMKind::HardLink) {
+            if (auto *target = unifs_link_ram(string_view(ram->link_target))) {
+                out_file.name = target->name;
+                out_file.size = target->size;
+                out_file.data = target->data;
+                return true;
+            }
+            return unifs_open_into(string_view(ram->link_target), out_file);
+        }
+        if (ram->kind == RAMKind::SymLink) {
+            out_file.name = ram->name;
+            out_file.size = kstring::strlen(ram->link_target);
+            out_file.data = reinterpret_cast<const uint8_t *>(ram->link_target);
+            return true;
+        }
         out_file.name = ram->name;
         out_file.size = ram->size;
         out_file.data = ram->data;
@@ -167,13 +245,13 @@ static const uint8_t ELF_MAGIC[] = {0x7F, 'E', 'L', 'F'};
         return UnifsError::NotFound;
     if (name.size() > MAX_FILENAME)
         return UnifsError::NameTooLong;
-    if (find_ram_file(name))
+    if (find_visible_ram_file(name))
         return UnifsError::Exists;
 
     uint64_t flags = spinlock_acquire_irqsave(&g_ram_lock);
     // Re-validate under the lock: the lockless check above raced a concurrent
     // create of the same name (duplicate RAMFiles) on another core.
-    if (find_ram_file(name)) {
+    if (find_visible_ram_file(name)) {
         spinlock_release_irqrestore(&g_ram_lock, flags);
         return UnifsError::Exists;
     }
@@ -189,12 +267,89 @@ static const uint8_t ELF_MAGIC[] = {0x7F, 'E', 'L', 'F'};
     slot->size = 0;
     slot->capacity = 0;
     slot->used = true;
+    slot->kind = RAMKind::File;
+    slot->hidden = false;
+    slot->link_target[0] = '\0';
     slot->atime = slot->mtime = vfs_now();
     slot->mode = 0755;
-    g_ram_file_count++;
     spinlock_release_irqrestore(&g_ram_lock, flags);
 
     return UnifsError::Ok;
+}
+
+[[nodiscard]] static UnifsError unifs_create_alias(string_view name, string_view target, RAMKind kind)
+{
+    if (name.empty() || target.empty() || name.size() > MAX_FILENAME || target.size() > MAX_FILENAME)
+        return UnifsError::NameTooLong;
+    if ((kind == RAMKind::HardLink && name == target) || find_visible_ram_file(name))
+        return UnifsError::Exists;
+
+    const uint64_t flags = spinlock_acquire_irqsave(&g_ram_lock);
+    if (find_visible_ram_file(name)) {
+        spinlock_release_irqrestore(&g_ram_lock, flags);
+        return UnifsError::Exists;
+    }
+    RAMFile *slot = find_free_slot();
+    if (!slot) {
+        spinlock_release_irqrestore(&g_ram_lock, flags);
+        return UnifsError::Full;
+    }
+    kstring::strncpy(slot->name, name.data(), MAX_FILENAME);
+    slot->name[MAX_FILENAME] = '\0';
+    kstring::strncpy(slot->link_target, target.data(), MAX_FILENAME);
+    slot->link_target[MAX_FILENAME] = '\0';
+    slot->data = nullptr;
+    slot->size = slot->capacity = 0;
+    slot->kind = kind;
+    slot->hidden = false;
+    slot->used = true;
+    slot->atime = slot->mtime = vfs_now();
+    slot->mode = 0755;
+    spinlock_release_irqrestore(&g_ram_lock, flags);
+    return UnifsError::Ok;
+}
+
+static void unifs_remove_slot(RAMFile *file)
+{
+    free(file->data);
+    file->data = nullptr;
+    file->size = file->capacity = 0;
+    file->used = false;
+    file->hidden = false;
+    file->kind = RAMKind::File;
+    file->name[0] = '\0';
+    file->link_target[0] = '\0';
+    file->gen++;
+}
+
+[[nodiscard]] static uint64_t unifs_alias_count(string_view target)
+{
+    uint64_t count = 0;
+    for (auto &file : g_ram_files) {
+        if (file.used && file.kind == RAMKind::HardLink && target == string_view(file.link_target))
+            count++;
+    }
+    return count;
+}
+
+[[nodiscard]] static uint64_t unifs_link_count(string_view target)
+{
+    uint64_t count = unifs_alias_count(target);
+    if (find_boot_entry(target))
+        count++;
+    else if (!find_hidden_ram_file(target)) {
+        if (auto *primary = find_visible_ram_file(target); primary && primary->kind == RAMKind::File)
+            count++;
+    }
+    return count;
+}
+
+static void unifs_free_orphaned_target(string_view target)
+{
+    if (unifs_alias_count(target) != 0)
+        return;
+    if (auto *hidden = find_hidden_ram_file(target))
+        unifs_remove_slot(hidden);
 }
 
 [[nodiscard]] static UnifsError unifs_write(string_view name, const void *data, uint64_t size)
@@ -249,31 +404,34 @@ static const uint8_t ELF_MAGIC[] = {0x7F, 'E', 'L', 'F'};
     // operation instead of reporting success while the name remains visible.
     if (find_boot_entry(name))
         return UnifsError::ReadOnly;
-    RAMFile *file = find_ram_file(name);
+    RAMFile *file = find_visible_ram_file(name);
     if (!file)
         return UnifsError::NotFound;
 
-    if (is_file_open(file->name))
+    if (is_file_open(file->name) || (file->kind == RAMKind::HardLink && is_file_open(file->link_target)))
         return UnifsError::InUse;
 
-    uint64_t flags = spinlock_acquire_irqsave(&g_ram_lock);
-    // Re-validate under the lock: the find outside raced another delete or a
-    // re-create of the same name (which must not have its fresh data freed).
-    RAMFile *victim = find_ram_file(name);
+    const uint64_t flags = spinlock_acquire_irqsave(&g_ram_lock);
+    RAMFile *victim = find_visible_ram_file(name);
     if (!victim || victim != file) {
         spinlock_release_irqrestore(&g_ram_lock, flags);
         return UnifsError::NotFound;
     }
-    free(file->data);
-    file->data = nullptr;
-    file->size = 0;
-    file->capacity = 0;
-    file->used = false;
-    file->name[0] = '\0';
-    file->gen++;
-    g_ram_file_count--;
-    spinlock_release_irqrestore(&g_ram_lock, flags);
+    if (file->kind == RAMKind::File && unifs_alias_count(name) != 0) {
+        file->hidden = true;
+        file->gen++;
+        spinlock_release_irqrestore(&g_ram_lock, flags);
+        return UnifsError::Ok;
+    }
 
+    const RAMKind kind = file->kind;
+    char target[64];
+    kstring::strncpy(target, file->link_target, sizeof(target) - 1);
+    target[sizeof(target) - 1] = '\0';
+    unifs_remove_slot(file);
+    spinlock_release_irqrestore(&g_ram_lock, flags);
+    if (kind == RAMKind::HardLink)
+        unifs_free_orphaned_target(string_view(target));
     return UnifsError::Ok;
 }
 
@@ -296,7 +454,10 @@ static int64_t unifs_vfs_read(VNode *node, void *buf, uint64_t size, uint64_t of
 
         {
             uint64_t flags = spinlock_acquire_irqsave(&g_ram_lock);
-            if (auto *ram = find_ram_file(name)) {
+            RAMFile *ram = unifs_ram_by_inode(node->inode_id);
+            if (!ram)
+                ram = unifs_link_ram(name);
+            if (ram) {
                 src = ram->data;
                 src_size = ram->size;
                 gen_start = ram->gen;
@@ -319,7 +480,7 @@ static int64_t unifs_vfs_read(VNode *node, void *buf, uint64_t size, uint64_t of
 
         {
             uint64_t flags = spinlock_acquire_irqsave(&g_ram_lock);
-            RAMFile *ram = find_ram_file(name);
+            RAMFile *ram = unifs_ram_by_inode(node->inode_id);
             const uint64_t gen_end = ram ? ram->gen : gen_start + 1; // deleted = moved
             spinlock_release_irqrestore(&g_ram_lock, flags);
             if (gen_end == gen_start)
@@ -338,7 +499,9 @@ static int64_t unifs_vfs_write(VNode *node, const void *buf, uint64_t size, uint
         return -EISDIR;
     string_view name(static_cast<const char *>(node->fs_data));
 
-    RAMFile *file = find_ram_file(name);
+    RAMFile *file = unifs_ram_by_inode(node->inode_id);
+    if (!file)
+        file = unifs_link_ram(name);
     if (!file) {
         auto *boot = find_boot_entry(name);
         if (!boot)
@@ -346,7 +509,8 @@ static int64_t unifs_vfs_write(VNode *node, const void *buf, uint64_t size, uint
         // COW: create RAM file and copy boot data
         if (unifs_create(name) != UnifsError::Ok)
             return -EIO;
-        file = find_ram_file(name);
+        node->inode_id = unifs_inode_number(name);
+        file = unifs_ram_by_inode(node->inode_id);
 
         uint8_t *boot_data_copy = nullptr;
         if (boot->size > 0) {
@@ -365,7 +529,7 @@ static int64_t unifs_vfs_write(VNode *node, const void *buf, uint64_t size, uint
 
     uint64_t flags = spinlock_acquire_irqsave(&g_ram_lock);
     // Re-validate under the lock: the lookup above raced a delete/recreate.
-    RAMFile *locked = find_ram_file(name);
+    RAMFile *locked = unifs_ram_by_inode(node->inode_id);
     if (!locked || locked != file) {
         spinlock_release_irqrestore(&g_ram_lock, flags);
         return -ENOENT;
@@ -423,7 +587,9 @@ static int unifs_vfs_truncate(VNode *node, uint64_t size)
         return -ENOSPC;
     string_view name(static_cast<const char *>(node->fs_data));
 
-    RAMFile *file = find_ram_file(name);
+    RAMFile *file = unifs_ram_by_inode(node->inode_id);
+    if (!file)
+        file = unifs_link_ram(name);
     if (!file) {
         auto *boot_entry = find_boot_entry(name);
         if (!boot_entry)
@@ -431,7 +597,8 @@ static int unifs_vfs_truncate(VNode *node, uint64_t size)
         // Copy-on-Write for truncation too
         if (unifs_create(name) != UnifsError::Ok)
             return -EIO;
-        file = find_ram_file(name);
+        node->inode_id = unifs_inode_number(name);
+        file = unifs_ram_by_inode(node->inode_id);
         if (size > 0 && boot_entry->size > 0) {
             uint64_t flags = spinlock_acquire_irqsave(&g_ram_lock);
             file->data = static_cast<uint8_t *>(malloc(boot_entry->size));
@@ -474,6 +641,8 @@ static int unifs_vfs_truncate(VNode *node, uint64_t size)
     return result;
 }
 
+static int unifs_errno(UnifsError err);
+
 static int unifs_vfs_rename(VNode *old_dir, const char *old_name, VNode *new_dir, const char *new_name)
 {
     const char *old_prefix = static_cast<const char *>(old_dir->fs_data);
@@ -500,6 +669,40 @@ static int unifs_vfs_rename(VNode *old_dir, const char *old_name, VNode *new_dir
     }
     if (find_boot_entry(old_path))
         return -EROFS;
+    if (string_view(old_path) == string_view(new_path))
+        return 0;
+
+    if (auto *old_file = find_ram_file(old_path)) {
+        if (old_file->kind != RAMKind::File) {
+            const RAMKind kind = old_file->kind;
+            char target[64];
+            kstring::strncpy(target, old_file->link_target, sizeof(target) - 1);
+            target[sizeof(target) - 1] = '\0';
+            if (unifs_file_exists(new_path)) {
+                const UnifsError removed = unifs_delete(new_path);
+                if (removed != UnifsError::Ok)
+                    return removed == UnifsError::ReadOnly ? -EROFS : -EIO;
+            }
+            const UnifsError created = unifs_create_alias(new_path, target, kind);
+            if (created != UnifsError::Ok)
+                return unifs_errno(created);
+            const UnifsError removed = unifs_delete(old_path);
+            return removed == UnifsError::Ok ? 0 : unifs_errno(removed);
+        }
+        if (unifs_alias_count(old_path) != 0) {
+            if (unifs_file_exists(new_path)) {
+                const UnifsError removed = unifs_delete(new_path);
+                if (removed != UnifsError::Ok)
+                    return removed == UnifsError::ReadOnly ? -EROFS : -EIO;
+            }
+            const UnifsError created = unifs_create_alias(new_path, old_path, RAMKind::HardLink);
+            if (created != UnifsError::Ok)
+                return unifs_errno(created);
+            old_file->hidden = true;
+            old_file->gen++;
+            return 0;
+        }
+    }
 
     // Check if dest exists - if so, delete it first (atomic rename behavior)
     if (unifs_file_exists(new_path)) {
@@ -535,7 +738,6 @@ static int unifs_vfs_rename(VNode *old_dir, const char *old_name, VNode *new_dir
         old_file->capacity = 0;
         old_file->used = false;
         old_file->gen++;
-        g_ram_file_count--;
         spinlock_release_irqrestore(&g_ram_lock, flags);
 
         static_cast<void>(unifs_delete(old_path));
@@ -596,7 +798,9 @@ static int unifs_vfs_setattr(VNode *node, const VfsAttrs *attrs, uint32_t mask)
 
     int result = 0;
     const uint64_t flags = spinlock_acquire_irqsave(&g_ram_lock);
-    RAMFile *file = find_ram_file(name);
+    RAMFile *file = unifs_ram_by_inode(node->inode_id);
+    if (!file)
+        file = unifs_link_ram(name);
     if (!file) {
         result = -EROFS;
     } else {
@@ -628,6 +832,9 @@ static int unifs_vfs_getdent(VNode *node, uint64_t index, VfsDirent *out);
 static int unifs_vfs_create(VNode *dir, const char *name);
 static int unifs_vfs_mkdir(VNode *dir, const char *name, mode_t mode);
 static int unifs_vfs_unlink(VNode *dir, const char *name);
+static int unifs_vfs_link(VNode *old_dir, const char *old_name, VNode *new_dir, const char *new_name);
+static int unifs_vfs_symlink(VNode *dir, const char *name, const char *target);
+static int unifs_vfs_readlink(VNode *node, char *out, size_t capacity);
 
 VNodeOps unifs_file_ops = {.read = unifs_vfs_read,
                            .write = unifs_vfs_write,
@@ -639,6 +846,9 @@ VNodeOps unifs_file_ops = {.read = unifs_vfs_read,
                            .mkdir = nullptr,
                            .unlink = nullptr,
                            .rename = nullptr,
+                           .link = nullptr,
+                           .symlink = nullptr,
+                           .readlink = unifs_vfs_readlink,
                            .truncate = unifs_vfs_truncate,
                            .setattr = unifs_vfs_setattr,
                            .sync = nullptr,
@@ -654,6 +864,9 @@ VNodeOps unifs_dir_ops = {.read = nullptr,
                           .mkdir = unifs_vfs_mkdir,
                           .unlink = unifs_vfs_unlink,
                           .rename = unifs_vfs_rename,
+                          .link = unifs_vfs_link,
+                          .symlink = unifs_vfs_symlink,
+                          .readlink = nullptr,
                           .truncate = nullptr,
                           .setattr = unifs_vfs_setattr,
                           .sync = nullptr,
@@ -664,11 +877,14 @@ VNodeOps unifs_dir_ops = {.read = nullptr,
     uint64_t count = 0;
     if (g_mounted) {
         for (uint64_t i = 0; i < g_boot_header->file_count; i++) {
-            if (!find_ram_file(g_boot_entries[i].name))
+            if (!find_visible_ram_file(g_boot_entries[i].name))
                 count++;
         }
     }
-    count += g_ram_file_count;
+    for (auto &file : g_ram_files) {
+        if (file.used && !file.hidden)
+            count++;
+    }
     return count;
 }
 
@@ -677,7 +893,7 @@ VNodeOps unifs_dir_ops = {.read = nullptr,
     uint64_t visible_idx = 0;
     if (g_mounted) {
         for (uint64_t i = 0; i < g_boot_header->file_count; i++) {
-            if (find_ram_file(g_boot_entries[i].name))
+            if (find_visible_ram_file(g_boot_entries[i].name))
                 continue;
             if (visible_idx == index)
                 return g_boot_entries[i].name;
@@ -688,7 +904,7 @@ VNodeOps unifs_dir_ops = {.read = nullptr,
     uint64_t ram_index = index - visible_idx;
     uint64_t found = 0;
     for (auto &file : g_ram_files) {
-        if (file.used) {
+        if (file.used && !file.hidden) {
             if (found == ram_index)
                 return file.name;
             found++;
@@ -701,9 +917,10 @@ VNodeOps unifs_dir_ops = {.read = nullptr,
 // hash of the prefix; files get a stable number from their table slot.
 static uint64_t unifs_inode_number(string_view name)
 {
-    if (auto *ram = find_ram_file(name))
+    const string_view target = unifs_link_target(name);
+    if (auto *ram = unifs_ram_for_lookup(name))
         return 0x100 + static_cast<uint64_t>(ram - g_ram_files);
-    if (auto *boot = find_boot_entry(name))
+    if (auto *boot = find_boot_entry(target))
         return 1 + static_cast<uint64_t>(boot - g_boot_entries);
 
     uint64_t hash = 0xcbf29ce484222325ULL;
@@ -740,9 +957,29 @@ static VNode *unifs_vfs_lookup(VNode *dir, const char *name)
     kstring::strncat(path, name, 255 - kstring::strlen(path));
 
     string_view p_view(path);
+    if (auto *link = find_ram_file(p_view); link && !link->hidden && link->kind == RAMKind::SymLink) {
+        char *name_copy = static_cast<char *>(malloc(p_view.size() + 1));
+        if (!name_copy)
+            return nullptr;
+        kstring::strncpy(name_copy, p_view.data(), p_view.size());
+        name_copy[p_view.size()] = '\0';
+        VNode *node = vfs_create_vnode(unifs_inode_number(p_view), kstring::strlen(link->link_target), false,
+                                       &unifs_file_ops, name_copy);
+        if (node) {
+            node->mode = S_IFLNK | 0777;
+            node->nlink = 1;
+            node->atime = link->atime;
+            node->mtime = link->mtime;
+            node->ctime = link->mtime;
+        }
+        return node;
+    }
+
     if (unifs_file_exists(p_view)) {
         string_view real_name;
-        if (auto *ram = find_ram_file(p_view))
+        if (auto *ram = find_ram_file(p_view); ram && ram->kind == RAMKind::HardLink)
+            real_name = string_view(ram->link_target);
+        else if (ram)
             real_name = ram->name;
         else
             real_name = find_boot_entry(p_view)->name;
@@ -760,8 +997,9 @@ static VNode *unifs_vfs_lookup(VNode *dir, const char *name)
             // does.
             if (node) {
                 node->mode = S_IFREG | (unifs_is_program(p_view) ? 0755 : 0644);
+                node->nlink = unifs_link_count(real_name);
                 // Only a file written into the overlay has times of its own.
-                if (auto *written = find_ram_file(p_view)) {
+                if (auto *written = unifs_ram_for_lookup(p_view)) {
                     node->atime = written->atime;
                     node->mtime = written->mtime;
                     node->ctime = written->mtime;
@@ -827,13 +1065,15 @@ static int unifs_vfs_getdent(VNode *node, uint64_t index, VfsDirent *out)
 
     for (uint64_t i = 0; i < total_boot + total_ram; i++) {
         string_view entry_full;
+        RAMKind kind = RAMKind::File;
         if (i < total_boot) {
             entry_full = g_boot_entries[i].name;
         } else {
             uint64_t ram_idx = i - total_boot;
-            if (ram_idx >= MAX_FILES || !g_ram_files[ram_idx].used)
+            if (ram_idx >= MAX_FILES || !g_ram_files[ram_idx].used || g_ram_files[ram_idx].hidden)
                 continue;
             entry_full = g_ram_files[ram_idx].name;
+            kind = g_ram_files[ram_idx].kind;
         }
 
         if (entry_full.empty())
@@ -880,7 +1120,7 @@ static int unifs_vfs_getdent(VNode *node, uint64_t index, VfsDirent *out)
                 prev_full = g_boot_entries[j].name;
             else {
                 uint64_t r_idx = j - total_boot;
-                if (r_idx < MAX_FILES && g_ram_files[r_idx].used)
+                if (r_idx < MAX_FILES && g_ram_files[r_idx].used && !g_ram_files[r_idx].hidden)
                     prev_full = g_ram_files[r_idx].name;
                 else
                     continue;
@@ -915,7 +1155,7 @@ static int unifs_vfs_getdent(VNode *node, uint64_t index, VfsDirent *out)
         if (!is_duplicate) {
             if (found_count == index) {
                 out->ino = unifs_inode_number(entry_full);
-                out->type = slash ? DT_DIR : DT_REG;
+                out->type = slash ? DT_DIR : (kind == RAMKind::SymLink ? DT_LNK : DT_REG);
                 kstring::strncpy(out->name, comp, sizeof(out->name) - 1);
                 out->name[sizeof(out->name) - 1] = '\0';
                 return 0;
@@ -934,6 +1174,55 @@ static void unifs_child_path(VNode *dir, const char *name, char *out)
     const char *prefix = static_cast<const char *>(dir->fs_data);
     kstring::strncpy(out, prefix ? prefix : "", 255);
     kstring::strncat(out, name, 255 - kstring::strlen(out));
+}
+
+static int unifs_vfs_link(VNode *old_dir, const char *old_name, VNode *new_dir, const char *new_name)
+{
+    char old_path[256];
+    char new_path[256];
+    unifs_child_path(old_dir, old_name, old_path);
+    unifs_child_path(new_dir, new_name, new_path);
+    if (unifs_file_exists(new_path))
+        return -EEXIST;
+
+    string_view old_view(old_path);
+    if (auto *old_file = find_ram_file(old_view)) {
+        if (old_file->kind == RAMKind::SymLink)
+            return -EPERM;
+        if (old_file->kind == RAMKind::HardLink)
+            old_view = string_view(old_file->link_target);
+    }
+    if (!find_ram_file(old_view) && !find_boot_entry(old_view))
+        return -ENOENT;
+    char directory_path[256];
+    kstring::strncpy(directory_path, old_view.data(), old_view.size());
+    directory_path[old_view.size()] = '\0';
+    kstring::strncat(directory_path, "/", 255 - kstring::strlen(directory_path));
+    if (unifs_file_exists(directory_path))
+        return -EPERM;
+    return unifs_errno(unifs_create_alias(new_path, old_view, RAMKind::HardLink));
+}
+
+static int unifs_vfs_symlink(VNode *dir, const char *name, const char *target)
+{
+    char path[256];
+    unifs_child_path(dir, name, path);
+    if (unifs_file_exists(path))
+        return -EEXIST;
+    return unifs_errno(unifs_create_alias(path, target, RAMKind::SymLink));
+}
+
+static int unifs_vfs_readlink(VNode *node, char *out, size_t capacity)
+{
+    const auto *link = find_ram_file(static_cast<const char *>(node->fs_data));
+    if (!link || link->kind != RAMKind::SymLink)
+        return -EINVAL;
+    const size_t length = kstring::strlen(link->link_target);
+    if (length + 1 > capacity)
+        return -ENAMETOOLONG;
+    kstring::memcpy(out, link->link_target, length);
+    out[length] = '\0';
+    return 0;
 }
 
 static int unifs_vfs_create(VNode *dir, const char *name)
@@ -991,7 +1280,6 @@ void unifs_init(void *start_addr, uint64_t image_size)
         file.size = 0;
         file.capacity = 0;
     }
-    g_ram_file_count = 0;
 
     if (!start_addr) {
         g_mounted = false;

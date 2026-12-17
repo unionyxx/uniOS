@@ -42,6 +42,9 @@ Error conventions: a failing call returns a negative errno value (`-4` EINTR, `-
 | 312 | `SYS_UTIMENSAT` | Set access and modification times; `UTIME_NOW`/`UTIME_OMIT`, or NULL for now |
 | 313 | `SYS_FUTIMENS` | Set times on an open file |
 | 314 | `SYS_STATFS` | Read the owning filesystem's block size, total blocks and free blocks |
+| 315 | `SYS_LINK` | Create a hard link to a regular file on the same filesystem |
+| 316 | `SYS_SYMLINK` | Store target text as a symbolic link |
+| 317 | `SYS_READLINK` | Read a symbolic link's target text without following it |
 | 279 | `SYS_FSIZE` | Size of an open file (used to validate memfd buffers) |
 | 280 | `SYS_SYNC` | Flush page cache and filesystem state |
 | 281 | `SYS_LSEEK` | Reposition fd offset (`SEEK_SET/CUR/END` from `uapi/fs.h`) |

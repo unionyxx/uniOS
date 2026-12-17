@@ -31,8 +31,8 @@
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
-#include <sys/statfs.h>
 #include <sys/stat.h>
+#include <sys/statfs.h>
 #include <sys/time.h>
 #include <sys/times.h>
 #include <sys/un.h>
@@ -1935,7 +1935,7 @@ static bool coreutil_write_fixture(const char *path, const char *text)
 static void coreutil_cleanup_tree(const char *path, unsigned int depth)
 {
     struct stat info;
-    if (depth > 12 || stat(path, &info) != 0)
+    if (depth > 12 || lstat(path, &info) != 0)
         return;
     if (!S_ISDIR(info.st_mode)) {
         unlink(path);
@@ -1963,8 +1963,8 @@ static bool coreutil_mode_is(const char *path, mode_t expected, const char *labe
 {
     struct stat info = {0};
     if (stat(path, &info) != 0 || (info.st_mode & 07777) != expected) {
-        LOG_ERROR(LOG_SCOPE, "scenario coreutils: %s: mode %o, expected %o (errno %d)", label,
-                  info.st_mode & 07777, expected, errno);
+        LOG_ERROR(LOG_SCOPE, "scenario coreutils: %s: mode %o, expected %o (errno %d)", label, info.st_mode & 07777,
+                  expected, errno);
         return false;
     }
     return true;
@@ -1984,11 +1984,10 @@ static bool scenario_coreutils(void)
     bool ok = coreutil_write_fixture(fixture, content) && coreutil_write_fixture(utf8, wide);
 
     // Every command is its own program, and all of them are one program.
-    static const char *const names[] = {"[",     "base64", "basename", "cat",  "chmod", "chown", "cp",   "cut",
-                                        "date",  "dd",     "df",       "dirname", "du", "echo", "env", "false",
-                                        "head",  "id",     "ls",       "mkdir", "mv",  "pwd",  "rm",  "seq",
-                                        "sleep", "sort",   "tail",     "tee",  "test", "touch", "tr",  "true",
-                                        "uname", "wc"};
+    static const char *const names[] = {
+        "[",   "base64", "basename", "cat",   "chmod", "chown", "cp",    "cut", "date",  "dd",    "df",  "dirname",
+        "du",  "echo",   "env",      "false", "head",  "id",    "ln",    "ls",  "mkdir", "mv",    "pwd", "rm",
+        "seq", "sleep",  "sort",     "tail",  "tee",   "test",  "touch", "tr",  "true",  "uname", "wc"};
     struct stat first;
     bool sized = false;
     for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
@@ -2421,6 +2420,105 @@ static bool scenario_coreutils(void)
     coreutil_cleanup_tree("/cu-attrs", 0);
     coreutil_cleanup_tree("/data/cu-attrs-file", 0);
 
+    coreutil_cleanup_tree("/cu-links", 0);
+    coreutil_cleanup_tree("/data/cu-links", 0);
+    if (mkdir("/cu-links", 0755) != 0 || !coreutil_write_fixture("/cu-links/source", "linked\n")) {
+        LOG_ERROR(LOG_SCOPE, "%s", "scenario coreutils: could not create link fixtures");
+        ok = false;
+    }
+    struct stat link_a;
+    struct stat link_b;
+    ok &= coreutil_check("ln hard", CU_ARGS("/bin/ln", "/cu-links/source", "/cu-links/hard"), 0, "", "", NULL) &&
+          stat("/cu-links/source", &link_a) == 0 && stat("/cu-links/hard", &link_b) == 0 &&
+          link_a.st_dev == link_b.st_dev && link_a.st_ino == link_b.st_ino && link_a.st_nlink == 2 &&
+          link_b.st_nlink == 2 && zlib_file_matches("/cu-links/hard", "linked\n", 7);
+    ok &= coreutil_check("test -ef hard link", CU_ARGS("/bin/test", "/cu-links/source", "-ef", "/cu-links/hard"), 0, "",
+                         "", NULL);
+    ok &= coreutil_check("ln shared data",
+                         CU_ARGS("/bin/dd", "if=/cu-fixture.txt", "of=/cu-links/hard", "bs=4", "status=none"), 0, "",
+                         "", NULL) &&
+          zlib_file_matches("/cu-links/source", content, strlen(content));
+    ok &= coreutil_check("ln -s", CU_ARGS("/bin/ln", "-s", "source", "/cu-links/sym"), 0, "", "", NULL);
+    ok &= coreutil_check("test -L", CU_ARGS("/bin/test", "-L", "/cu-links/sym"), 0, "", "", NULL) &&
+          coreutil_check("test -h regular", CU_ARGS("/bin/test", "-h", "/cu-links/source"), 1, "", "", NULL) &&
+          coreutil_check("test symlink target", CU_ARGS("/bin/test", "-e", "/cu-links/sym"), 0, "", "", NULL);
+    ok &= lstat("/cu-links/sym", &link_a) == 0 && S_ISLNK(link_a.st_mode) && stat("/cu-links/sym", &link_b) == 0 &&
+          S_ISREG(link_b.st_mode);
+    {
+        char target[64];
+        const ssize_t length = readlink("/cu-links/sym", target, sizeof(target));
+        if (length != 6 || memcmp(target, "source", 6) != 0) {
+            LOG_ERROR(LOG_SCOPE, "scenario coreutils: readlink returned %d instead of source", (int)length);
+            ok = false;
+        }
+        char output[4096];
+        size_t output_len = 0;
+        char *args[] = {"/bin/ls", "-l", "/cu-links/sym", NULL};
+        ok &= run_captured("ls symlink", args[0], args, output, sizeof(output), &output_len) && output[0] == 'l' &&
+              strstr(output, " -> source\n") != NULL;
+    }
+    ok &= coreutil_check("ln -sf", CU_ARGS("/bin/ln", "-sf", "source", "/cu-links/sym"), 0, "", "", NULL);
+    ok &= coreutil_check("ln dangling", CU_ARGS("/bin/ln", "-s", "/no/such/target", "/cu-links/dangling"), 0, "", "",
+                         NULL) &&
+          coreutil_check("test dangling target", CU_ARGS("/bin/test", "-e", "/cu-links/dangling"), 1, "", "", NULL) &&
+          coreutil_check("test dangling link", CU_ARGS("/bin/test", "-L", "/cu-links/dangling"), 0, "", "", NULL);
+    ok &= coreutil_check("ln self loop", CU_ARGS("/bin/ln", "-s", "loop", "/cu-links/loop"), 0, "", "", NULL) &&
+          coreutil_check("test self loop", CU_ARGS("/bin/test", "-e", "/cu-links/loop"), 1, "", "", NULL) &&
+          coreutil_check("test self loop lstat", CU_ARGS("/bin/test", "-L", "/cu-links/loop"), 0, "", "", NULL);
+    ok &= coreutil_check("ln directory symlink", CU_ARGS("/bin/ln", "-s", "/cu-links", "/cu-links/dir"), 0, "", "",
+                         NULL) &&
+          coreutil_check("pwd -L symlink", CU_ARGS("/bin/dash.elf", "-c", "cd /cu-links/dir; /bin/pwd -L"), 0,
+                         "/cu-links/dir\n", "", NULL) &&
+          coreutil_check("pwd -P symlink", CU_ARGS("/bin/dash.elf", "-c", "cd /cu-links/dir; /bin/pwd -P"), 0,
+                         "/cu-links\n", "", NULL);
+    ok &= coreutil_check("ln directory refused", CU_ARGS("/bin/ln", "/cu-links", "/cu-links/dir-link"), 1, "",
+                         "ln: /cu-links/dir-link: Operation not permitted\n", NULL);
+    ok &= coreutil_check("rm original link name", CU_ARGS("/bin/rm", "/cu-links/source"), 0, "", "", NULL) &&
+          stat("/cu-links/hard", &link_a) == 0 && link_a.st_nlink == 1 &&
+          zlib_file_matches("/cu-links/hard", content, strlen(content));
+    ok &= coreutil_write_fixture("/cu-links/source", "new\n") &&
+          zlib_file_matches("/cu-links/hard", content, strlen(content)) &&
+          coreutil_check("rm recreated link name", CU_ARGS("/bin/rm", "/cu-links/source"), 0, "", "", NULL) &&
+          zlib_file_matches("/cu-links/hard", content, strlen(content));
+    ok &= coreutil_check("rm symlink only", CU_ARGS("/bin/rm", "/cu-links/sym"), 0, "", "", NULL) &&
+          zlib_file_matches("/cu-links/hard", content, strlen(content));
+
+    if (stat("/", &root_df) == 0 && stat("/data", &data_df) == 0 && root_df.st_dev != data_df.st_dev) {
+        if (mkdir("/data/cu-links", 0755) != 0 || !coreutil_write_fixture("/data/cu-links/source", "fat-link\n")) {
+            LOG_ERROR(LOG_SCOPE, "%s", "scenario coreutils: could not create FAT link fixtures");
+            ok = false;
+        }
+        ok &= coreutil_check("ln FAT hard", CU_ARGS("/bin/ln", "/data/cu-links/source", "/data/cu-links/hard"), 0, "",
+                             "", NULL) &&
+              stat("/data/cu-links/source", &link_a) == 0 && stat("/data/cu-links/hard", &link_b) == 0 &&
+              link_a.st_dev == link_b.st_dev && link_a.st_ino == link_b.st_ino && link_a.st_nlink == 2 &&
+              link_b.st_nlink == 2;
+        ok &= coreutil_check("ln FAT shared data",
+                             CU_ARGS("/bin/dd", "if=/cu-fixture.txt", "of=/data/cu-links/hard", "bs=4", "status=none"),
+                             0, "", "", NULL) &&
+              zlib_file_matches("/data/cu-links/source", content, strlen(content));
+        if (!ok)
+        ok &= coreutil_check("rm FAT original", CU_ARGS("/bin/rm", "/data/cu-links/source"), 0, "", "", NULL) &&
+              stat("/data/cu-links/hard", &link_a) == 0 && link_a.st_nlink == 1;
+        if (!ok)
+        ok &= coreutil_check("ln FAT symlink", CU_ARGS("/bin/ln", "-s", "/cu-fixture.txt", "/data/cu-links/sym"), 0, "",
+                             "", NULL) &&
+              lstat("/data/cu-links/sym", &link_a) == 0 && S_ISLNK(link_a.st_mode) &&
+              coreutil_check("cat FAT symlink", CU_ARGS("/bin/cat", "/data/cu-links/sym"), 0, content, "", NULL) &&
+              coreutil_check("rm FAT symlink", CU_ARGS("/bin/rm", "/data/cu-links/sym"), 0, "", "", NULL) &&
+              zlib_file_matches("/cu-fixture.txt", content, strlen(content));
+        if (!ok)
+        ok &= coreutil_check("touch FAT empty", CU_ARGS("/bin/touch", "/data/cu-links/empty"), 0, "", "", NULL) &&
+              coreutil_check("ln FAT empty", CU_ARGS("/bin/ln", "/data/cu-links/empty", "/data/cu-links/empty2"), 0, "",
+                             "", NULL) &&
+              stat("/data/cu-links/empty", &link_a) == 0 && stat("/data/cu-links/empty2", &link_b) == 0 &&
+              link_a.st_ino == link_b.st_ino && link_a.st_ino != 0 && link_a.st_nlink == 2 &&
+              coreutil_check("rm FAT empty first", CU_ARGS("/bin/rm", "/data/cu-links/empty"), 0, "", "", NULL) &&
+              coreutil_check("rm FAT empty last", CU_ARGS("/bin/rm", "/data/cu-links/empty2"), 0, "", "", NULL);
+    }
+    coreutil_cleanup_tree("/cu-links", 0);
+    coreutil_cleanup_tree("/data/cu-links", 0);
+
     static char sort_text[] = "/cu-sort-text.txt";
     static char sort_numeric[] = "/cu-sort-numeric.txt";
     ok &= coreutil_write_fixture(sort_text, "pear\napple\nOrange\nbanana\napple\n") &&
@@ -2502,6 +2600,7 @@ static bool scenario_coreutils(void)
     ok &= zlib_file_matches("/cu-fileops/copied/sub/data.bin", large, sizeof(large));
     ok &= coreutil_check("cp into itself", CU_ARGS("/bin/cp", "-R", "/cu-fileops/tree", "/cu-fileops/tree/sub"), 1, "",
                          "cp: cannot copy /cu-fileops/tree into itself\n", NULL);
+    coreutil_cleanup_tree("/cu-fileops/copied", 0);
     ok &= coreutil_check("cp directory without -R", CU_ARGS("/bin/cp", "/cu-fileops/tree", "/cu-fileops/no-tree"), 1,
                          "", "cp: /cu-fileops/tree: Is a directory\n", NULL);
     ok &= coreutil_check("cp same file", CU_ARGS("/bin/cp", "/cu-fileops/source.txt", "/cu-fileops/source.txt"), 1, "",
@@ -2613,8 +2712,6 @@ static bool scenario_coreutils(void)
         ok &= access("/data/cu-fileops/empty-a", F_OK) != 0 && errno == ENOENT &&
               zlib_file_matches("/data/cu-fileops/empty-b", "", 0);
 
-        // Free the copied tree before reaching UNIFS's small RAM-entry limit.
-        coreutil_cleanup_tree("/cu-fileops/copied", 0);
         ok &= coreutil_write_fixture("/cu-fileops/plain-cross", "cross\n");
         ok &= coreutil_check("mv unrepresentable cross mode",
                              CU_ARGS("/bin/mv", "/cu-fileops/plain-cross", "/data/cu-fileops/plain-cross"), 1, "",

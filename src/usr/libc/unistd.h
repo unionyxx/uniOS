@@ -105,6 +105,9 @@ int mkdir(const char *pathname, mode_t mode);
 int unlink(const char *pathname);
 int rmdir(const char *pathname);
 int rename(const char *oldpath, const char *newpath);
+int link(const char *oldpath, const char *newpath);
+int symlink(const char *target, const char *linkpath);
+ssize_t readlink(const char *path, char *buf, size_t bufsiz);
 #include <uapi/display.h>
 #include <uapi/fs.h>
 #include <uapi/input.h>
