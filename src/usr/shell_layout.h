@@ -45,12 +45,11 @@ static inline int shell_dock_panel_h(uint32_t /*dock_h*/)
     return shell_dock_icon_size() + (gui_scaled_metric(SHELL_DOCK_PANEL_PADDING_Y) * 2);
 }
 
-// App-icon corner ratio (25% of the square edge, see appicons/*.svg): the
-// dock silhouette rounds like the icons it carries. Shared by the dock and
-// the WM so the Glass lens and the painted ring match exactly.
+// Shared by the dock and the WM so the Glass lens and painted ring match the
+// standard floating-surface silhouette exactly.
 static inline int shell_dock_panel_radius(int panel_w, int panel_h)
 {
-    return gui_corner_radius(panel_w, panel_h, panel_h / 4);
+    return gui_corner_radius(panel_w, panel_h, gui_radius_window());
 }
 
 static inline int shell_dock_panel_x(uint32_t dock_w)

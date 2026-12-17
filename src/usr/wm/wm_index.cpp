@@ -421,7 +421,7 @@ void draw_index_overlay_clipped(const DirtyRect &clip, const Registry *registry)
     if (!rect_intersection(clip, damage, nullptr))
         return;
 
-    int radius = gui_radius_xl();
+    int radius = gui_radius_utility();
 
     gui_draw_panel_shadow_clipped(&g_backbuffer, box.x, box.y, box.w, box.h, radius, clip.x, clip.y, clip.w, clip.h);
 

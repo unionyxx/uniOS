@@ -27,7 +27,7 @@ static int cc_slider_h()
 }
 static int cc_radius()
 {
-    return gui_radius_xl();
+    return gui_radius_utility();
 }
 
 DirtyRect control_center_bounds()

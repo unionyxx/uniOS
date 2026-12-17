@@ -46,7 +46,7 @@ void draw_window_client_clipped(Surface *dst, const Window &w, const DirtyRect &
         return;
 
     const uint32_t dst_stride = dst->pitch / 4;
-    int radius = gui_radius_xl();
+    int radius = gui_radius_window();
 
     // The client body is inset by the hairline frame on every side (the same
     // wm_frame_body_inset() the mouse/hit-test paths use), leaving the thin

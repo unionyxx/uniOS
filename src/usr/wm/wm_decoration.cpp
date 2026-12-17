@@ -314,6 +314,7 @@ static uint32_t window_decoration_theme_signature(const Window &w)
     mix(static_cast<uint32_t>(wm_frame_border()));
     mix(static_cast<uint32_t>(wm_frame_shadow_offset_x()));
     mix(static_cast<uint32_t>(wm_frame_shadow_offset_y()));
+    mix(static_cast<uint32_t>(gui_radius_window()));
     mix(static_cast<uint32_t>(gui_scaled_metric(1)));
     return sig;
 }
@@ -323,11 +324,11 @@ static void draw_window_decoration_frame(Surface *dst, const Window &w, const Di
     if (w.transparent)
         return;
 
-    // macOS-style window chrome: a single 1-px semi-transparent hairline on the
-    // silhouette plus a soft symmetric shadow, identical to the edge and shadow
+    // Window chrome: a single 1-px semi-transparent hairline on the silhouette
+    // plus a soft symmetric shadow, identical to the edge and shadow
     // every floating panel draws. Traffic lights are overlaid on the client AFTER
     // the blit (from compose_rect_clipped). The frame is the same focused or not.
-    int radius = gui_radius_xl();
+    int radius = gui_radius_window();
     uint32_t body_color = get_window_app_background(w);
 
     // When rendering into the decoration cache the window is centred so the soft
@@ -397,8 +398,8 @@ static void draw_window_decoration_buttons_to(Surface *dst, const Window &w, int
         gui_fill_circle(dst, cx, cy, r, button_fill);
         gui_draw_circle_stroke(dst, cx, cy, r, 1, enabled ? button_outline : 0x1E000000u);
 
-        // macOS-style cluster hover: reveal enabled glyphs together; disabled
-        // buttons keep only their muted circle and never show an action glyph.
+        // Cluster hover reveals enabled glyphs together; disabled buttons keep
+        // only their muted circle and never show an action glyph.
         if (enabled && hovered_button >= 0 && icons[i]->buffer) {
             int ix = cx - static_cast<int>(icons[i]->width) / 2;
             int iy = cy - static_cast<int>(icons[i]->height) / 2;

@@ -218,7 +218,7 @@ void draw_storage_prompt_overlay_clipped(const DirtyRect &clip)
     if (!rect_intersection(clip, layout.box, nullptr))
         return;
 
-    int box_r = gui_radius_xl();
+    int box_r = gui_radius_alert();
 
     gui_draw_panel_shadow_clipped(&g_backbuffer, layout.box.x, layout.box.y, layout.box.w, layout.box.h, box_r, clip.x,
                                   clip.y, clip.w, clip.h);

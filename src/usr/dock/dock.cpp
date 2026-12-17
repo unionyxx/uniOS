@@ -72,11 +72,11 @@ static inline Rect dock_full_rect(uint32_t dock_w, uint32_t dock_h)
 {
     return {0, 0, (int)dock_w, (int)dock_h};
 }
-// App icons round at 25% of their edge (appicons/*.svg); fallbacks, shadows
-// and press overlays share the same ratio so every tile corner matches.
+// Fallbacks, shadows and press overlays share the icon mask so every tile
+// corner matches at every scale.
 static inline int dock_icon_radius(int icon_size)
 {
-    return gui_corner_radius(icon_size, icon_size, icon_size / 4);
+    return gui_icon_radius(icon_size);
 }
 
 // Shared hover-pill (tooltip) geometry: used by the draw path and the damage
@@ -395,7 +395,7 @@ static void draw_icon_shadow(Surface *canvas, int x, int y, int size)
 
     int outer_x = x + outer_inset;
     int outer_y = y + outer_inset + gui_scaled_metric(1);
-    int outer_radius = gui_corner_radius(outer_w, outer_h, outer_w / 4);
+    int outer_radius = gui_icon_radius(outer_w);
     gui_fill_rounded_rect(canvas, outer_x, outer_y, outer_w, outer_h, outer_radius, 0x0D000000u);
 
     int inner_inset = gui_scaled_metric(6);
@@ -404,7 +404,7 @@ static void draw_icon_shadow(Surface *canvas, int x, int y, int size)
     if (inner_w > 0 && inner_h > 0) {
         int inner_x = x + inner_inset;
         int inner_y = y + inner_inset;
-        int inner_radius = gui_corner_radius(inner_w, inner_h, inner_w / 4);
+        int inner_radius = gui_icon_radius(inner_w);
         gui_fill_rounded_rect(canvas, inner_x, inner_y, inner_w, inner_h, inner_radius, 0x05000000u);
     }
 }

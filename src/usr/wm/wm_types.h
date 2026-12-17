@@ -55,10 +55,6 @@ static constexpr int WM_SNAP_ESCAPE_BASE = 28;
 static constexpr uint64_t WM_RESIZE_CONFIGURE_RETRY_TICKS = 8;
 static constexpr int INDEX_MAX_RESULTS = 10;
 
-static constexpr uint32_t GUI_ROUNDED_EDGE_TOP = 1u;
-static constexpr uint32_t GUI_ROUNDED_EDGE_BOTTOM = 2u;
-static constexpr uint32_t GUI_ROUNDED_EDGE_ALL = GUI_ROUNDED_EDGE_TOP | GUI_ROUNDED_EDGE_BOTTOM;
-
 // Key codes (KEY_UP_ARROW, ...) come from uapi/event.h.
 
 enum WindowTrafficButton

@@ -40,7 +40,7 @@ static bool point_in_rounded_window_outer(const Window &w, int px, int py)
     if (w.transparent)
         return true;
 
-    int radius = gui_scaled_metric(12);
+    int radius = gui_radius_window();
     if (radius < 0)
         radius = 0;
     return gui_rounded_rect_coverage_local(px - outer.x, py - outer.y, outer.w, outer.h, radius,
@@ -74,7 +74,7 @@ static bool point_in_rounded_window_client(const Window &w, int px, int py)
     if (w.transparent)
         return true;
 
-    int inner_r = gui_radius_xl() - wm_frame_body_inset();
+    int inner_r = gui_radius_window() - wm_frame_body_inset();
     if (inner_r <= 0)
         return true;
 

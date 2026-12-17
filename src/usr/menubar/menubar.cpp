@@ -648,7 +648,7 @@ static Rect menubar_menu_shadow_rect(const Rect &menu_rect)
 static void draw_menu_shadow_top(Surface *canvas, int x, int y, int w, int h)
 {
     int pad = gui_panel_shadow_pad();
-    gui_draw_panel_shadow_clipped(canvas, x, y, w, h, gui_corner_radius(w, h, gui_radius_xl()), x - pad, y - pad,
+    gui_draw_panel_shadow_clipped(canvas, x, y, w, h, gui_corner_radius(w, h, gui_radius_utility()), x - pad, y - pad,
                                   w + pad * 2, pad);
 }
 

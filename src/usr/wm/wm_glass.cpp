@@ -257,7 +257,7 @@ static void glass_prepare_patterns()
     g_pattern_ready = true;
 }
 
-// --- Rounded-box geometry ----------------------------------------------------
+// --- Shared surface geometry -------------------------------------------------
 
 struct GlassDistance
 {
@@ -268,27 +268,8 @@ struct GlassDistance
 
 static GlassDistance glass_distance(float qx, float qy, float hx, float hy, float radius)
 {
-    const float r = glass_clampf(radius, 0.0f, hx < hy ? hx : hy);
-    const float dx = glass_absf(qx) - (hx - r);
-    const float dy = glass_absf(qy) - (hy - r);
-    const float mx = dx > 0.0f ? dx : 0.0f;
-    const float my = dy > 0.0f ? dy : 0.0f;
-    const float length = wm_sqrtf(mx * mx + my * my);
-    const float sx = qx >= 0.0f ? 1.0f : -1.0f;
-    const float sy = qy >= 0.0f ? 1.0f : -1.0f;
-    GlassDistance out = {};
-    out.sd = length + (dx > dy ? (dx < 0.0f ? dx : 0.0f) : (dy < 0.0f ? dy : 0.0f)) - r;
-    if (length > 0.0001f) {
-        out.gx = mx / length * sx;
-        out.gy = my / length * sy;
-    } else if (dx > dy) {
-        out.gx = sx;
-        out.gy = 0.0f;
-    } else {
-        out.gx = 0.0f;
-        out.gy = sy;
-    }
-    return out;
+    const GuiShapeDistance shape = gui_rounded_rect_signed_distance(qx, qy, hx, hy, radius);
+    return {shape.distance, shape.gradient_x, shape.gradient_y};
 }
 
 static bool glass_map_style_matches(const GlassStyle &style)
@@ -343,8 +324,7 @@ static const GlassTexel *glass_build_map(int width, int height, int margin_x, in
             const float qx = px - hx;
             const float qy = py - hy;
             const GlassDistance distance = glass_distance(qx, qy, hx, hy, (float)style.radius);
-            const float coverage = glass_clampf(0.5f - distance.sd, 0.0f, 1.0f);
-            texel.coverage = glass_byte(coverage);
+            texel.coverage = gui_rounded_rect_coverage_local(x, y, width, height, style.radius, GUI_ROUNDED_EDGE_ALL);
             if (texel.coverage == 0)
                 continue;
 
@@ -805,7 +785,7 @@ void glass_solid(Surface *dst, const GlassStyle &style, uint32_t fill, uint32_t 
                 glass_distance((float)x + 0.5f - hx, (float)y + 0.5f - hy, hx, hy, (float)style.radius);
             const float t = distance.sd < 0.0f ? -distance.sd : 0.0f;
             const uint32_t color = t < 1.0f ? edge : (t < 2.0f ? inner : fill);
-            const int alpha = glass_byte(glass_clampf(0.5f - distance.sd, 0.0f, 1.0f));
+            const int alpha = gui_rounded_rect_coverage_local(x, y, width, height, style.radius, GUI_ROUNDED_EDGE_ALL);
             if (alpha == 0) {
                 row[x] = 0;
                 continue;

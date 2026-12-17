@@ -16,6 +16,7 @@
 #include "gui_canvas_utils.h"
 #include "gui_fd_transfer.h"
 #include "gui_pixops.h"
+#include "gui_shape_internal.h"
 
 static Registry *g_registry = NULL;
 extern "C" {
@@ -681,15 +682,6 @@ static void paint_solid_rect(Surface *s, int32_t x, int32_t y, int32_t w, int32_
     }
 }
 
-static inline float libgui_fabsf(float x)
-{
-    return x < 0.0f ? -x : x;
-}
-static inline float libgui_maxf(float a, float b)
-{
-    return a > b ? a : b;
-}
-
 static inline float libgui_sqrt(float n)
 {
     float result;
@@ -711,125 +703,6 @@ static inline uint8_t disk_coverage_from_dist_sq(float dist_sq, float r)
     float dist = libgui_sqrt(dist_sq);
     float cov = r + 0.5f - dist;
     return static_cast<uint8_t>(cov * 255.0f + 0.5f);
-}
-
-static inline uint8_t disk_coverage(float dx, float dy, float r)
-{
-    return disk_coverage_from_dist_sq(dx * dx + dy * dy, r);
-}
-static constexpr int k_round_mask_cache_entries = 16;
-static constexpr uint32_t GUI_ROUNDED_EDGE_TOP = 1u;
-static constexpr uint32_t GUI_ROUNDED_EDGE_BOTTOM = 2u;
-static constexpr uint32_t GUI_ROUNDED_EDGE_ALL = GUI_ROUNDED_EDGE_TOP | GUI_ROUNDED_EDGE_BOTTOM;
-
-struct RoundedCornerMaskCacheEntry
-{
-    int radius = 0;
-    int scale_pct = 0;
-    uint32_t age = 0;
-    uint8_t *fill = nullptr;
-};
-
-static RoundedCornerMaskCacheEntry g_round_mask_cache[k_round_mask_cache_entries];
-static uint32_t g_round_mask_cache_age = 1;
-
-static uint8_t *build_rounded_corner_fill_mask(int radius)
-{
-    if (radius <= 0)
-        return nullptr;
-    size_t count = static_cast<size_t>(radius) * static_cast<size_t>(radius);
-    uint8_t *mask = static_cast<uint8_t *>(malloc(count));
-    if (!mask)
-        return nullptr;
-
-    float rf = static_cast<float>(radius);
-    for (int row = 0; row < radius; row++) {
-        for (int col = 0; col < radius; col++) {
-            float dx = static_cast<float>(col) + 0.5f - rf;
-            float dy = static_cast<float>(row) + 0.5f - rf;
-            mask[static_cast<size_t>(row) * static_cast<size_t>(radius) + static_cast<size_t>(col)] =
-                disk_coverage(dx, dy, rf);
-        }
-    }
-    return mask;
-}
-
-static const RoundedCornerMaskCacheEntry *get_rounded_corner_mask_entry(int radius)
-{
-    if (radius <= 0)
-        return nullptr;
-    int scale_pct = gui_ui_scale_pct();
-    RoundedCornerMaskCacheEntry *victim = &g_round_mask_cache[0];
-
-    for (int i = 0; i < k_round_mask_cache_entries; i++) {
-        RoundedCornerMaskCacheEntry &entry = g_round_mask_cache[i];
-        if (entry.fill && entry.radius == radius && entry.scale_pct == scale_pct) {
-            entry.age = ++g_round_mask_cache_age;
-            return &entry;
-        }
-        if (!entry.fill) {
-            victim = &entry;
-            break;
-        }
-        if (entry.age < victim->age)
-            victim = &entry;
-    }
-
-    uint8_t *mask = build_rounded_corner_fill_mask(radius);
-    if (!mask)
-        return nullptr;
-    if (victim->fill)
-        free(victim->fill);
-    victim->radius = radius;
-    victim->scale_pct = scale_pct;
-    victim->age = ++g_round_mask_cache_age;
-    victim->fill = mask;
-    return victim;
-}
-
-static inline uint8_t rounded_corner_mask_alpha(const RoundedCornerMaskCacheEntry *entry, int local_x, int local_y)
-{
-    if (!entry || !entry->fill || local_x < 0 || local_y < 0 || local_x >= entry->radius || local_y >= entry->radius)
-        return 0;
-    return entry
-        ->fill[static_cast<size_t>(local_y) * static_cast<size_t>(entry->radius) + static_cast<size_t>(local_x)];
-}
-
-uint8_t gui_rounded_rect_coverage_local(int32_t col, int32_t row, int32_t w, int32_t h, int32_t r,
-                                        uint32_t rounded_edges)
-{
-    if (w <= 0 || h <= 0 || col < 0 || row < 0 || col >= w || row >= h)
-        return 0;
-    if ((rounded_edges & GUI_ROUNDED_EDGE_ALL) == 0)
-        return 255;
-    if (r < 0)
-        r = 0;
-    if (r > w / 2)
-        r = w / 2;
-    if (r > h / 2)
-        r = h / 2;
-    if (r <= 0)
-        return 255;
-
-    bool top_band = (rounded_edges & GUI_ROUNDED_EDGE_TOP) && row < r;
-    bool bottom_band = (rounded_edges & GUI_ROUNDED_EDGE_BOTTOM) && row >= h - r;
-    if (!top_band && !bottom_band)
-        return 255;
-    if (col >= r && col < w - r)
-        return 255;
-
-    const RoundedCornerMaskCacheEntry *entry = get_rounded_corner_mask_entry(r);
-    if (!entry) {
-        float cx_f = static_cast<float>((col < r) ? r : (w - r));
-        float cy_f = static_cast<float>(top_band ? r : (h - r));
-        float dx = static_cast<float>(col) + 0.5f - cx_f;
-        float dy = static_cast<float>(row) + 0.5f - cy_f;
-        return disk_coverage(dx, dy, static_cast<float>(r));
-    }
-
-    int local_x = (col < r) ? col : (w - 1 - col);
-    int local_y = top_band ? row : (h - 1 - row);
-    return rounded_corner_mask_alpha(entry, local_x, local_y);
 }
 
 static inline uint8_t rounded_rect_stroke_coverage_local(int32_t col, int32_t row, int32_t w, int32_t h, int32_t r)
@@ -856,7 +729,8 @@ static inline uint8_t circle_fill_coverage(int32_t px, int32_t py, int32_t cx, i
     return disk_coverage_from_dist_sq(dx * dx + dy * dy, static_cast<float>(r));
 }
 
-void gui_fill_rounded_rect(Surface *s, int32_t x, int32_t y, int32_t w, int32_t h, int32_t r, uint32_t color)
+static void fill_rounded_rect_edges(Surface *s, int32_t x, int32_t y, int32_t w, int32_t h, int32_t r, uint32_t color,
+                                    uint32_t rounded_edges)
 {
     if (!s || !s->buffer || w <= 0 || h <= 0)
         return;
@@ -866,7 +740,7 @@ void gui_fill_rounded_rect(Surface *s, int32_t x, int32_t y, int32_t w, int32_t 
         r = w / 2;
     if (r > h / 2)
         r = h / 2;
-    if (r == 0) {
+    if (r == 0 || (rounded_edges & GUI_ROUNDED_EDGE_ALL) == 0) {
         gui_fill_rect(s, x, y, w, h, color);
         return;
     }
@@ -875,15 +749,21 @@ void gui_fill_rounded_rect(Surface *s, int32_t x, int32_t y, int32_t w, int32_t 
     if (base_alpha == 0)
         return;
     uint32_t pitch = s->pitch / 4;
+    const int top_inset = (rounded_edges & GUI_ROUNDED_EDGE_TOP) ? r : 0;
+    const int bottom_inset = (rounded_edges & GUI_ROUNDED_EDGE_BOTTOM) ? r : 0;
 
     paint_solid_rect(s, x + r, y, w - r * 2, h, color);
-    paint_solid_rect(s, x, y + r, r, h - r * 2, color);
-    paint_solid_rect(s, x + w - r, y + r, r, h - r * 2, color);
+    paint_solid_rect(s, x, y + top_inset, r, h - top_inset - bottom_inset, color);
+    paint_solid_rect(s, x + w - r, y + top_inset, r, h - top_inset - bottom_inset, color);
 
-    const RoundedCornerMaskCacheEntry *entry = get_rounded_corner_mask_entry(r);
+    const bool circular = rounded_edges == GUI_ROUNDED_EDGE_ALL && r >= (w < h ? w : h) / 2;
+    const GuiRoundedCornerMask *entry = gui_rounded_corner_mask_acquire(r, circular);
     for (int corner = 0; corner < 4; corner++) {
         bool right = (corner & 1) != 0;
         bool bottom = (corner & 2) != 0;
+        if ((bottom && (rounded_edges & GUI_ROUNDED_EDGE_BOTTOM) == 0) ||
+            (!bottom && (rounded_edges & GUI_ROUNDED_EDGE_TOP) == 0))
+            continue;
         int32_t cx0 = right ? x + w - r : x;
         int32_t cy0 = bottom ? y + h - r : y;
         int32_t start_y = cy0 < 0 ? 0 : cy0;
@@ -902,14 +782,24 @@ void gui_fill_rounded_rect(Surface *s, int32_t x, int32_t y, int32_t w, int32_t 
                 if (entry) {
                     int32_t local_x = right ? (x + w - 1 - px) : (px - x);
                     int32_t local_y = bottom ? (y + h - 1 - py) : (py - y);
-                    coverage = rounded_corner_mask_alpha(entry, local_x, local_y);
+                    coverage = gui_rounded_corner_mask_alpha(entry, local_x, local_y);
                 } else {
-                    coverage = gui_rounded_rect_coverage_local(px - x, py - y, w, h, r, GUI_ROUNDED_EDGE_ALL);
+                    coverage = gui_rounded_rect_coverage_local(px - x, py - y, w, h, r, rounded_edges);
                 }
                 paint_pixel_coverage(&dst_row[px], color, coverage, base_alpha);
             }
         }
     }
+}
+
+void gui_fill_rounded_rect(Surface *s, int32_t x, int32_t y, int32_t w, int32_t h, int32_t r, uint32_t color)
+{
+    fill_rounded_rect_edges(s, x, y, w, h, r, color, GUI_ROUNDED_EDGE_ALL);
+}
+
+void gui_fill_top_rounded_panel(Surface *s, int x, int y, int w, int h, int r, uint32_t color)
+{
+    fill_rounded_rect_edges(s, x, y, w, h, r, color, GUI_ROUNDED_EDGE_TOP);
 }
 
 void gui_draw_rounded_rect(Surface *s, int32_t x, int32_t y, int32_t w, int32_t h, int32_t r, uint32_t color)
@@ -2752,7 +2642,7 @@ void gui_app_draw_nav_item(Surface *s, int x, int y, int w, int h, GuiGlyphKind 
     const int pad_x = gui_space_1();
     const int r = gui_radius_sm();
     if (active) {
-        // Neutral selection capsule, not solid blue — Adwaita/macOS sidebar
+        // Neutral selection capsule, not solid blue — the shared sidebar
         // selection uses a subtle white overlay with crisp white text.
         gui_fill_rounded_rect(s, x, y, w, h, r, gui_active_wash_color());
     } else if (hovered) {
@@ -3054,7 +2944,8 @@ void gui_app_draw_segmented_choice(Surface *s, int x, int y, int w, int h, const
     if (!s || !labels || count <= 0 || w <= 0 || h <= 0)
         return;
     const int pad = gui_scaled_metric(2);
-    int outer_r = gui_corner_radius(w, h, gui_radius_sm() + pad);
+    int outer_r = gui_corner_radius(w, h, gui_radius_control());
+    const int inner_r = gui_inset_radius(outer_r, pad);
     // Inset well the segments sit in.
     gui_fill_rounded_rect(s, x, y, w, h, outer_r, g_gui_style.app_bg);
     gui_draw_rounded_rect(s, x, y, w, h, outer_r, gui_edge_wash_color());
@@ -3074,11 +2965,10 @@ void gui_app_draw_segmented_choice(Surface *s, int x, int y, int w, int h, const
             int pill_w = actual_w - pad * 2;
             if (pill_w > 0 && pill_h > 0) {
                 if (active) {
-                    gui_fill_rounded_rect(s, pill_x, pill_y + 1, pill_w, pill_h, gui_radius_sm(), 0x28000000u);
-                    gui_fill_rounded_rect(s, pill_x, pill_y, pill_w, pill_h, gui_radius_sm(),
-                                          g_gui_style.app_surface_alt);
+                    gui_fill_rounded_rect(s, pill_x, pill_y + 1, pill_w, pill_h, inner_r, 0x28000000u);
+                    gui_fill_rounded_rect(s, pill_x, pill_y, pill_w, pill_h, inner_r, g_gui_style.app_surface_alt);
                 } else {
-                    gui_fill_rounded_rect(s, pill_x, pill_y, pill_w, pill_h, gui_radius_sm(), gui_hover_wash_color());
+                    gui_fill_rounded_rect(s, pill_x, pill_y, pill_w, pill_h, inner_r, gui_hover_wash_color());
                 }
             }
         }
@@ -3104,7 +2994,7 @@ void gui_app_draw_button_ex(Surface *s, int x, int y, int w, int h, const char *
     const int space_2 = gui_space_2();
     uint32_t bg;
     uint32_t fg;
-    int r = gui_corner_radius(w, h, gui_radius_sm());
+    int r = gui_corner_radius(w, h, gui_radius_control());
 
     if (primary) {
         bg = g_gui_style.accent;
@@ -3340,7 +3230,7 @@ void gui_draw_popup_menu_ext_clipped(Surface *s, int x, int y, int w, const GuiM
     int separator_inset = popup_menu_separator_inset();
     int y_cursor = y + popup_menu_outer_pad_y();
 
-    int radius = gui_corner_radius(w, menu_h, gui_radius_xl());
+    int radius = gui_corner_radius(w, menu_h, gui_radius_utility());
 
     gui_draw_panel_shadow_clipped(s, x, y, w, menu_h, radius, clip_x, clip_y, clip_w, clip_h);
 
@@ -3462,8 +3352,8 @@ void gui_draw_panel_shadow_clipped(Surface *s, int32_t x, int32_t y, int32_t w, 
     if (iw <= 0 || ih <= 0)
         return;
 
-    // macOS-like presence: a visible contact edge that eases into a long
-    // ambient tail — subtle, not obvious. Opaque black as the blend source;
+    // A visible contact edge eases into a long ambient tail. Use opaque black
+    // as the blend source;
     // the per-pixel coverage carries the alpha (gui_blend_pixel scales
     // src_a by coverage, so a zero-alpha src would be a no-op).
     const uint32_t max_alpha = gui_theme_is_light() ? 0x30u : 0x38u;
@@ -3471,7 +3361,6 @@ void gui_draw_panel_shadow_clipped(Surface *s, int32_t x, int32_t y, int32_t w, 
     const float half_h = (float)h * 0.5f;
     const float cxr = (float)x + half_w;
     const float cyr = (float)y + half_h;
-    const float fr = (float)r;
     const float fpad = (float)pad;
     const uint32_t stride = s->pitch / 4;
 
@@ -3481,19 +3370,10 @@ void gui_draw_panel_shadow_clipped(Surface *s, int32_t x, int32_t y, int32_t w, 
         // so integer sampling classifies the first outside pixel on
         // right/bottom as interior (dist==0) and clips its shadow, while
         // left/top keep theirs — an asymmetric 1-px transparent band.
-        const float qy = fabsf((float)py + 0.5f - cyr) - (half_h - fr);
+        const float qy = (float)py + 0.5f - cyr;
         for (int32_t px = ix; px < ix + iw; px++) {
-            const float qx = fabsf((float)px + 0.5f - cxr) - (half_w - fr);
-            // Rounded-rect signed distance (negative inside the silhouette):
-            // length(max(q,0)) + min(max(qx,qy),0) - radius. The clamped
-            // form used here yields identical outside distances.
-            const float ax = qx > 0.0f ? qx : 0.0f;
-            const float ay = qy > 0.0f ? qy : 0.0f;
-            const float out = (ax > ay ? ax : ay);
-            // Straight edges dominate the shadow rim and need no Euclidean
-            // distance square root; only rounded corners combine both axes.
-            const float outside = (ax == 0.0f || ay == 0.0f) ? out : sqrtf(ax * ax + ay * ay);
-            const float dist = outside - fr;
+            const float qx = (float)px + 0.5f - cxr;
+            const float dist = gui_rounded_rect_signed_distance(qx, qy, half_w, half_h, (float)r).distance;
             if (dist <= 0.0f)
                 continue; // interior: the body covers it
             if (dist >= fpad)
@@ -3572,7 +3452,7 @@ void gui_draw_window_frame(Surface *s, int x, int y, int w, int h, int radius, u
 
 static int dialog_panel_radius()
 {
-    return gui_radius_xl();
+    return gui_radius_alert();
 }
 
 GuiDialogLayout gui_dialog_layout(int view_w, int view_h, const char *const *lines, int line_count, bool has_field)

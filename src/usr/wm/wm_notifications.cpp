@@ -192,7 +192,7 @@ void draw_toast_overlay_clipped(const DirtyRect &clip)
     if (!active_toast)
         return;
 
-    int radius = gui_radius_xl();
+    int radius = gui_radius_utility();
 
     gui_draw_panel_shadow_clipped(&g_backbuffer, toast_box.x, toast_box.y, toast_box.w, toast_box.h, radius, clip.x,
                                   clip.y, clip.w, clip.h);
@@ -216,7 +216,7 @@ void draw_notification_center_clipped(const DirtyRect &clip, int start_y)
     if (!rect_intersection(clip, damage, nullptr))
         return;
 
-    int radius = gui_radius_xl();
+    int radius = gui_radius_utility();
 
     gui_draw_panel_shadow_clipped(&g_backbuffer, box.x, box.y, box.w, box.h, radius, clip.x, clip.y, clip.w, clip.h);
     // Draw the frame without the light rim, then the header, then the rim on top,

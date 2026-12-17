@@ -424,6 +424,7 @@ libgui = static_library(
     'src/usr/libgui/font.cpp',
     'src/usr/libgui/image.cpp',
     'src/usr/libgui/gui_pixops.cpp',
+    'src/usr/libgui/gui_shape.cpp',
   ],
   include_directories : [kernel_inc, user_inc],
   cpp_args : user_cpp_args,
@@ -1067,6 +1068,10 @@ if qemu.found() and ovmf_code != '' and fs.exists(ovmf_code)
     qemu_smoke_success_args += [
       '--success', 'task teardown audit: PASS',
     ]
+    # Shared continuous-corner geometry, masks and capsule invariants.
+    qemu_smoke_success_args += [
+      '--success', 'shape self-test: PASS',
+    ]
     # SIMD/canvas pixel operations, including padded-stride surface blits.
     qemu_smoke_success_args += [
       '--success', 'pixel op self-test: PASS',
@@ -1110,6 +1115,7 @@ if qemu.found() and ovmf_code != '' and fs.exists(ovmf_code)
       '--fail', 'detach=FAIL',
       '--fail', 'tls=FAIL',
       '--fail', 'task teardown audit: FAIL',
+      '--fail', 'shape self-test: FAIL',
       '--fail', 'pixel op self-test: FAIL',
       '--fail', 'font self-test: FAIL',
       '--fail', 'textedit self-test: FAIL',

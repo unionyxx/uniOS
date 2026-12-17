@@ -51,7 +51,7 @@ void get_window_opaque_cover_rects(const Window &w, DirtyRect *out_rects, int *o
     int eff_h = window_effective_h(w);
 
     int side_inset = window_safe_side_inset();
-    int radius = gui_scaled_metric(12) - wm_frame_border();
+    int radius = gui_radius_window() - wm_frame_border();
     if (radius < side_inset)
         radius = side_inset;
 
@@ -91,7 +91,7 @@ DirtyRect window_opaque_bounds(const Window &w)
     int eff_w = window_effective_w(w);
     int eff_h = window_effective_h(w);
     int side_inset = window_safe_side_inset();
-    int radius = gui_scaled_metric(12) - wm_frame_border();
+    int radius = gui_radius_window() - wm_frame_border();
     if (radius < side_inset)
         radius = side_inset;
 

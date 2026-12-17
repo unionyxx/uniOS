@@ -75,6 +75,10 @@ Registry *wm_bootstrap()
     run_pixops_selftest = true;
 #endif
     if (run_pixops_selftest) {
+        bool shape_ok = gui_shape_self_test();
+        LOG_INFO("wm", "shape self-test: %s", shape_ok ? "PASS" : "FAIL");
+        if (!shape_ok)
+            LOG_ERROR("wm", "continuous surface geometry is inconsistent; rounded rendering may be corrupt");
         bool pixops_ok = gui_pixops_self_test() && wm_alpha_blit_self_test() && wm_decoration_self_test();
         LOG_INFO("wm", "pixel op self-test: %s", pixops_ok ? "PASS" : "FAIL");
         if (!pixops_ok)

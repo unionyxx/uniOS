@@ -4,6 +4,8 @@
 #include <textedit.h>
 #include <uapi/gui.h>
 
+#include "gui_shape.h"
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -309,6 +311,7 @@ void gui_fill_rect(Surface *s, int32_t x, int32_t y, int32_t w, int32_t h, uint3
 // which overwrites. Used for dimming scrims over content.
 void gui_fill_rect_blend(Surface *s, int32_t x, int32_t y, int32_t w, int32_t h, uint32_t color);
 void gui_fill_rounded_rect(Surface *s, int32_t x, int32_t y, int32_t w, int32_t h, int32_t r, uint32_t color);
+void gui_fill_top_rounded_panel(Surface *s, int x, int y, int w, int h, int r, uint32_t color);
 void gui_draw_rounded_rect(Surface *s, int32_t x, int32_t y, int32_t w, int32_t h, int32_t r, uint32_t color);
 void gui_fill_circle(Surface *s, int32_t x, int32_t y, int32_t r, uint32_t color);
 void gui_draw_circle_stroke(Surface *s, int32_t x, int32_t y, int32_t r, int32_t thickness, uint32_t color);
@@ -373,9 +376,6 @@ void gui_blit_argb(Surface *dest, const uint32_t *pixels, int32_t src_w, int32_t
 void gui_blit_rect(Surface *dest, Surface *src, int32_t dx, int32_t dy, int32_t sx, int32_t sy, int32_t w, int32_t h);
 void gui_blit_rect_fill(Surface *dest, Surface *src, int32_t dx, int32_t dy, int32_t sx, int32_t sy, int32_t w,
                         int32_t h, uint32_t fill);
-uint8_t gui_rounded_rect_coverage_local(int32_t col, int32_t row, int32_t w, int32_t h, int32_t r,
-                                        uint32_t rounded_edges);
-
 void gui_blit_to_screen_rect(Surface *src, int32_t x, int32_t y, int32_t w, int32_t h);
 
 bool gui_load_uoic(const char *path, uint32_t logical_px, uint32_t display_scale_pct, Surface *out);
@@ -611,7 +611,7 @@ static inline int gui_radius_xs(void)
 
 static inline int gui_radius_sm(void)
 {
-    return gui_scaled_metric(6);
+    return gui_scaled_metric(8);
 }
 
 static inline int gui_radius_md(void)
@@ -621,17 +621,52 @@ static inline int gui_radius_md(void)
 
 static inline int gui_radius_lg(void)
 {
-    return gui_scaled_metric(12);
+    return gui_scaled_metric(15);
 }
 
 static inline int gui_radius_xl(void)
 {
-    return gui_scaled_metric(12);
+    return gui_scaled_metric(20);
+}
+
+// Semantic surface radii. Keep geometry decisions at call sites explicit while
+// sharing the same scale and clamping rules across applications and the shell.
+static inline int gui_radius_control(void)
+{
+    return gui_scaled_metric(10);
+}
+
+static inline int gui_radius_utility(void)
+{
+    return gui_scaled_metric(15);
+}
+
+static inline int gui_radius_window(void)
+{
+    return gui_scaled_metric(20);
+}
+
+static inline int gui_radius_alert(void)
+{
+    return gui_scaled_metric(26);
 }
 
 static inline int gui_panel_radius(int w, int h)
 {
     return gui_corner_radius(w, h, gui_radius_md());
+}
+
+static inline int gui_inset_radius(int outer_radius, int inset)
+{
+    int radius = outer_radius - (inset > 0 ? inset : 0);
+    return radius > 0 ? radius : 0;
+}
+
+static inline int gui_icon_radius(int size)
+{
+    // Continuous icon masks use 22.37% of the square edge.
+    int preferred = static_cast<int>((static_cast<int64_t>(size) * 2237 + 5000) / 10000);
+    return gui_corner_radius(size, size, preferred);
 }
 
 static inline void gui_fill_surface(Surface *s, uint32_t color)
@@ -661,7 +696,7 @@ uint32_t gui_subtle_card_wash_color(void); // flat tiles/notification cards (~6%
 uint32_t gui_active_wash_color(void);      // active sidebar selection pill (~12%)
 bool gui_theme_is_light(void);             // true when the active theme is GUI_THEME_LIGHT
 
-// The edge every floating surface shares with windows (macOS-style): a dark
+// The edge every floating surface shares with windows: a dark
 // translucent stroke on the outside of the silhouette (it reads as part of the
 // drop shadow) and a light translucent rim just inside it so the layer stays
 // defined when windows overlap. Dark theme raises both opacities a little for a
@@ -678,15 +713,6 @@ void gui_draw_window_frame_no_rim(Surface *s, int x, int y, int w, int h, int ra
 void gui_draw_window_rim(Surface *s, int x, int y, int w, int h, int radius);
 // Edge strokes only, for surfaces that paint their own body (glass panels).
 void gui_draw_window_ring(Surface *s, int x, int y, int w, int h, int radius);
-
-static inline void gui_fill_top_rounded_panel(Surface *s, int x, int y, int w, int h, int r, uint32_t color)
-{
-    if (h <= 0 || w <= 0)
-        return;
-    gui_fill_rounded_rect(s, x, y, w, h, r, color);
-    if (r > 0 && h > r)
-        gui_fill_rect(s, x, y + r, w, h - r, color);
-}
 
 static inline void gui_draw_card_header_ext(Surface *s, int x, int y, int w, int r, const char *title,
                                             const char *detail)
