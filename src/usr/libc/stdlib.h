@@ -9,6 +9,12 @@ void *malloc(size_t size);
 void free(void *ptr);
 void *calloc(size_t nmemb, size_t size);
 void *realloc(void *ptr, size_t size);
+#ifdef __cplusplus
+[[noreturn]] void abort(void);
+#else
+_Noreturn void abort(void);
+#endif
+void qsort(void *base, size_t nmemb, size_t size, int (*compare)(const void *, const void *));
 
 int atoi(const char *str);
 long atol(const char *str);
@@ -17,6 +23,7 @@ long strtol(const char *nptr, char **endptr, int base);
 unsigned long strtoul(const char *nptr, char **endptr, int base);
 long long strtoll(const char *nptr, char **endptr, int base);
 unsigned long long strtoull(const char *nptr, char **endptr, int base);
+double strtod(const char *nptr, char **endptr);
 
 void srand(unsigned int seed);
 int rand(void);

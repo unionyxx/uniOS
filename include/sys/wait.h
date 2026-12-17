@@ -19,6 +19,10 @@ extern "C" {
 
 pid_t wait(int *status);
 pid_t waitpid(pid_t pid, int *status, int options);
+struct rusage;
+/* wait3 is available for callers with no rusage output. A non-null rusage
+ * request fails with ENOTSUP rather than returning fabricated counters. */
+pid_t wait3(int *status, int options, struct rusage *rusage);
 
 #ifdef __cplusplus
 }

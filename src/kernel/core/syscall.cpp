@@ -2430,6 +2430,19 @@ extern "C" uint64_t syscall_handler(uint64_t syscall_num, uint64_t arg1, uint64_
             return static_cast<uint64_t>(sys_write(static_cast<int>(arg1), reinterpret_cast<const char *>(arg2), arg3));
         case SYS_OPEN:
             return sys_open(reinterpret_cast<const char *>(arg1), (int)arg2, arg3);
+        case SYS_ACCESS: {
+            if ((arg2 & ~(R_OK | W_OK | X_OK)) != 0)
+                return static_cast<uint64_t>(-EINVAL);
+            char path[512];
+            if (!copy_string_from_user(reinterpret_cast<const char *>(arg1), path, sizeof(path) - 1))
+                return static_cast<uint64_t>(-EFAULT);
+            Process *current = process_get_current();
+            if (!current)
+                return static_cast<uint64_t>(-EPERM);
+            char resolved[512];
+            vfs_resolve_relative_path(current->cwd, path, resolved);
+            return static_cast<uint64_t>(vfs_access(resolved, static_cast<int>(arg2)));
+        }
         case SYS_IOCTL:
             return static_cast<uint64_t>(sys_ioctl(static_cast<int>(arg1), arg2, arg3));
         case SYS_SIGACTION:
@@ -2443,6 +2456,9 @@ extern "C" uint64_t syscall_handler(uint64_t syscall_num, uint64_t arg1, uint64_
         case SYS_SIGPENDING:
             return static_cast<uint64_t>(
                 sys_rt_sigpending(reinterpret_cast<sigset_t *>(arg1), static_cast<size_t>(arg2)));
+        case SYS_RT_SIGSUSPEND:
+            return static_cast<uint64_t>(
+                sys_rt_sigsuspend(reinterpret_cast<const sigset_t *>(arg1), static_cast<size_t>(arg2)));
         case SYS_SIGALTSTACK:
             return static_cast<uint64_t>(
                 sys_sigaltstack(reinterpret_cast<const stack_t *>(arg1), reinterpret_cast<stack_t *>(arg2)));
@@ -2598,6 +2614,42 @@ extern "C" uint64_t syscall_handler(uint64_t syscall_num, uint64_t arg1, uint64_
         case SYS_GETUID: {
             Process *p = process_get_current();
             return p ? __atomic_load_n(&p->uid, __ATOMIC_ACQUIRE) : 0;
+        }
+        case SYS_GETGID: {
+            Process *p = process_get_current();
+            return p ? p->gid : 0;
+        }
+        case SYS_UMASK: {
+            Process *p = process_get_current();
+            if (!p)
+                return static_cast<uint64_t>(-EPERM);
+            const uint64_t flags = scheduler_big_lock_irqsave();
+            const mode_t previous = p->umask;
+            Process *member = scheduler_get_process_list();
+            if (member) {
+                Process *const first = member;
+                do {
+                    if (member->leader_pid == p->leader_pid)
+                        __atomic_store_n(&member->umask, static_cast<mode_t>(arg1) & 0777u, __ATOMIC_RELEASE);
+                    member = member->next;
+                } while (member != first);
+            }
+            scheduler_big_unlock_irqrestore(flags);
+            return previous;
+        }
+        case SYS_TIMES: {
+            if (arg1 != 0 && !validate_user_ptr(reinterpret_cast<void *>(arg1), sizeof(struct tms), true))
+                return static_cast<uint64_t>(-EFAULT);
+            struct tms values = {};
+            process_fill_times(&values);
+            if (arg1 != 0) {
+                STAC();
+                const bool copied = safe_copy_to_user(reinterpret_cast<void *>(arg1), &values, sizeof(values));
+                CLAC();
+                if (!copied)
+                    return static_cast<uint64_t>(-EFAULT);
+            }
+            return timer_get_ticks();
         }
         case SYS_YIELD:
             scheduler_yield();

@@ -14,6 +14,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <uapi/auxv.h>
+#include <uapi/time.h>
 
 static constexpr uint64_t k_user_stack_top = 0x0000700000000000ULL;
 static constexpr uint64_t k_page_size = 0x1000ULL;
@@ -775,7 +776,7 @@ static void exec_random_bytes(uint8_t out[16])
         {AT_SECURE, 0},
         {AT_RANDOM, random_addr},
         {AT_HWCAP, 0},
-        {AT_CLKTCK, 100},
+        {AT_CLKTCK, CLK_TCK},
         {AT_PLATFORM, platform_addr},
         {AT_EXECFN, execfn_addr},
     };

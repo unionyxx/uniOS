@@ -57,6 +57,8 @@ void signal_reset_for_exec(Process *p);
 // rt_sigprocmask(2) and rt_sigpending(2). `sigsetsize` must be sizeof(sigset_t).
 [[nodiscard]] int64_t sys_rt_sigprocmask(int how, const sigset_t *set, sigset_t *oldset, size_t sigsetsize);
 [[nodiscard]] int64_t sys_rt_sigpending(sigset_t *set, size_t sigsetsize);
+// Atomically replace the mask and sleep until a signal becomes pending.
+[[nodiscard]] int64_t sys_rt_sigsuspend(const sigset_t *set, size_t sigsetsize);
 // sigaltstack(2): per-thread alternate handler stack.
 [[nodiscard]] int64_t sys_sigaltstack(const stack_t *ss, stack_t *old_ss);
 // rt_sigaction(2). `sigsetsize` must be sizeof(sigset_t).

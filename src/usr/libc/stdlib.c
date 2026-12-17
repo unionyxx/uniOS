@@ -1,6 +1,7 @@
 #include "stdlib.h"
 
 #include <errno.h>
+#include <float.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
@@ -307,6 +308,42 @@ void *realloc(void *ptr, size_t size)
     return new_ptr;
 }
 
+static void qsort_swap(unsigned char *a, unsigned char *b, size_t size)
+{
+    for (size_t i = 0; i < size; i++) {
+        const unsigned char temporary = a[i];
+        a[i] = b[i];
+        b[i] = temporary;
+    }
+}
+
+static void qsort_sift_down(unsigned char *base, size_t root, size_t count, size_t size,
+                            int (*compare)(const void *, const void *))
+{
+    while (root < count / 2) {
+        size_t child = root * 2 + 1;
+        if (child + 1 < count && compare(base + child * size, base + (child + 1) * size) < 0)
+            child++;
+        if (compare(base + root * size, base + child * size) >= 0)
+            return;
+        qsort_swap(base + root * size, base + child * size, size);
+        root = child;
+    }
+}
+
+void qsort(void *base, size_t nmemb, size_t size, int (*compare)(const void *, const void *))
+{
+    if (nmemb < 2 || size == 0)
+        return;
+    unsigned char *bytes = base;
+    for (size_t start = nmemb / 2; start > 0; start--)
+        qsort_sift_down(bytes, start - 1, nmemb, size, compare);
+    for (size_t end = nmemb; end > 1; end--) {
+        qsort_swap(bytes, bytes + (end - 1) * size, size);
+        qsort_sift_down(bytes, 0, end - 1, size, compare);
+    }
+}
+
 typedef struct NumScan
 {
     const char *end;
@@ -429,6 +466,143 @@ long long strtoll(const char *nptr, char **endptr, int base)
 unsigned long long strtoull(const char *nptr, char **endptr, int base)
 {
     return (unsigned long long)strtoul(nptr, endptr, base);
+}
+
+static int strtod_space(char c)
+{
+    return c == ' ' || (c >= '\t' && c <= '\r');
+}
+
+static char strtod_lower(char c)
+{
+    return c >= 'A' && c <= 'Z' ? (char)(c + ('a' - 'A')) : c;
+}
+
+static bool strtod_word(const char *text, const char *word)
+{
+    while (*word) {
+        if (strtod_lower(*text++) != *word++)
+            return false;
+    }
+    return true;
+}
+
+static long double strtod_power10(unsigned int exponent)
+{
+    long double result = 1.0L;
+    long double factor = 10.0L;
+    while (exponent) {
+        if (exponent & 1u)
+            result *= factor;
+        exponent >>= 1;
+        if (exponent)
+            factor *= factor;
+    }
+    return result;
+}
+
+double strtod(const char *nptr, char **endptr)
+{
+    if (!nptr)
+        return 0.0;
+    const char *cursor = nptr;
+    while (strtod_space(*cursor))
+        cursor++;
+    bool negative = false;
+    if (*cursor == '+' || *cursor == '-') {
+        negative = *cursor == '-';
+        cursor++;
+    }
+
+    if (strtod_word(cursor, "inf")) {
+        cursor += 3;
+        if (strtod_word(cursor, "inity"))
+            cursor += 5;
+        if (endptr)
+            *endptr = (char *)cursor;
+        const double value = __builtin_inf();
+        return negative ? -value : value;
+    }
+    if (strtod_word(cursor, "nan")) {
+        cursor += 3;
+        if (*cursor == '(') {
+            const char *payload = cursor + 1;
+            while ((*payload >= 'a' && *payload <= 'z') || (*payload >= 'A' && *payload <= 'Z') ||
+                   (*payload >= '0' && *payload <= '9') || *payload == '_')
+                payload++;
+            if (*payload == ')')
+                cursor = payload + 1;
+        }
+        if (endptr)
+            *endptr = (char *)cursor;
+        const double value = __builtin_nan("");
+        return negative ? -value : value;
+    }
+
+    long double mantissa = 0.0L;
+    int decimal_exponent = 0;
+    bool any = false;
+    while (*cursor >= '0' && *cursor <= '9') {
+        any = true;
+        if (mantissa < 1000000000000000000.0L)
+            mantissa = mantissa * 10.0L + (long double)(*cursor - '0');
+        else
+            decimal_exponent++;
+        cursor++;
+    }
+    if (*cursor == '.') {
+        cursor++;
+        while (*cursor >= '0' && *cursor <= '9') {
+            any = true;
+            if (mantissa < 1000000000000000000.0L) {
+                mantissa = mantissa * 10.0L + (long double)(*cursor - '0');
+                decimal_exponent--;
+            }
+            cursor++;
+        }
+    }
+    if (!any) {
+        if (endptr)
+            *endptr = (char *)nptr;
+        return 0.0;
+    }
+
+    if (*cursor == 'e' || *cursor == 'E') {
+        const char *marker = cursor + 1;
+        bool exponent_negative = false;
+        if (*marker == '+' || *marker == '-') {
+            exponent_negative = *marker == '-';
+            marker++;
+        }
+        if (*marker >= '0' && *marker <= '9') {
+            unsigned int explicit_exponent = 0;
+            while (*marker >= '0' && *marker <= '9') {
+                if (explicit_exponent < 10000)
+                    explicit_exponent = explicit_exponent * 10u + (unsigned int)(*marker - '0');
+                if (explicit_exponent > 10000)
+                    explicit_exponent = 10000;
+                marker++;
+            }
+            decimal_exponent += exponent_negative ? -(int)explicit_exponent : (int)explicit_exponent;
+            cursor = marker;
+        }
+    }
+    if (endptr)
+        *endptr = (char *)cursor;
+
+    long double value = mantissa;
+    if (decimal_exponent > 0)
+        value *= strtod_power10((unsigned int)decimal_exponent);
+    else if (decimal_exponent < 0)
+        value /= strtod_power10((unsigned int)-decimal_exponent);
+    if (negative)
+        value = -value;
+    const double converted = (double)value;
+    const double magnitude = converted < 0.0 ? -converted : converted;
+    if (mantissa != 0.0L &&
+        (magnitude == __builtin_inf() || magnitude == 0.0 || (magnitude < DBL_MIN && magnitude != __builtin_inf())))
+        errno = ERANGE;
+    return converted;
 }
 
 long atol(const char *str)

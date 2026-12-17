@@ -726,6 +726,31 @@ void signal_reset_for_exec(Process *p)
     return 0;
 }
 
+[[nodiscard]] int64_t sys_rt_sigsuspend(const sigset_t *set, size_t sigsetsize)
+{
+    if (sigsetsize != sizeof(sigset_t))
+        return -EINVAL;
+    Process *p = process_get_current();
+    if (!p)
+        return -EPERM;
+    if (!validate_user_ptr(set, sizeof(*set), false))
+        return -EFAULT;
+    sigset_t requested = 0;
+    KSTAC();
+    const bool copied = safe_copy_from_user(&requested, set, sizeof(requested));
+    KCLAC();
+    if (!copied)
+        return -EFAULT;
+
+    const uint64_t previous = __atomic_load_n(&p->signals.blocked, __ATOMIC_ACQUIRE);
+    const uint64_t temporary = ((static_cast<uint64_t>(requested) << 1) & kAllSignals) & ~kUnmaskable;
+    __atomic_store_n(&p->signals.blocked, temporary, __ATOMIC_RELEASE);
+    while (!scheduler_signal_pending(p))
+        scheduler_sleep_ms(1000);
+    __atomic_store_n(&p->signals.blocked, previous, __ATOMIC_RELEASE);
+    return -EINTR;
+}
+
 [[nodiscard]] int64_t sys_rt_sigpending(sigset_t *set, size_t sigsetsize)
 {
     if (sigsetsize != sizeof(sigset_t))

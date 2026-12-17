@@ -56,6 +56,7 @@ extern "C" {
 #define SIGSET_NBITS 64
 
 typedef void (*sighandler_t)(int);
+typedef int sig_atomic_t;
 
 /* sigaction flags. */
 #define SA_NOCLDSTOP 0x00000001u

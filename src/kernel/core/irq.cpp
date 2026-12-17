@@ -569,7 +569,12 @@ void apic_stop_other_cpus()
 extern "C" void irq_handler(void *stack_frame)
 {
     // This magic offset is ABI-fragile. Replace with a real InterruptFrame struct.
-    const uint8_t vector = static_cast<uint8_t>(static_cast<uint64_t *>(stack_frame)[15]);
+    const uint64_t *const words = static_cast<uint64_t *>(stack_frame);
+    const uint8_t vector = static_cast<uint8_t>(words[15]);
+    // Saved registers occupy 0..14, vector/error 15..16, then the CPU's
+    // RIP/CS frame at 17..18. Timer sampling attributes this tick to the
+    // privilege level that was interrupted.
+    const bool interrupted_user = (words[18] & 3u) != 0;
 
     if (vector == kVectorSpurious)
         return;
@@ -586,7 +591,7 @@ extern "C" void irq_handler(void *stack_frame)
         if (curr && curr->preempt_count > 0) {
             curr->preempt_pending = 1;
         } else {
-            scheduler_schedule_elapsed(elapsed_jiffies);
+            scheduler_schedule_elapsed(elapsed_jiffies, interrupted_user);
         }
         return;
     }
@@ -610,7 +615,7 @@ extern "C" void irq_handler(void *stack_frame)
             // slice accounting/demotion; the wake walkers stay unconditional
             // (cheap no-ops when ticks did not advance); queue requeue/pop
             // and preemption are unconditional.
-            scheduler_schedule_elapsed(0);
+            scheduler_schedule_elapsed(0, interrupted_user);
         }
         return;
     }

@@ -954,7 +954,7 @@ Process *process_find_by_pid_locked(uint64_t pid)
     return nullptr;
 }
 
-static void scheduler_schedule_internal(uint32_t elapsed_jiffies = 0)
+static void scheduler_schedule_internal(uint32_t elapsed_jiffies = 0, bool interrupted_user = false)
 {
     Process *cur = current_proc();
     // This core's private idle task: never queued, never demoted.
@@ -970,6 +970,10 @@ static void scheduler_schedule_internal(uint32_t elapsed_jiffies = 0)
     const uint64_t now = timer_get_ticks();
     if (elapsed_jiffies > 0) {
         cur->cpu_time += elapsed_jiffies;
+        if (interrupted_user)
+            cur->user_time += elapsed_jiffies;
+        else
+            cur->system_time += elapsed_jiffies;
         cur->time_slice += elapsed_jiffies;
     }
 
@@ -2177,7 +2181,7 @@ void scheduler_notify_input_waiters()
 
 extern "C" uint64_t g_kernel_scratch_rsp;
 
-void scheduler_schedule_elapsed(uint32_t elapsed_jiffies)
+void scheduler_schedule_elapsed(uint32_t elapsed_jiffies, bool interrupted_user)
 {
     Process *current = current_proc();
     if (!current)
@@ -2189,14 +2193,14 @@ void scheduler_schedule_elapsed(uint32_t elapsed_jiffies)
 
     const uint64_t flags = interrupts_save_disable();
     spinlock_acquire(&g_sched_lock);
-    scheduler_schedule_internal(elapsed_jiffies);
+    scheduler_schedule_internal(elapsed_jiffies, interrupted_user);
     interrupts_restore(flags);
     reap_kernel_zombies();
 }
 
 void scheduler_schedule()
 {
-    scheduler_schedule_elapsed(0);
+    scheduler_schedule_elapsed(0, false);
 }
 
 void scheduler_yield()
@@ -2779,6 +2783,44 @@ void process_stop_current_group(int stop_sig, bool allow_schedule)
     interrupts_restore(flags);
 }
 
+static uint64_t process_time_add(uint64_t left, uint64_t right)
+{
+    return UINT64_MAX - left < right ? UINT64_MAX : left + right;
+}
+
+static clock_t process_clock_time(uint64_t ticks)
+{
+    return ticks > static_cast<uint64_t>(INT64_MAX) ? INT64_MAX : static_cast<clock_t>(ticks);
+}
+
+void process_fill_times(struct tms *out)
+{
+    uint64_t user = 0;
+    uint64_t system = 0;
+    uint64_t child_user = 0;
+    uint64_t child_system = 0;
+    const uint64_t flags = scheduler_big_lock_irqsave();
+    Process *current = current_proc();
+    Process *member = scheduler_get_process_list();
+    if (current && member) {
+        Process *const first = member;
+        do {
+            if (member->leader_pid == current->leader_pid) {
+                user = process_time_add(user, member->user_time);
+                system = process_time_add(system, member->system_time);
+                child_user = process_time_add(child_user, member->child_user_time);
+                child_system = process_time_add(child_system, member->child_system_time);
+            }
+            member = member->next;
+        } while (member != first);
+    }
+    scheduler_big_unlock_irqrestore(flags);
+    out->tms_utime = process_clock_time(user);
+    out->tms_stime = process_clock_time(system);
+    out->tms_cutime = process_clock_time(child_user);
+    out->tms_cstime = process_clock_time(child_system);
+}
+
 [[nodiscard]] int64_t process_waitpid(int64_t pid, int32_t *status, int options)
 {
     return process_waitpid_value(pid, status, options, nullptr);
@@ -2822,6 +2864,16 @@ void process_stop_current_group(int stop_sig, bool allow_schedule)
         }
 
         if (target) {
+            // A joined sibling is not a child process for times(). For a
+            // different thread group, preserve its own and its descendants'
+            // sampled CPU time before the zombie record is released.
+            if (target->leader_pid != current_proc()->leader_pid) {
+                current_proc()->child_user_time = process_time_add(
+                    current_proc()->child_user_time, process_time_add(target->user_time, target->child_user_time));
+                current_proc()->child_system_time =
+                    process_time_add(current_proc()->child_system_time,
+                                     process_time_add(target->system_time, target->child_system_time));
+            }
             if (status)
                 *status = target->exit_status;
             if (value)
@@ -2986,8 +3038,12 @@ void scheduler_sleep(uint64_t ticks)
     const uint64_t flags = interrupts_save_disable();
     spinlock_acquire(&g_sched_lock);
 
-    sleep_queue_push(current_proc(), ticks);
-    scheduler_schedule_internal();
+    // Signal generation takes this same lock. Checking here closes the
+    // check-then-sleep window in pause/sigsuspend and blocking sleep loops.
+    if (!scheduler_signal_pending(current_proc())) {
+        sleep_queue_push(current_proc(), ticks);
+        scheduler_schedule_internal();
+    }
     interrupts_restore(flags);
 }
 

@@ -4,6 +4,7 @@
 #include <errno.h>
 
 #include "stdio.h"
+#include "stdlib.h"
 
 size_t strlen(const char *s)
 {
@@ -39,6 +40,18 @@ char *strncpy(char *dst, const char *src, size_t n)
     while (n--)
         *dst++ = '\0';
     return ret;
+}
+
+char *stpncpy(char *dst, const char *src, size_t n)
+{
+    while (n && *src) {
+        *dst++ = *src++;
+        n--;
+    }
+    char *end = dst;
+    while (n--)
+        *dst++ = '\0';
+    return end;
 }
 
 char *strncat(char *dst, const char *src, size_t n)
@@ -129,6 +142,11 @@ size_t strlcpy(char *dst, const char *src, size_t dst_size)
 static char ascii_lower(char c)
 {
     return (c >= 'A' && c <= 'Z') ? (char)(c + ('a' - 'A')) : c;
+}
+
+int strcasecmp(const char *s1, const char *s2)
+{
+    return strncasecmp(s1, s2, SIZE_MAX);
 }
 
 int strncasecmp(const char *s1, const char *s2, size_t n)
@@ -334,6 +352,41 @@ int itoa(int64_t value, char *buf, int base)
         *p-- = tmp;
     }
     return len;
+}
+
+char *strdup(const char *s)
+{
+    const size_t size = strlen(s) + 1;
+    char *copy = malloc(size);
+    if (copy)
+        memcpy(copy, s, size);
+    return copy;
+}
+
+size_t strspn(const char *s, const char *accept)
+{
+    size_t length = 0;
+    while (s[length] && strchr(accept, s[length]))
+        length++;
+    return length;
+}
+
+size_t strcspn(const char *s, const char *reject)
+{
+    size_t length = 0;
+    while (s[length] && !strchr(reject, s[length]))
+        length++;
+    return length;
+}
+
+char *strpbrk(const char *s, const char *accept)
+{
+    while (*s) {
+        if (strchr(accept, *s))
+            return (char *)s;
+        s++;
+    }
+    return NULL;
 }
 
 static char *strtok_state = NULL;

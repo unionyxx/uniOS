@@ -64,7 +64,7 @@ void scheduler_sever_dead_group_references(uint64_t *old_pml4);
 
 [[nodiscard]] Process *scheduler_get_process_list();
 
-void scheduler_schedule_elapsed(uint32_t elapsed_jiffies);
+void scheduler_schedule_elapsed(uint32_t elapsed_jiffies, bool interrupted_user);
 void scheduler_sleep(uint64_t ticks);
 void scheduler_sleep_ms(uint64_t ms);
 

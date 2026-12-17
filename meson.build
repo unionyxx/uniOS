@@ -294,7 +294,10 @@ libc = static_library(
   'uni_libc',
   [
     'src/usr/libc/cxx.cpp',
+    'src/usr/libc/setjmp.asm',
+    'src/usr/libc/ctype.c',
     'src/usr/libc/errno.c',
+    'src/usr/libc/getopt.c',
     'src/usr/libc/unistd.c',
     'src/usr/libc/signal.c',
     'src/usr/libc/ioctl.c',
@@ -321,6 +324,7 @@ libc = static_library(
   include_directories : user_inc,
   c_args : user_c_args,
   cpp_args : user_cpp_args,
+  nasm_args : ['-f', 'elf64'],
 )
 
 sysroot = custom_target(

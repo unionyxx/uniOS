@@ -182,9 +182,9 @@ def main() -> int:
         "-fcf-protection=none",
         "-nostdinc",
         "-isystem",
-        str(resource_dir / "include"),
-        "-isystem",
         str(sysroot / "include"),
+        "-isystem",
+        str(resource_dir / "include"),
     ]
     if not any(arg.startswith("-std=") for arg in args):
         common.append("-std=c11")

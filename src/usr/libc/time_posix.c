@@ -1,4 +1,5 @@
 #include <sys/time.h>
+#include <sys/times.h>
 #include <uapi/syscalls.h>
 
 #include "err.h"
@@ -44,4 +45,9 @@ int nanosleep(const struct timespec *req, struct timespec *rem)
 int pause(void)
 {
     return ret_int((int64_t)syscall0(SYS_PAUSE));
+}
+
+clock_t times(struct tms *buffer)
+{
+    return (clock_t)ret_i64((int64_t)syscall1(SYS_TIMES, (uint64_t)buffer));
 }

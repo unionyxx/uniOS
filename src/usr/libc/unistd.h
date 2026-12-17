@@ -23,6 +23,15 @@ extern "C" {
 __LIBC_NORETURN void exit(int status);
 __LIBC_NORETURN void _exit(int status);
 pid_t fork(void);
+/* POSIX permits vfork to be equivalent to fork. uniOS uses independent
+ * address spaces and does not suspend the parent until exec. */
+pid_t vfork(void);
+uid_t getuid(void);
+uid_t geteuid(void);
+gid_t getgid(void);
+gid_t getegid(void);
+/* uniOS has a primary gid but no supplementary group list. */
+int getgroups(int size, gid_t list[]);
 
 /* exec replaces the process image. The new program starts with argv, and
  * with envp (execve) or the caller's environ. On failure they return -1
@@ -63,6 +72,10 @@ ssize_t write(int fd, const void *buf, size_t count);
 ssize_t pread(int fd, void *buf, size_t count, off_t offset);
 ssize_t pwrite(int fd, const void *buf, size_t count, off_t offset);
 int open(const char *pathname, int flags, ...);
+int access(const char *pathname, int mode);
+/* AT_FDCWD with flags 0 or AT_EACCESS is supported. Other directory
+ * descriptors fail explicitly instead of being silently ignored. */
+int faccessat(int dirfd, const char *pathname, int mode, int flags);
 int close(int fd);
 int dup(int oldfd);
 int dup2(int oldfd, int newfd);
@@ -74,6 +87,10 @@ int chdir(const char *path);
 char *getcwd(char *buf, size_t size);
 ssize_t getdents64(int fd, void *dirp, size_t count);
 int isatty(int fd);
+
+#define _SC_CLK_TCK 2
+#define _SC_OPEN_MAX 4
+long sysconf(int name);
 
 int waitpid_nohang(int pid, int *status);
 int mkdir(const char *pathname, mode_t mode);

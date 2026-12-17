@@ -5,6 +5,7 @@
 #define SYS_READ 0
 #define SYS_WRITE 1
 #define SYS_OPEN 2
+#define SYS_ACCESS 21
 #define SYS_CLOSE 3
 #define SYS_STAT 4
 #define SYS_LSTAT 6
@@ -59,8 +60,11 @@
 #define SYS_GETDENTS 78
 #define SYS_MKDIR 83
 #define SYS_UNLINK 87
+#define SYS_TIMES 100
 #define SYS_GETUID 102
+#define SYS_GETGID 103
 #define SYS_SETUID 105
+#define SYS_UMASK 95
 #define SYS_REBOOT 169
 #define SYS_GETTIME 201
 #define SYS_GETUPTIME 202
@@ -129,6 +133,7 @@
 #define SYS_IOCTL 16
 #define SYS_KILL 37
 #define SYS_SIGPENDING 127
+#define SYS_RT_SIGSUSPEND 130
 #define SYS_TGKILL 234
 
 /* Extended System Calls */

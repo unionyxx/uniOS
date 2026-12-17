@@ -1,14 +1,17 @@
 #include "unistd.h"
 
 #include <errno.h>
+#include <limits.h>
 #include <poll.h>
 #include <stdarg.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
+#include <sys/auxv.h>
 #include <sys/epoll.h>
 #include <sys/mman.h>
 #include <sys/uio.h>
+#include <sys/wait.h>
 #include <uapi/dirent.h>
 #include <uapi/fcntl.h>
 #include <uapi/fs.h>
@@ -74,6 +77,24 @@ int open(const char *pathname, int flags, ...)
         va_end(ap);
     }
     return ret_int((int64_t)syscall3(SYS_OPEN, (uint64_t)pathname, (uint64_t)flags, (uint64_t)mode));
+}
+
+int access(const char *pathname, int mode)
+{
+    return ret_int((int64_t)syscall2(SYS_ACCESS, (uint64_t)pathname, (uint64_t)(int64_t)mode));
+}
+
+int faccessat(int dirfd, const char *pathname, int mode, int flags)
+{
+    if ((flags & ~AT_EACCESS) != 0) {
+        errno = EINVAL;
+        return -1;
+    }
+    if (dirfd != AT_FDCWD && pathname && pathname[0] != '/') {
+        errno = ENOTSUP;
+        return -1;
+    }
+    return access(pathname, mode);
 }
 
 int close(int fd)
@@ -248,6 +269,58 @@ int execlp(const char *file, const char *arg, ...)
     return execv_list(1, file, arg, ap);
 }
 
+pid_t vfork(void)
+{
+    return fork();
+}
+
+uid_t getuid(void)
+{
+    return (uid_t)syscall0(SYS_GETUID);
+}
+
+uid_t geteuid(void)
+{
+    return getuid();
+}
+
+gid_t getgid(void)
+{
+    return (gid_t)syscall0(SYS_GETGID);
+}
+
+gid_t getegid(void)
+{
+    return getgid();
+}
+
+int getgroups(int size, gid_t list[])
+{
+    if (size < 0 || (size != 0 && !list)) {
+        errno = EINVAL;
+        return -1;
+    }
+    return 0;
+}
+
+long sysconf(int name)
+{
+    switch (name) {
+        case _SC_CLK_TCK: {
+            const unsigned long ticks = getauxval(AT_CLKTCK);
+            if (ticks != 0 && ticks <= INT64_MAX)
+                return (long)ticks;
+            errno = ENOSYS;
+            return -1;
+        }
+        case _SC_OPEN_MAX:
+            return OPEN_MAX;
+        default:
+            errno = EINVAL;
+            return -1;
+    }
+}
+
 pid_t getpid(void)
 {
     return (pid_t)syscall0(SYS_GETPID);
@@ -303,6 +376,11 @@ int mkdir(const char *pathname, mode_t mode)
     return ret_int((int64_t)syscall2(SYS_MKDIR, (uint64_t)pathname, (uint64_t)mode));
 }
 
+mode_t umask(mode_t mask)
+{
+    return (mode_t)syscall1(SYS_UMASK, mask);
+}
+
 int creat(const char *pathname, mode_t mode)
 {
     return open(pathname, O_WRONLY | O_CREAT | O_TRUNC, mode);
@@ -336,6 +414,15 @@ void yield(void)
 pid_t wait(int *status)
 {
     return waitpid(-1, status, 0);
+}
+
+pid_t wait3(int *status, int options, struct rusage *rusage)
+{
+    if (rusage) {
+        errno = ENOTSUP;
+        return -1;
+    }
+    return waitpid(-1, status, options);
 }
 
 int stat(const char *path, struct stat *buf)

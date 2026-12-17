@@ -7,6 +7,7 @@
 #include <sys/types.h>
 #include <uapi/signal.h>
 #include <uapi/sysinfo.h>
+#include <uapi/time.h>
 
 using ProcessState = ProcessStateU;
 
@@ -240,6 +241,13 @@ struct Process
     WaitQueue event_wait_queue; // Waiters blocked in SYS_GET_EVENT for this process
     EventQueue event_queue;
 
+    // Timer-sampled user/system time and waited descendants, in timer ticks.
+    // Kept in the non-fixed tail so all assembly and VM offsets stay unchanged.
+    uint64_t user_time;
+    uint64_t system_time;
+    uint64_t child_user_time;
+    uint64_t child_system_time;
+
     uint32_t preempt_count;
     uint32_t preempt_pending;
 #ifdef DEBUG
@@ -262,6 +270,8 @@ void process_exit(int32_t code);
 // Die from a default-fatal signal: the wait status is the signal number.
 [[noreturn]] void process_exit_from_signal(int sig);
 [[nodiscard]] int64_t process_waitpid(int64_t pid, int32_t *status, int options);
+// Aggregate the calling thread group's CPU time and its waited descendants.
+void process_fill_times(struct tms *out);
 // Same wait, additionally returning a thread's 64-bit exit value.
 [[nodiscard]] int64_t process_waitpid_value(int64_t pid, int32_t *status, int options, uint64_t *value);
 
