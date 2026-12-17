@@ -648,6 +648,18 @@ static uint64_t unifs_inode_number(string_view name)
     return hash | 0x100000000ULL;
 }
 
+// Whether a file is a program, which is the only way it could ever be run.
+// RAM files can be freed under g_ram_lock, so the header is read under it.
+[[nodiscard]] static bool unifs_is_program(string_view name)
+{
+    const uint64_t flags = spinlock_acquire_irqsave(&g_ram_lock);
+    UniFSFile file = {};
+    bool program = unifs_open_into(name, file) && file.size >= sizeof(ELF_MAGIC) &&
+                   kstring::memcmp(file.data, ELF_MAGIC, sizeof(ELF_MAGIC)) == 0;
+    spinlock_release_irqrestore(&g_ram_lock, flags);
+    return program;
+}
+
 static VNode *unifs_vfs_lookup(VNode *dir, const char *name)
 {
     if (!dir->is_dir)
@@ -677,11 +689,11 @@ static VNode *unifs_vfs_lookup(VNode *dir, const char *name)
             name_copy[real_name.size()] = '\0';
             VNode *node = vfs_create_vnode(unifs_inode_number(p_view), unifs_get_file_size(p_view), false,
                                            &unifs_file_ops, name_copy);
-            // The image records no mode bits, so its files are executable
-            // (a non-program then fails exec with ENOEXEC). A file created
-            // at runtime gets the mode it was created with.
+            // The image records no mode bits, so a file's mode follows its
+            // content: a program carries the execute bits and nothing else
+            // does.
             if (node)
-                node->mode = S_IFREG | 0755;
+                node->mode = S_IFREG | (unifs_is_program(p_view) ? 0755 : 0644);
             return node;
         }
     }

@@ -1439,9 +1439,29 @@ static bool scenario_exec(void)
         LOG_ERROR(LOG_SCOPE, "scenario exec: directory not refused, errno %d", errno);
         return false;
     }
+    // A file that is not a program carries no execute permission, so it is
+    // refused before its format is examined, even for root.
     errno = 0;
-    if (execv("/etc/system.conf", args) != -1 || errno != ENOEXEC) {
-        LOG_ERROR(LOG_SCOPE, "scenario exec: non-executable file accepted, errno %d", errno);
+    if (execv("/etc/system.conf", args) != -1 || errno != EACCES) {
+        LOG_ERROR(LOG_SCOPE, "scenario exec: a data file was executable, errno %d", errno);
+        return false;
+    }
+    // A file with a program's header that is not a valid program is refused
+    // once its format is examined.
+    const int malformed = open("/exec-malformed.elf", O_WRONLY | O_CREAT | O_TRUNC, 0755);
+    if (malformed < 0 || write(malformed, "\177ELFgarbage", 12) != 12) {
+        LOG_ERROR(LOG_SCOPE, "scenario exec: could not write the malformed program, errno %d", errno);
+        if (malformed >= 0)
+            close(malformed);
+        return false;
+    }
+    close(malformed);
+    errno = 0;
+    const int refused = execv("/exec-malformed.elf", args);
+    const int refused_errno = errno;
+    unlink("/exec-malformed.elf");
+    if (refused != -1 || refused_errno != ENOEXEC) {
+        LOG_ERROR(LOG_SCOPE, "scenario exec: malformed program accepted, errno %d", refused_errno);
         return false;
     }
 
@@ -1946,6 +1966,16 @@ static bool scenario_coreutils(void)
     if (access("/bin/coreutils", X_OK) != 0) {
         LOG_ERROR(LOG_SCOPE, "scenario coreutils: %s is missing", "/bin/coreutils");
         ok = false;
+    }
+
+    // Only programs carry execute bits: a data file is not executable, even
+    // for root.
+    {
+        struct stat info;
+        if (stat("/etc/passwd", &info) != 0 || (info.st_mode & 0111) != 0 || access("/etc/passwd", X_OK) == 0) {
+            LOG_ERROR(LOG_SCOPE, "scenario coreutils: /etc/passwd is executable (mode %o)", info.st_mode);
+            ok = false;
+        }
     }
 
     ok &= coreutil_check("cat file", CU_ARGS("/bin/cat", fixture), 0, content, "", NULL);

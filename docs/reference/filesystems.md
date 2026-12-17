@@ -18,6 +18,7 @@ The boot image is never written. Writes are shadowed into a volatile RAM overlay
 - Readdir merges boot entries (minus shadowed ones) with RAM files.
 - The RAM table is fully serialized by one spinlock: create re-validates existence under the lock (no duplicate names), delete re-validates its victim, and reads copy outside the lock with a generation counter — a concurrent realloc/free bumps the generation and the read retries, so a writer can never free a buffer an in-flight read is copying from.
 - Mount-time validation rejects entries whose names are not NUL-terminated within their 64 bytes (string views would walk into the offset/size fields).
+- The image records no mode bits, so a file's mode follows its content: a file that starts with an ELF header is a program (`0755`), and anything else is a plain file (`0644`). The same rule applies to files written into the overlay.
 
 Nothing in the overlay survives reboot. Persistent settings belong on `/data`; persistent user files belong under `/Users/root`, which is backed by `/data/Users/root` when a data volume is present.
 
