@@ -17,6 +17,10 @@ extern exception_handler
         jmp isr_common_stub
 %endmacro
 isr_common_stub:
+    ; Hardware interrupts do not apply SFMASK. User mode may legitimately be
+    ; interrupted with DF set, while the kernel SysV ABI requires it clear.
+    ; The CPU-saved RFLAGS still restore the user's original value on iretq.
+    cld
     push rax
     push rbx
     push rcx

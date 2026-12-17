@@ -33,6 +33,8 @@ Each AP gets, in order:
 
 Each AP also gets a separate bootstrap stack that is abandoned after handoff; it must not share storage with the idle task's stack.
 
+Syscall entry clears DF through `SFMASK`. Hardware interrupts do not use that mask, so the common ISR stub executes `cld` before calling any C++ and before signal delivery. The interrupt frame retains the original user RFLAGS, allowing `iretq` or `sigreturn` to restore DF exactly as the interrupted code expects.
+
 ## Scheduling
 
 The runqueue and wait queues are protected by `g_sched_lock`. Each CPU has a private idle task that is never inserted into the global runqueue. A RESCHED IPI wakes idle CPUs after work becomes ready. New executable tasks are fully initialized before publication to the runqueue; this ordering is required for cross-core task pickup.
