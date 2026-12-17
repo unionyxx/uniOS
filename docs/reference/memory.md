@@ -73,7 +73,7 @@ There is no PCID/INVPCID; local flushes are `invlpg` loops (> 32 pages: CR3 relo
 
 Cross-core invalidation uses an IPI with monotonic sequence acknowledgements (`src/mm/vmm.cpp`):
 
-- The sender takes the shootdown lock, bumps a global sequence, enqueues `{address, pages, seq}` into a per-CPU FIFO ring (16 entries) on every other online CPU, sends one IPI per target, and releases the lock before waiting.
+- The sender is pinned to its starting CPU with preemption disabled across the local flush, sender-APIC capture, publication, acknowledgement wait, and explicit self-drain. This prevents a migrating sender from flushing one CPU while advancing another CPU's queue and acknowledgement. The sender takes the shootdown lock, bumps a global sequence, enqueues `{address, pages, seq}` into a per-CPU FIFO ring (16 entries) on every other online CPU, sends one IPI per target, and releases the lock before waiting. Debug builds assert that every queue drain runs on its owner CPU.
 - Targets drain their ring in order, flush locally, and publish `tlb_ack_sequence` per request with release semantics.
 - The sender polls acknowledgements for up to 40 rounds of bounded pause-loops, re-IPI-ing lagging CPUs between rounds, and panics on timeout. Enqueue waits on a full ring are also budgeted and panic rather than spin forever.
 - Fresh APs copy the current sequence before publishing themselves online, so they never owe acknowledgements for earlier invalidations.

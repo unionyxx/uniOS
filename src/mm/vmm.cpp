@@ -42,7 +42,8 @@ static inline void vmm_flush_tlb_all()
 // unmap/free can never finish while another core still caches the old
 // translation. Senders wait for acks WITHOUT holding the publish lock, so a
 // second invalidator queues behind the first instead of spinning with
-// interrupts disabled.
+// interrupts disabled. Preemption stays disabled across the whole operation,
+// keeping the local flush, sender identity and self-drain on one CPU.
 struct TlbShootdown
 {
     Spinlock lock = SPINLOCK_INIT;
@@ -103,6 +104,11 @@ static void tlb_drain_queue(PerCpu *cpu)
 {
     if (!cpu || cpu->cpu_id >= CONFIG_SMP_MAX_CPUS)
         return;
+#ifdef DEBUG
+    // The flush instructions and queue acknowledgment must belong to the same
+    // physical CPU. A migrated sender must never drain its old CPU's queue.
+    ASSERT(cpu == cpu_get_local());
+#endif
 
     // A sender calls this with interrupts enabled while waiting for remote
     // acks. Do not let a shootdown IPI nest another drain on this CPU: both
@@ -180,10 +186,8 @@ static void send_tlb_shootdown_to_lagging_cpus(uint64_t sequence, uint32_t sende
     }
 }
 
-void vmm_invalidate_tlb_range(uint64_t virt_start, size_t pages)
+static void vmm_invalidate_tlb_range_pinned(uint64_t virt_start, size_t pages)
 {
-    if (pages == 0)
-        return;
 #ifdef DEBUG
     __atomic_add_fetch(&g_tlb_invalidation_calls, 1, __ATOMIC_RELAXED);
 #endif
@@ -258,6 +262,20 @@ void vmm_invalidate_tlb_range(uint64_t virt_start, size_t pages)
     // Continuing now would free/reuse pages another core still has cached:
     // guaranteed silent cross-process memory corruption. Halt diagnosably.
     panic("vmm: TLB shootdown timeout");
+}
+
+void vmm_invalidate_tlb_range(uint64_t virt_start, size_t pages)
+{
+    if (pages == 0)
+        return;
+
+    // The local flush, sender identity and queue drain all belong to one CPU.
+    // Keep this task there through the acknowledgement wait: migrating and
+    // then draining the old PerCpu queue would acknowledge a flush that was
+    // actually executed on the new CPU and races the old CPU's IPI handler.
+    preempt_disable();
+    vmm_invalidate_tlb_range_pinned(virt_start, pages);
+    preempt_enable();
 }
 
 // Called by a freshly onlined AP before it publishes its online flag: the AP
