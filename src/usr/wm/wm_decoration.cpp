@@ -15,7 +15,13 @@ static void gui_fill_rounded_rect_clipped(Surface *dst, int x, int y, int w, int
         gui_fill_rounded_rect(dst, x, y, w, h, r, color);
         return;
     }
-    if (r <= 0 || w <= r * 2 || h <= r * 2) {
+    if (r < 0)
+        r = 0;
+    if (r > w / 2)
+        r = w / 2;
+    if (r > h / 2)
+        r = h / 2;
+    if (r <= 0) {
         gui_fill_rect(dst, ix, iy, iw, ih, color);
         return;
     }
@@ -94,6 +100,7 @@ static void gui_draw_rounded_rect_clipped(Surface *dst, int x, int y, int w, int
     if (r > h / 2)
         r = h / 2;
 
+    const uint16_t smoothing = gui_corner_smoothing_q15(w, h, r, GUI_ROUNDED_EDGE_ALL);
     const uint32_t pitch = dst->pitch / 4;
     const int dst_h = static_cast<int>(dst->height);
     const int dst_w = static_cast<int>(dst->width);
@@ -106,13 +113,13 @@ static void gui_draw_rounded_rect_clipped(Surface *dst, int x, int y, int w, int
                 continue;
             int local_x = px - x;
             int local_y = py - y;
-            uint8_t outer = gui_rounded_rect_coverage_local(local_x, local_y, w, h, r, GUI_ROUNDED_EDGE_ALL);
+            uint8_t outer = gui_rounded_rect_coverage_ex(local_x, local_y, w, h, r, GUI_ROUNDED_EDGE_ALL, smoothing);
             if (outer == 0)
                 continue;
             uint8_t coverage = outer;
             if (w > 2 && h > 2) {
-                uint8_t inner = gui_rounded_rect_coverage_local(local_x - 1, local_y - 1, w - 2, h - 2,
-                                                                r > 0 ? r - 1 : 0, GUI_ROUNDED_EDGE_ALL);
+                uint8_t inner = gui_rounded_rect_coverage_ex(local_x - 1, local_y - 1, w - 2, h - 2, r > 0 ? r - 1 : 0,
+                                                             GUI_ROUNDED_EDGE_ALL, smoothing);
                 coverage = inner >= outer ? 0 : static_cast<uint8_t>(outer - inner);
             }
             if (coverage == 0)

@@ -648,9 +648,34 @@ demo_track = custom_target(
 
 stage_overlays += ['--overlay', 'usr/share/music/demo.wav', demo_track]
 
+# Keep runtime icon silhouettes in sync with their SVG sources. The source
+# rootfs carries prebuilt snapshots for convenience, but every build stages the
+# freshly generated assets over them so icon fixes reach the boot image.
+appicon_sources = run_command(
+  py,
+  list_sources,
+  'appicons',
+  '--glob', '*.svg',
+  check : true,
+).stdout().strip().split('\n')
+appicon_assets = custom_target(
+  'appicon-assets',
+  input : [files('tools/appicon_rasterize.py')[0]] + files(appicon_sources),
+  output : 'appicons.stamp',
+  command : [
+    py,
+    files('tools/appicon_rasterize.py')[0],
+    '--source-root', meson.project_source_root() / 'appicons',
+    '--output-root', build_root / 'generated/appicons',
+    '--sizes', '16', '20', '24', '32', '48', '64', '128', '256', '512',
+    '--stamp', '@OUTPUT@',
+  ],
+)
+stage_overlays += ['--overlay-tree', 'usr/share/appicons', build_root / 'generated/appicons']
+
 rootfs_stamp = custom_target(
   'stage-rootfs',
-  input : user_app_targets + [zlib_port, dash_port, coreutils_program, default_wallpaper, demo_track],
+  input : user_app_targets + [zlib_port, dash_port, coreutils_program, default_wallpaper, demo_track, appicon_assets],
   output : 'rootfs.stamp',
   command : [
     py,

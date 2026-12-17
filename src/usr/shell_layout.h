@@ -49,7 +49,7 @@ static inline int shell_dock_panel_h(uint32_t /*dock_h*/)
 // standard floating-surface silhouette exactly.
 static inline int shell_dock_panel_radius(int panel_w, int panel_h)
 {
-    return gui_corner_radius(panel_w, panel_h, gui_radius_window());
+    return gui_corner_radius(panel_w, panel_h, gui_radius_dock());
 }
 
 static inline int shell_dock_panel_x(uint32_t dock_w)

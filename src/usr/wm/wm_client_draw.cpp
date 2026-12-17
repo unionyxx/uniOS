@@ -3,6 +3,7 @@
 #include "wm_window.h"
 
 static int g_cached_inner_r = -1;
+static int g_cached_inner_smoothing = -1;
 static uint8_t g_bottom_corner_mask_lut[64][64] = {};
 
 static inline uint32_t blend_coverage_rgb(uint32_t dst_px, uint32_t src_px, uint8_t coverage)
@@ -10,19 +11,21 @@ static inline uint32_t blend_coverage_rgb(uint32_t dst_px, uint32_t src_px, uint
     return gui_blend_straight_opaque_dst_coverage(dst_px, src_px, coverage);
 }
 
-static void compute_bottom_corner_row(int local_y, int /*inner_w*/, int inner_h, int inner_r, uint8_t *out_mask)
+static void compute_bottom_corner_row(int local_y, int /*inner_w*/, int inner_h, int inner_r, uint16_t smoothing,
+                                      uint8_t *out_mask)
 {
     if (inner_r <= 0 || !out_mask)
         return;
 
-    if (inner_r != g_cached_inner_r && inner_r <= 64) {
+    if ((inner_r != g_cached_inner_r || smoothing != g_cached_inner_smoothing) && inner_r <= 64) {
         for (int y = 0; y < inner_r; ++y) {
             for (int x = 0; x < inner_r; ++x) {
-                g_bottom_corner_mask_lut[y][x] = gui_rounded_rect_coverage_local(
-                    x, inner_r + y, inner_r * 2, inner_r * 2, inner_r, GUI_ROUNDED_EDGE_BOTTOM);
+                g_bottom_corner_mask_lut[y][x] = gui_rounded_rect_coverage_ex(
+                    x, inner_r + y, inner_r * 2, inner_r * 2, inner_r, GUI_ROUNDED_EDGE_BOTTOM, smoothing);
             }
         }
         g_cached_inner_r = inner_r;
+        g_cached_inner_smoothing = smoothing;
     }
 
     int cy = local_y - (inner_h - inner_r);
@@ -32,8 +35,8 @@ static void compute_bottom_corner_row(int local_y, int /*inner_w*/, int inner_h,
         }
     } else {
         for (int col = 0; col < inner_r; ++col) {
-            out_mask[col] = gui_rounded_rect_coverage_local(col, inner_r + cy, inner_r * 2, inner_r * 2, inner_r,
-                                                            GUI_ROUNDED_EDGE_BOTTOM);
+            out_mask[col] = gui_rounded_rect_coverage_ex(col, inner_r + cy, inner_r * 2, inner_r * 2, inner_r,
+                                                         GUI_ROUNDED_EDGE_BOTTOM, smoothing);
         }
     }
 }
@@ -47,6 +50,7 @@ void draw_window_client_clipped(Surface *dst, const Window &w, const DirtyRect &
 
     const uint32_t dst_stride = dst->pitch / 4;
     int radius = gui_radius_window();
+    const uint16_t smoothing = gui_corner_smoothing_q15(w.w, w.h, radius, GUI_ROUNDED_EDGE_ALL);
 
     // The client body is inset by the hairline frame on every side (the same
     // wm_frame_body_inset() the mouse/hit-test paths use), leaving the thin
@@ -92,7 +96,7 @@ void draw_window_client_clipped(Surface *dst, const Window &w, const DirtyRect &
     auto refresh_corner_mask = [&](int local_y) {
         if (inner_r <= 0 || local_y == corner_mask_y)
             return;
-        compute_bottom_corner_row(local_y, inner_w, inner_h, inner_r, corner_mask);
+        compute_bottom_corner_row(local_y, inner_w, inner_h, inner_r, smoothing, corner_mask);
         corner_mask_y = local_y;
     };
     // Top corners: the coverage pattern is the bottom LUT with a flipped Y
@@ -103,7 +107,7 @@ void draw_window_client_clipped(Surface *dst, const Window &w, const DirtyRect &
         int flipped = inner_h - 1 - local_y;
         if (flipped == corner_mask_y)
             return;
-        compute_bottom_corner_row(flipped, inner_w, inner_h, inner_r, corner_mask);
+        compute_bottom_corner_row(flipped, inner_w, inner_h, inner_r, smoothing, corner_mask);
         corner_mask_y = flipped;
     };
 

@@ -707,7 +707,8 @@ static inline uint8_t disk_coverage_from_dist_sq(float dist_sq, float r)
 
 static inline uint8_t rounded_rect_stroke_coverage_local(int32_t col, int32_t row, int32_t w, int32_t h, int32_t r)
 {
-    uint8_t outer = gui_rounded_rect_coverage_local(col, row, w, h, r, GUI_ROUNDED_EDGE_ALL);
+    const uint16_t smoothing = gui_corner_smoothing_q15(w, h, r, GUI_ROUNDED_EDGE_ALL);
+    uint8_t outer = gui_rounded_rect_coverage_ex(col, row, w, h, r, GUI_ROUNDED_EDGE_ALL, smoothing);
     if (outer == 0)
         return 0;
     if (w <= 2 || h <= 2)
@@ -716,7 +717,8 @@ static inline uint8_t rounded_rect_stroke_coverage_local(int32_t col, int32_t ro
     int32_t inner_w = w - 2;
     int32_t inner_h = h - 2;
     int32_t inner_r = r > 0 ? r - 1 : 0;
-    uint8_t inner = gui_rounded_rect_coverage_local(col - 1, row - 1, inner_w, inner_h, inner_r, GUI_ROUNDED_EDGE_ALL);
+    uint8_t inner =
+        gui_rounded_rect_coverage_ex(col - 1, row - 1, inner_w, inner_h, inner_r, GUI_ROUNDED_EDGE_ALL, smoothing);
     return inner >= outer ? 0 : static_cast<uint8_t>(outer - inner);
 }
 
@@ -756,8 +758,8 @@ static void fill_rounded_rect_edges(Surface *s, int32_t x, int32_t y, int32_t w,
     paint_solid_rect(s, x, y + top_inset, r, h - top_inset - bottom_inset, color);
     paint_solid_rect(s, x + w - r, y + top_inset, r, h - top_inset - bottom_inset, color);
 
-    const bool circular = rounded_edges == GUI_ROUNDED_EDGE_ALL && r >= (w < h ? w : h) / 2;
-    const GuiRoundedCornerMask *entry = gui_rounded_corner_mask_acquire(r, circular);
+    const uint16_t smoothing = gui_corner_smoothing_q15(w, h, r, rounded_edges);
+    const GuiRoundedCornerMask *entry = gui_rounded_corner_mask_acquire(r, smoothing);
     for (int corner = 0; corner < 4; corner++) {
         bool right = (corner & 1) != 0;
         bool bottom = (corner & 2) != 0;

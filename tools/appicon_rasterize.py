@@ -119,6 +119,7 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="Also write PNG previews under output-root/<size>/ for quick visual inspection.",
     )
+    parser.add_argument("--stamp", help="Optional build stamp to write after every icon is generated successfully.")
     return parser.parse_args()
 
 
@@ -570,6 +571,11 @@ def main() -> int:
                     image.save(preview_path)
 
         write_uoic(output_root / f"{svg_path.stem}.uoic", frames, args.alpha)
+
+    if args.stamp:
+        stamp = Path(args.stamp)
+        stamp.parent.mkdir(parents=True, exist_ok=True)
+        stamp.write_text("ok\n", encoding="utf-8")
 
     return 0
 

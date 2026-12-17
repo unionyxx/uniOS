@@ -3,15 +3,33 @@
 #include <stddef.h>
 #include <stdint.h>
 
+constexpr int GUI_CORNER_PATH_CAPACITY = 64;
+
+struct GuiCornerPoint
+{
+    float x;
+    float y;
+};
+
+struct GuiCornerPath
+{
+    GuiCornerPoint points[GUI_CORNER_PATH_CAPACITY];
+    uint8_t count;
+};
+
 struct GuiRoundedCornerMask
 {
     int radius;
-    bool circular;
+    uint16_t smoothing_q15;
     uint32_t age;
     uint8_t *fill;
+    int16_t *distance_q8;
+    int8_t *gradient_x;
+    int8_t *gradient_y;
+    GuiCornerPath path;
 };
 
-const GuiRoundedCornerMask *gui_rounded_corner_mask_acquire(int radius, bool circular);
+const GuiRoundedCornerMask *gui_rounded_corner_mask_acquire(int radius, uint16_t smoothing_q15);
 
 static inline uint8_t gui_rounded_corner_mask_alpha(const GuiRoundedCornerMask *mask, int local_x, int local_y)
 {

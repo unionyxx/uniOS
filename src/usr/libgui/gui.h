@@ -606,49 +606,54 @@ static inline int gui_corner_radius(int w, int h, int preferred)
 
 static inline int gui_radius_xs(void)
 {
-    return gui_scaled_metric(4);
+    return gui_scaled_metric(6);
 }
 
 static inline int gui_radius_sm(void)
 {
-    return gui_scaled_metric(8);
+    return gui_scaled_metric(10);
 }
 
 static inline int gui_radius_md(void)
 {
-    return gui_scaled_metric(10);
+    return gui_scaled_metric(12);
 }
 
 static inline int gui_radius_lg(void)
 {
-    return gui_scaled_metric(15);
+    return gui_scaled_metric(28);
 }
 
 static inline int gui_radius_xl(void)
 {
-    return gui_scaled_metric(20);
+    return gui_scaled_metric(40);
 }
 
 // Semantic surface radii. Keep geometry decisions at call sites explicit while
 // sharing the same scale and clamping rules across applications and the shell.
 static inline int gui_radius_control(void)
 {
-    return gui_scaled_metric(10);
+    return gui_scaled_metric(12);
 }
 
 static inline int gui_radius_utility(void)
 {
-    return gui_scaled_metric(15);
+    return gui_scaled_metric(28);
 }
 
 static inline int gui_radius_window(void)
 {
-    return gui_scaled_metric(20);
+    return gui_scaled_metric(40);
+}
+
+static inline int gui_radius_dock(void)
+{
+    return gui_scaled_metric(32);
 }
 
 static inline int gui_radius_alert(void)
 {
-    return gui_scaled_metric(26);
+    return gui_scaled_metric(48);
 }
 
 static inline int gui_panel_radius(int w, int h)
@@ -664,8 +669,8 @@ static inline int gui_inset_radius(int outer_radius, int inset)
 
 static inline int gui_icon_radius(int size)
 {
-    // Icon masks use a near-maximal 48% continuous corner.
-    int preferred = static_cast<int>((static_cast<int64_t>(size) * 4800 + 5000) / 10000);
+    // Icon masks use a 22.37% continuous corner.
+    int preferred = static_cast<int>((static_cast<int64_t>(size) * 2237 + 5000) / 10000);
     return gui_corner_radius(size, size, preferred);
 }
 
