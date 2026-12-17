@@ -4,26 +4,29 @@ One line per item, with the file that proves the current state. Order within a s
 
 ## Now — recently landed
 
-- NTP time sync and timezones: kernel wall clock (RTC + NTP offset + display zone, syscalls 299-301), libc SNTP client, `/bin/timesync.elf` daemon, Settings Date & Time section with macOS-style closest-city search (`rootfs/usr/share/zoneinfo/cities.txt`), shell `ntp`/`date -u`, smoke-net NTP leg (`src/kernel/time/wallclock.cpp`, `src/usr/libc/ntp.c`, `src/usr/timesync/`, `docs/reference/time.md`).
-- Network status, ICMP ping, HTTP fetch and DHCP renew are exposed to userland: syscalls 293-296, shell `ifconfig`/`ping`/`fetch`/`dhcp`, live Settings Network tab (`include/uapi/syscalls.h`, `src/usr/shell/shell_cmds.cpp`).
-- E2E network CI: `smoke-net` boots with slirp user networking against a host HTTP server and asserts DHCP, ARP, ICMP and a TCP download (`tools/smoke_net.py`, `meson.build`).
-- Default interactive QEMU runs are networked (`meson.build` run targets).
+- Unified regular-file `mmap`, private COW and shared dirty mappings, demand-loaded ELF execution, writeback/protection race handling, and cache-pressure coverage (`src/fs/vfs.cpp`, `src/mm/vmm.cpp`, `src/kernel/core/elf.cpp`, `src/kernel/tests/file_mmap_tests.cpp`, `src/usr/threadtest/threadtest.c`).
+- Named userspace ABI baseline and compatibility matrix: `ENOSYS`, fork dispositions, process groups, sessions, waits, signals, PTYs and shell job control (`src/usr/posixtest/`, `src/kernel/sched/`, `src/fs/pty.cpp`, `src/usr/shell/shell_jobs.cpp`, `docs/reference/compatibility.md`).
+- Static C11 sysroot and cross-toolchain with Meson/CMake/configure integration, isolated public headers, static-link probes, and upstream zlib 1.3.1 built and verified in the guest (`tools/stage_sysroot.py`, `tools/unios_cc.py`, `tools/check_cross.py`, `tools/port_zlib.py`, `docs/reference/ports.md`).
+- Non-root privilege boundary for system-wide operations, with group-wide UID changes and real userspace denial tests (`src/kernel/core/syscall.cpp`, `src/kernel/sched/scheduler.cpp`, `src/usr/threadtest/threadtest.c`).
+- Failure-safe configuration replacement, cached-EOF size persistence, and a write-through FAT-sector cache (`src/usr/libc/config_utils.h`, `src/fs/fat32/fat32.cpp`, `docs/reference/filesystems.md`).
+- Desktop visual refresh and bounded respawn backoff for WM, menubar, and dock (`src/usr/init/init.cpp`, `src/usr/apps/`, `src/usr/dock/`).
 
 ## Next — the highest-leverage gaps
 
-- **Userspace threading (pthreads on the kernel)**: `SYS_THREAD_CREATE` (271) creates real shared-address-space threads and futex (270) + epoll exist, but no userspace code uses them — no join/exit/TLS/mutex API, and `THREAD_DETACHED`/`thread_attr_t` in `include/uapi/syscalls_ext.h` are declared but unused. A pthread-shaped layer unlocks responsive apps, background networking and any future browser.
-- **UTF-8 / international input end-to-end**: input is ASCII-only (chars 32-126 reach the GUI; `src/usr/shell/shell_editor.cpp`, `include/uapi/input.h`). Needs the input path, fonts, terminal and editor.
-- **Multiuser sessions**: a complete `/etc/passwd` + `/etc/shadow` stack with SHA-256 salted hashing exists in `src/kernel/core/kuser.cpp` with zero callers; `rootfs/etc/passwd` and `rootfs/etc/shadow` are empty. Wiring it up = login flow + per-uid file semantics + the dead `cmd_login`/`cmd_useradd` shell commands.
-- **Sockets as file descriptors**: sockets are separate handles today — no `dup2`, no epoll integration, no pty (`docs/reference/networking.md`, `src/usr/libc/socket.c`). This is the prerequisite for a real terminal/tty model and portable tooling.
-- **Audio player app**: AC97 and HDA drivers plus WAV playback exist (`src/drivers/sound/`), but no app ships and MP3 decode is a stub (`src/drivers/sound/mp3.cpp`).
+- **Real Unix ports**: continue from zlib to dash, then BusyBox/coreutils, Git and curl. Keep each source pinned and hash-verified, add only real libc mechanisms, and prove behavior in the guest (`ports/`, `tools/port_zlib.py`, `docs/reference/ports.md`).
+- **Feature discovery and compatibility profiles**: selected `sysconf`/`confstr`/`pathconf` and a real libc `uname`, backed by the named baseline rather than premature `_POSIX_VERSION` or feature macros (`src/usr/libc/`, `include/uapi/`, `src/usr/posixtest/`, `docs/reference/compatibility.md`).
+- **Unix semantic audits**: blocking and interruption rules, file-description sharing, poll/epoll corner cases, filesystem atomicity, and file-VM behavior under concurrent I/O and memory pressure (`src/kernel/`, `src/fs/`, `src/mm/`, `src/usr/threadtest/threadtest.c`).
+- **UTF-8 / international input end-to-end**: input remains ASCII-oriented. This needs the input path, fonts, terminal, editor, and shell (`include/uapi/input.h`, `src/usr/shell/`, `src/usr/libgui/`, `src/usr/apps/terminal/`, `src/usr/apps/latitude/`).
+- **Multiuser sessions**: turn the single-UID boundary into real account login and durable per-user permissions before broader network exposure. Do not reuse the dormant single-pass password hashing as authentication (`src/kernel/core/kuser.cpp`, `src/kernel/core/syscall.cpp`, `src/fs/`, `src/usr/init/`).
 
 ## Later
 
-- TCP server sockets: `tcp_listen`/`tcp_accept` exist kernel-side (`include/kernel/net/tcp.h`) but are not exposed as syscalls; userspace TCP is client-only.
-- TLS: no crypto in-tree; `fetch` is HTTP-only.
-- DNS caching: three retry attempts exist (`src/net/dns.cpp`), but nothing is cached between lookups.
-- MP3 decode: stub only (`src/drivers/sound/mp3.cpp`).
+- Native build tools and self-hosting: a C compiler and the headers/startup files needed to build uniOS applications on uniOS (`toolchains/`, `src/usr/libc/`, `src/usr/user.ld`).
+- TLS and certificate validation for HTTPS before Git/curl are useful on the public internet (`src/net/`, `src/usr/libc/socket.c`, `src/usr/shell/shell_cmds.cpp`).
+- DNS caching, richer network service policy, and per-user/global resource limits (`src/net/dns.cpp`, `src/net/`, `src/kernel/sched/`).
+- Update and recovery: signed images/manifests, atomic ESP updates, A/B rollback, panic persistence, and filesystem checking (`src/bootloader/`, `tools/build_efi_image.py`, `src/kernel/core/panic.cpp`, `src/fs/`).
+- MP3 decode and media/metadata improvements (`src/drivers/sound/mp3.cpp`, `src/usr/libmedia/`).
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for the toolchain, build, and validation expectations. The `good-first-issue` label collects curated entry points (DNS retry/cache, UDP receive queue, socket-stats syscall for `netstat -s`, fetch flags, kernel log/PCI exports to userland).
+See [CONTRIBUTING.md](CONTRIBUTING.md) for the toolchain, build, and validation expectations. The `good-first-issue` label collects bounded work such as DNS retry/cache behavior, UDP receive queues, socket-statistics for `netstat -s`, fetch flags, and kernel log/PCI exports to userland.
