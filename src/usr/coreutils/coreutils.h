@@ -20,6 +20,8 @@
 //   the exit status 1; the command carries on with its remaining work.
 // - --help and --version are answered before the command runs.
 
+struct stat;
+
 typedef int (*CoreutilMain)(int argc, char **argv);
 
 typedef struct
@@ -35,13 +37,19 @@ typedef struct
 COREUTIL_COMMAND(base64);
 COREUTIL_COMMAND(basename);
 COREUTIL_COMMAND(cat);
+COREUTIL_COMMAND(cp);
 COREUTIL_COMMAND(cut);
+COREUTIL_COMMAND(dd);
 COREUTIL_COMMAND(dirname);
+COREUTIL_COMMAND(du);
 COREUTIL_COMMAND(echo);
 COREUTIL_COMMAND(env);
 COREUTIL_COMMAND(false);
 COREUTIL_COMMAND(head);
+COREUTIL_COMMAND(mkdir);
+COREUTIL_COMMAND(mv);
 COREUTIL_COMMAND(pwd);
+COREUTIL_COMMAND(rm);
 COREUTIL_COMMAND(seq);
 COREUTIL_COMMAND(sleep);
 COREUTIL_COMMAND(tail);
@@ -119,6 +127,25 @@ CuCopyResult cu_stream(int out, int in);
 // Copies `in` to `out`: a regular file goes through its mapping when it can
 // (one copy instead of two), everything else streams.
 CuCopyResult cu_copy(int out, int in);
+
+// ---- paths and file trees -----------------------------------------------------
+
+#define CU_PATH_MAX 512
+#define CU_TREE_MAX_DEPTH 12
+
+// Component extraction and joining without silent truncation. False means the
+// result does not fit and errno is ENAMETOOLONG.
+bool cu_path_base(char *out, size_t capacity, const char *path);
+bool cu_path_join(char *out, size_t capacity, const char *base, const char *name);
+bool cu_path_normalize(char *out, size_t capacity, const char *path);
+bool cu_path_within(const char *child, const char *parent);
+bool cu_same_file(const char *a_path, const char *b_path, const struct stat *a, const struct stat *b);
+bool cu_target_path(char *out, size_t capacity, const char *source, const char *target, bool target_directory);
+// Copies one file or directory tree. `preserve` keeps modes and times; `force`
+// lets cp -f unlink a destination that cannot be opened for writing.
+bool cu_copy_entry(const char *source, const char *destination, bool preserve, bool force, unsigned int depth);
+// Removes one file or tree. `force` ignores an operand that has disappeared.
+bool cu_remove_entry(const char *path, bool recursive, bool force, unsigned int depth);
 
 // ---- numbers ----------------------------------------------------------------
 

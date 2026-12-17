@@ -1885,6 +1885,18 @@ static int vfs_create_entry(const char *path, mode_t mode, bool dir, VNode **out
 {
     char resolved[512];
     vfs_resolve(path, resolved);
+
+    // A file and a directory may not share one visible name, regardless of
+    // the backend's internal spelling for directory entries.
+    int lookup_error = 0;
+    VNode *existing = vfs_lookup_vnode_ex(resolved, &lookup_error);
+    if (existing) {
+        vfs_close_vnode(existing);
+        return -EEXIST;
+    }
+    if (lookup_error != ENOENT)
+        return -lookup_error;
+
     char parent_path[512];
     kstring::strncpy(parent_path, resolved, 511);
     parent_path[511] = '\0';
@@ -1899,11 +1911,13 @@ static int vfs_create_entry(const char *path, mode_t mode, bool dir, VNode **out
     if (!parent)
         return -err;
 
+    Process *p = process_get_current();
+    const mode_t permissions = mode & 07777u & ~(p ? p->umask : 0);
     err = -ENOTDIR;
     if (parent->is_dir) {
         err = -EACCES;
         if (vfs_check_permission(parent, 2)) { // W permission needed for create
-            err = dir ? (parent->ops->mkdir ? parent->ops->mkdir(parent, name) : -EPERM)
+            err = dir ? (parent->ops->mkdir ? parent->ops->mkdir(parent, name, permissions) : -EPERM)
                       : (parent->ops->create ? parent->ops->create(parent, name) : -EPERM);
         }
     }
@@ -1917,12 +1931,11 @@ static int vfs_create_entry(const char *path, mode_t mode, bool dir, VNode **out
     if (!node)
         return -EIO;
 
-    Process *p = process_get_current();
     if (p) {
         node->uid = p->uid;
         node->gid = p->gid;
-        node->mode = (dir ? S_IFDIR : S_IFREG) | (mode & 07777u & ~p->umask);
     }
+    node->mode = (dir ? S_IFDIR : S_IFREG) | permissions;
     *out = node; // referenced
     return 0;
 }
@@ -2159,7 +2172,12 @@ int vfs_unlink(const char *path)
     if (parent->is_dir) {
         res = -EACCES;
         if (vfs_check_permission(parent, 2)) { // W permission needed
-            res = parent->ops->unlink ? (parent->ops->unlink(parent, name) == 0 ? 0 : -EIO) : -EPERM;
+            if (parent->ops->unlink) {
+                const int backend = parent->ops->unlink(parent, name);
+                res = backend == -1 ? -EIO : backend;
+            } else {
+                res = -EPERM;
+            }
         }
     }
     vfs_close_vnode(parent);
@@ -2217,8 +2235,10 @@ int vfs_rmdir(const char *path)
     res = -ENOTDIR;
     if (parent->is_dir) {
         res = -EACCES;
-        if (vfs_check_permission(parent, 2) && parent->ops->unlink)
-            res = parent->ops->unlink(parent, name) == 0 ? 0 : -EIO;
+        if (vfs_check_permission(parent, 2) && parent->ops->unlink) {
+            const int backend = parent->ops->unlink(parent, name);
+            res = backend == -1 ? -EIO : backend;
+        }
     }
     vfs_close_vnode(parent);
     return res;
@@ -2275,10 +2295,12 @@ int vfs_rename(const char *oldpath, const char *newpath)
         if (old_parent->is_dir && new_parent->is_dir) {
             res = -EACCES;
             if (vfs_check_permission(old_parent, 2) && vfs_check_permission(new_parent, 2)) {
-                res =
-                    old_parent->ops->rename && old_parent->ops->rename(old_parent, old_name, new_parent, new_name) == 0
-                        ? 0
-                        : -EIO;
+                if (old_parent->ops->rename) {
+                    const int backend = old_parent->ops->rename(old_parent, old_name, new_parent, new_name);
+                    res = backend == -1 ? -EIO : backend;
+                } else {
+                    res = -EIO;
+                }
             }
         }
     }

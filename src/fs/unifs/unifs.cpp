@@ -70,6 +70,8 @@ struct RAMFile
     // Times of a RAM file, guarded by g_ram_lock. Boot entries have none.
     int64_t atime;
     int64_t mtime;
+    // Permission bits for a RAM directory. Regular-file modes follow content.
+    uint32_t mode;
 };
 
 static uint8_t *g_fs_start = nullptr;
@@ -188,6 +190,7 @@ static const uint8_t ELF_MAGIC[] = {0x7F, 'E', 'L', 'F'};
     slot->capacity = 0;
     slot->used = true;
     slot->atime = slot->mtime = vfs_now();
+    slot->mode = 0755;
     g_ram_file_count++;
     spinlock_release_irqrestore(&g_ram_lock, flags);
 
@@ -242,12 +245,13 @@ static const uint8_t ELF_MAGIC[] = {0x7F, 'E', 'L', 'F'};
 
 [[nodiscard]] static UnifsError unifs_delete(string_view name)
 {
+    // Without a tombstone there is no way to hide a boot entry. Refuse the
+    // operation instead of reporting success while the name remains visible.
+    if (find_boot_entry(name))
+        return UnifsError::ReadOnly;
     RAMFile *file = find_ram_file(name);
-    if (!file) {
-        if (find_boot_entry(name))
-            return UnifsError::Ok;
+    if (!file)
         return UnifsError::NotFound;
-    }
 
     if (is_file_open(file->name))
         return UnifsError::InUse;
@@ -482,14 +486,26 @@ static int unifs_vfs_rename(VNode *old_dir, const char *old_name, VNode *new_dir
     kstring::strncpy(new_path, new_prefix ? new_prefix : "", 255);
     kstring::strncat(new_path, new_name, 255 - kstring::strlen(new_path));
 
-    // Check if source exists
-    if (!unifs_file_exists(old_path))
+    // Check if source exists. A boot entry cannot be moved away without a
+    // tombstone, so do not copy it and falsely report that the old name moved.
+    if (!unifs_file_exists(old_path)) {
+        char directory_path[256];
+        kstring::strncpy(directory_path, old_path, 255);
+        kstring::strncat(directory_path, "/", 255 - kstring::strlen(directory_path));
+        // Directory trees need the utility's copy-and-delete fallback; this
+        // backend renames regular files only.
+        if (unifs_file_exists(directory_path))
+            return -EOPNOTSUPP;
         return -ENOENT;
+    }
+    if (find_boot_entry(old_path))
+        return -EROFS;
 
     // Check if dest exists - if so, delete it first (atomic rename behavior)
     if (unifs_file_exists(new_path)) {
-        if (unifs_delete(new_path) != UnifsError::Ok)
-            return -EIO;
+        const UnifsError removed = unifs_delete(new_path);
+        if (removed != UnifsError::Ok)
+            return removed == UnifsError::ReadOnly ? -EROFS : -EIO;
     }
 
     // Create new entry
@@ -505,6 +521,9 @@ static int unifs_vfs_rename(VNode *old_dir, const char *old_name, VNode *new_dir
         new_file->data = old_file->data;
         new_file->size = old_file->size;
         new_file->capacity = old_file->capacity;
+        new_file->atime = old_file->atime;
+        new_file->mtime = old_file->mtime;
+        new_file->mode = old_file->mode;
         new_file->gen++;
 
         // Clear old file entry so it doesn't free the data we just stole.
@@ -568,14 +587,11 @@ static void unifs_vfs_close(VNode *node)
     }
 }
 
-// A file of the boot image cannot have its attributes changed: it has no
-// stored form other than the image. A file in the RAM overlay keeps the times
-// it is given, and its mode is decided by its content, so it can only be
-// confirmed.
+// A boot-image entry has no stored form to change. RAM entries keep their
+// times; a regular file's mode follows its content, while a directory stores
+// the permission bits given to mkdir or chmod.
 static int unifs_vfs_setattr(VNode *node, const VfsAttrs *attrs, uint32_t mask)
 {
-    if (node->is_dir)
-        return -EPERM;
     string_view name(static_cast<const char *>(node->fs_data));
 
     int result = 0;
@@ -585,8 +601,13 @@ static int unifs_vfs_setattr(VNode *node, const VfsAttrs *attrs, uint32_t mask)
         result = -EROFS;
     } else {
         if (mask & VFS_ATTR_MODE) {
-            if ((attrs->mode & 07777u) != (node->mode & 07777u))
+            if (node->is_dir) {
+                file->mode = attrs->mode & 07777u;
+                node->mode = S_IFDIR | file->mode;
+            } else if ((attrs->mode & 07777u) != (node->mode & 07777u))
                 result = -EPERM;
+            else
+                file->mode = attrs->mode & 07777u;
         }
         if (result == 0 && (mask & VFS_ATTR_ATIME)) {
             file->atime = attrs->atime;
@@ -605,7 +626,7 @@ static int unifs_vfs_setattr(VNode *node, const VfsAttrs *attrs, uint32_t mask)
 static VNode *unifs_vfs_lookup(VNode *dir, const char *name);
 static int unifs_vfs_getdent(VNode *node, uint64_t index, VfsDirent *out);
 static int unifs_vfs_create(VNode *dir, const char *name);
-static int unifs_vfs_mkdir(VNode *dir, const char *name);
+static int unifs_vfs_mkdir(VNode *dir, const char *name, mode_t mode);
 static int unifs_vfs_unlink(VNode *dir, const char *name);
 
 VNodeOps unifs_file_ops = {.read = unifs_vfs_read,
@@ -634,6 +655,7 @@ VNodeOps unifs_dir_ops = {.read = nullptr,
                           .unlink = unifs_vfs_unlink,
                           .rename = unifs_vfs_rename,
                           .truncate = nullptr,
+                          .setattr = unifs_vfs_setattr,
                           .sync = nullptr,
                           .close = unifs_vfs_close};
 
@@ -766,8 +788,15 @@ static VNode *unifs_vfs_lookup(VNode *dir, const char *name)
         kstring::strncpy(name_copy, real_name.data(), real_name.size());
         name_copy[real_name.size()] = '\0';
         VNode *dir_node = vfs_create_vnode(unifs_inode_number(dp_view), 0, true, &unifs_dir_ops, name_copy);
-        if (dir_node)
+        if (dir_node) {
             dir_node->nlink = 2;
+            if (auto *written = find_ram_file(dp_view)) {
+                dir_node->mode = S_IFDIR | (written->mode & 07777u);
+                dir_node->atime = written->atime;
+                dir_node->mtime = written->mtime;
+                dir_node->ctime = written->mtime;
+            }
+        }
         return dir_node;
     }
 
@@ -915,12 +944,19 @@ static int unifs_vfs_create(VNode *dir, const char *name)
 }
 
 // Directories are implicit: a trailing-slash entry marks the name.
-static int unifs_vfs_mkdir(VNode *dir, const char *name)
+static int unifs_vfs_mkdir(VNode *dir, const char *name, mode_t mode)
 {
     char path[256];
     unifs_child_path(dir, name, path);
     kstring::strncat(path, "/", 255 - kstring::strlen(path));
-    return unifs_errno(unifs_create(path));
+    const UnifsError created = unifs_create(path);
+    if (created != UnifsError::Ok)
+        return unifs_errno(created);
+    const uint64_t flags = spinlock_acquire_irqsave(&g_ram_lock);
+    if (RAMFile *written = find_ram_file(path))
+        written->mode = mode & 07777u;
+    spinlock_release_irqrestore(&g_ram_lock, flags);
+    return 0;
 }
 
 static int unifs_vfs_unlink(VNode *dir, const char *name)
@@ -931,7 +967,7 @@ static int unifs_vfs_unlink(VNode *dir, const char *name)
     unifs_child_path(dir, name, path);
 
     UnifsError err = unifs_delete(path);
-    if (err != UnifsError::Ok) {
+    if (err == UnifsError::NotFound) {
         kstring::strncat(path, "/", 255 - kstring::strlen(path));
         err = unifs_delete(path);
     }

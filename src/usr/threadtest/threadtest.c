@@ -1928,6 +1928,35 @@ static bool coreutil_write_fixture(const char *path, const char *text)
     return ok;
 }
 
+// Independent of the file utilities under test: remove old fixtures and
+// compare two files through their shared mappings.
+static void coreutil_cleanup_tree(const char *path, unsigned int depth)
+{
+    struct stat info;
+    if (depth > 12 || stat(path, &info) != 0)
+        return;
+    if (!S_ISDIR(info.st_mode)) {
+        unlink(path);
+        return;
+    }
+    DIR *dir = opendir(path);
+    if (!dir)
+        return;
+    for (;;) {
+        struct dirent *entry = readdir(dir);
+        if (!entry)
+            break;
+        if (strcmp(entry->d_name, ".") == 0 || strcmp(entry->d_name, "..") == 0)
+            continue;
+        char child[512];
+        const int length = snprintf(child, sizeof(child), "%s/%s", path, entry->d_name);
+        if (length > 0 && (size_t)length < sizeof(child))
+            coreutil_cleanup_tree(child, depth + 1);
+    }
+    closedir(dir);
+    rmdir(path);
+}
+
 static bool scenario_coreutils(void)
 {
     static char fixture[] = "/cu-fixture.txt";
@@ -1942,8 +1971,9 @@ static bool scenario_coreutils(void)
     bool ok = coreutil_write_fixture(fixture, content) && coreutil_write_fixture(utf8, wide);
 
     // Every command is its own program, and all of them are one program.
-    static const char *const names[] = {"basename", "cat",   "dirname", "echo", "false", "head",
-                                        "seq",      "sleep", "tail",    "tee",  "true",  "wc"};
+    static const char *const names[] = {"[",     "base64", "basename", "cat",  "cp",    "cut",  "dd",  "dirname", "du",
+                                        "echo",  "env",    "false",    "head", "mkdir", "mv",   "pwd", "rm",      "seq",
+                                        "sleep", "tail",   "tee",      "test", "tr",    "true", "wc"};
     struct stat first;
     bool sized = false;
     for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
@@ -2189,6 +2219,198 @@ static bool scenario_coreutils(void)
     ok &= coreutil_check("base64 -d one", CU_ARGS("/bin/base64", "-d", "-"), 0, "alpha\n", "", encoded_one);
     ok &= coreutil_check("base64 -d whole", CU_ARGS("/bin/base64", "-d", "-"), 0, content, "", encoded);
     ok &= coreutil_check("base64 bad", CU_ARGS("/bin/base64", "-d", "-"), 1, "", "base64: invalid input\n", bad64);
+
+    // File creation, trees, block copies, disk usage and rename fallback.
+    coreutil_cleanup_tree("/cu-fileops", 0);
+    coreutil_cleanup_tree("/data/cu-fileops", 0);
+    if (mkdir("/cu-fileops", 0755) != 0 || !coreutil_write_fixture("/cu-fileops/source.txt", content)) {
+        LOG_ERROR(LOG_SCOPE, "%s", "scenario coreutils: could not create the file-operation fixtures");
+        ok = false;
+    }
+
+    ok &= coreutil_check("mkdir -p", CU_ARGS("/bin/mkdir", "-p", "/cu-fileops/tree/sub/deep"), 0, "", "", NULL);
+    struct stat made;
+    if (stat("/cu-fileops/tree/sub/deep", &made) != 0 || !S_ISDIR(made.st_mode)) {
+        LOG_ERROR(LOG_SCOPE, "%s", "scenario coreutils: mkdir -p did not make the nested directory");
+        ok = false;
+    }
+    ok &=
+        coreutil_check("mkdir -p existing", CU_ARGS("/bin/mkdir", "-p", "/cu-fileops/tree/sub/deep"), 0, "", "", NULL);
+    ok &= coreutil_check("mkdir -m", CU_ARGS("/bin/mkdir", "-m0700", "/cu-fileops/mode"), 0, "", "", NULL);
+    if (stat("/cu-fileops/mode", &made) != 0 || (made.st_mode & 07777) != 0700) {
+        LOG_ERROR(LOG_SCOPE, "%s", "scenario coreutils: mkdir -m did not store the mode");
+        ok = false;
+    }
+    ok &= coreutil_check("mkdir existing file", CU_ARGS("/bin/mkdir", "/cu-fileops/source.txt"), 1, "",
+                         "mkdir: /cu-fileops/source.txt: File exists\n", NULL);
+    ok &= coreutil_check("mkdir empty path", CU_ARGS("/bin/mkdir", "-p", ""), 1, "",
+                         "mkdir: : No such file or directory\n", NULL);
+
+    char large[600];
+    memset(large, 'x', sizeof(large));
+    ok &= zlib_write_file("/cu-fileops/tree/sub/data.bin", large, sizeof(large));
+    ok &= coreutil_check("cp file", CU_ARGS("/bin/cp", "/cu-fileops/source.txt", "/cu-fileops/copy.txt"), 0, "", "",
+                         NULL);
+    ok &= zlib_file_matches("/cu-fileops/copy.txt", content, strlen(content));
+    ok &= coreutil_check("cp into directory", CU_ARGS("/bin/cp", "/cu-fileops/source.txt", "/cu-fileops/tree"), 0, "",
+                         "", NULL);
+    ok &= zlib_file_matches("/cu-fileops/tree/source.txt", content, strlen(content));
+    ok &= coreutil_check("cp recursive", CU_ARGS("/bin/cp", "-R", "/cu-fileops/tree", "/cu-fileops/copied"), 0, "", "",
+                         NULL);
+    ok &= zlib_file_matches("/cu-fileops/copied/sub/data.bin", large, sizeof(large));
+    ok &= coreutil_check("cp into itself", CU_ARGS("/bin/cp", "-R", "/cu-fileops/tree", "/cu-fileops/tree/sub"), 1, "",
+                         "cp: cannot copy /cu-fileops/tree into itself\n", NULL);
+    ok &= coreutil_check("cp directory without -R", CU_ARGS("/bin/cp", "/cu-fileops/tree", "/cu-fileops/no-tree"), 1,
+                         "", "cp: /cu-fileops/tree: Is a directory\n", NULL);
+    ok &= coreutil_check("cp same file", CU_ARGS("/bin/cp", "/cu-fileops/source.txt", "/cu-fileops/source.txt"), 1, "",
+                         "cp: /cu-fileops/source.txt and /cu-fileops/source.txt are the same file\n", NULL);
+    ok &= zlib_file_matches("/cu-fileops/source.txt", content, strlen(content));
+
+    ok &= coreutil_write_fixture("/cu-fileops/second.txt", "second\n") &&
+          coreutil_check("mkdir multiple target", CU_ARGS("/bin/mkdir", "/cu-fileops/multiple"), 0, "", "", NULL);
+    ok &= coreutil_check("cp multiple",
+                         CU_ARGS("/bin/cp", "/cu-fileops/source.txt", "/cu-fileops/second.txt", "/cu-fileops/multiple"),
+                         0, "", "", NULL);
+    ok &= zlib_file_matches("/cu-fileops/multiple/source.txt", content, strlen(content)) &&
+          zlib_file_matches("/cu-fileops/multiple/second.txt", "second\n", 7);
+
+    const struct timespec copy_times[2] = {{946684800, 0}, {946771200, 0}};
+    ok &= utimensat(AT_FDCWD, "/cu-fileops/source.txt", copy_times, 0) == 0;
+    ok &= coreutil_check("cp -p", CU_ARGS("/bin/cp", "-p", "/cu-fileops/source.txt", "/cu-fileops/preserved.txt"), 0,
+                         "", "", NULL);
+    struct stat preserved;
+    if (stat("/cu-fileops/preserved.txt", &preserved) != 0 || (preserved.st_mode & 07777) != 0644 ||
+        preserved.st_mtime != 946771200) {
+        LOG_ERROR(LOG_SCOPE, "%s", "scenario coreutils: cp -p did not preserve mode and mtime");
+        ok = false;
+    }
+
+    ok &= coreutil_check("du file", CU_ARGS("/bin/du", "/cu-fileops/tree/sub/data.bin"), 0,
+                         "2\t/cu-fileops/tree/sub/data.bin\n", "", NULL);
+    ok &= coreutil_check("du -k", CU_ARGS("/bin/du", "-k", "/cu-fileops/tree/sub/data.bin"), 0,
+                         "1\t/cu-fileops/tree/sub/data.bin\n", "", NULL);
+    ok &= coreutil_check("du summary", CU_ARGS("/bin/du", "-s", "/cu-fileops/tree"), 0, "3\t/cu-fileops/tree\n", "",
+                         NULL);
+    ok &= coreutil_check("du -sk", CU_ARGS("/bin/du", "-sk", "/cu-fileops/tree"), 0, "2\t/cu-fileops/tree\n", "", NULL);
+    ok &= coreutil_check("du total", CU_ARGS("/bin/du", "-sc", "/cu-fileops/tree", "/cu-fileops/tree"), 0,
+                         "3\t/cu-fileops/tree\n3\t/cu-fileops/tree\n6\ttotal\n", "", NULL);
+
+    ok &= coreutil_check(
+        "dd copy", CU_ARGS("/bin/dd", "if=/cu-fileops/source.txt", "of=/cu-fileops/dd.out", "bs=4", "status=none"), 0,
+        "", "", NULL);
+    ok &= zlib_file_matches("/cu-fileops/dd.out", content, strlen(content));
+    ok &=
+        coreutil_check("dd stdin count", CU_ARGS("/bin/dd", "bs=4", "count=1", "status=none"), 0, "alph", "", fixture);
+    ok &= coreutil_check("dd skip count",
+                         CU_ARGS("/bin/dd", "if=/cu-fileops/source.txt", "of=/cu-fileops/dd-skip", "bs=2x2", "skip=1",
+                                 "count=2", "status=none"),
+                         0, "", "", NULL);
+    ok &= zlib_file_matches("/cu-fileops/dd-skip", "a\nbeta\ng", 8);
+    ok &= coreutil_check("dd records",
+                         CU_ARGS("/bin/dd", "if=/cu-fileops/source.txt", "of=/cu-fileops/dd-records", "bs=5"), 0, "",
+                         "4+1 records in\n4+1 records out\n", NULL);
+    ok &= coreutil_check(
+        "dd seek",
+        CU_ARGS("/bin/dd", "if=/cu-fileops/source.txt", "of=/cu-fileops/dd-seek", "bs=4", "seek=1", "status=none"), 0,
+        "", "", NULL);
+    uint8_t hole[27] = {0};
+    memcpy(hole + 4, content, strlen(content));
+    ok &= zlib_file_matches("/cu-fileops/dd-seek", hole, sizeof(hole));
+    ok &= coreutil_write_fixture("/cu-fileops/dd-notrunc", "abcdefghij") &&
+          coreutil_check("dd notrunc",
+                         CU_ARGS("/bin/dd", "if=/cu-letters.txt", "of=/cu-fileops/dd-notrunc", "bs=1", "seek=2",
+                                 "conv=notrunc", "status=none"),
+                         0, "", "", NULL);
+    ok &= zlib_file_matches("/cu-fileops/dd-notrunc", "aba1efghij", 10);
+    ok &= coreutil_check("dd zero block size", CU_ARGS("/bin/dd", "bs=0"), 2, "", "dd: input block size: '0'\n", NULL);
+
+    ok &= coreutil_write_fixture("/cu-fileops/move.txt", "move\n") &&
+          coreutil_check("mv rename", CU_ARGS("/bin/mv", "/cu-fileops/move.txt", "/cu-fileops/renamed.txt"), 0, "", "",
+                         NULL);
+    ok &= access("/cu-fileops/move.txt", F_OK) != 0 && errno == ENOENT &&
+          zlib_file_matches("/cu-fileops/renamed.txt", "move\n", 5);
+    ok &= coreutil_check("mv into directory", CU_ARGS("/bin/mv", "/cu-fileops/renamed.txt", "/cu-fileops/tree"), 0, "",
+                         "", NULL);
+    ok &= zlib_file_matches("/cu-fileops/tree/renamed.txt", "move\n", 5);
+    ok &= coreutil_check("mv directory containment", CU_ARGS("/bin/mv", "/cu-fileops/tree", "/cu-fileops/tree/sub"), 1,
+                         "", "mv: cannot move /cu-fileops/tree into itself\n", NULL);
+    ok &= coreutil_check("mkdir move tree", CU_ARGS("/bin/mkdir", "-p", "/cu-fileops/move-dir/sub"), 0, "", "", NULL) &&
+          coreutil_write_fixture("/cu-fileops/move-dir/sub/data", "directory-move\n") &&
+          coreutil_check("mv UNIFS directory", CU_ARGS("/bin/mv", "/cu-fileops/move-dir", "/cu-fileops/moved-dir"), 0,
+                         "", "", NULL);
+    ok &= access("/cu-fileops/move-dir", F_OK) != 0 && errno == ENOENT &&
+          zlib_file_matches("/cu-fileops/moved-dir/sub/data", "directory-move\n", 15);
+
+    struct stat root_filesystem;
+    struct stat data_filesystem;
+    const bool have_fat_data = stat("/", &root_filesystem) == 0 && stat("/data", &data_filesystem) == 0 &&
+                               data_filesystem.st_dev != root_filesystem.st_dev;
+    if (have_fat_data) {
+        ok &= coreutil_check("mkdir FAT fixtures", CU_ARGS("/bin/mkdir", "-p", "/data/cu-fileops"), 0, "", "", NULL);
+        ok &= coreutil_check("mkdir FAT unsupported mode",
+                             CU_ARGS("/bin/mkdir", "-m0700", "/data/cu-fileops/unsupported"), 1, "",
+                             "mkdir: /data/cu-fileops/unsupported: Operation not permitted\n", NULL);
+        if (stat("/data/cu-fileops/unsupported", &made) == 0 || errno != ENOENT) {
+            LOG_ERROR(LOG_SCOPE, "%s", "scenario coreutils: FAT mkdir created an entry after refusing its mode");
+            ok = false;
+        }
+        ok &= coreutil_write_fixture("/data/cu-fileops/source", "fat-source\n") &&
+              coreutil_write_fixture("/data/cu-fileops/destination", "old\n");
+        ok &= coreutil_check("mv FAT overwrite",
+                             CU_ARGS("/bin/mv", "/data/cu-fileops/source", "/data/cu-fileops/destination"), 0, "", "",
+                             NULL);
+        ok &= access("/data/cu-fileops/source", F_OK) != 0 && errno == ENOENT &&
+              zlib_file_matches("/data/cu-fileops/destination", "fat-source\n", 11);
+        ok &=
+            zlib_write_file("/data/cu-fileops/empty-a", "", 0) && zlib_write_file("/data/cu-fileops/empty-b", "", 0) &&
+            coreutil_check("cp distinct empty FAT files",
+                           CU_ARGS("/bin/cp", "/data/cu-fileops/empty-a", "/data/cu-fileops/empty-b"), 0, "", "",
+                           NULL) &&
+            coreutil_check("mv distinct empty FAT files",
+                           CU_ARGS("/bin/mv", "/data/cu-fileops/empty-a", "/data/cu-fileops/empty-b"), 0, "", "", NULL);
+        ok &= access("/data/cu-fileops/empty-a", F_OK) != 0 && errno == ENOENT &&
+              zlib_file_matches("/data/cu-fileops/empty-b", "", 0);
+
+        // Free the copied tree before reaching UNIFS's small RAM-entry limit.
+        coreutil_cleanup_tree("/cu-fileops/copied", 0);
+        ok &= coreutil_write_fixture("/cu-fileops/plain-cross", "cross\n");
+        ok &= coreutil_check("mv unrepresentable cross mode",
+                             CU_ARGS("/bin/mv", "/cu-fileops/plain-cross", "/data/cu-fileops/plain-cross"), 1, "",
+                             "mv: /data/cu-fileops/plain-cross: Operation not permitted\n", NULL);
+        ok &= zlib_file_matches("/cu-fileops/plain-cross", "cross\n", 6) &&
+              access("/data/cu-fileops/plain-cross", F_OK) != 0 && errno == ENOENT;
+        const uint8_t elf_program[] = {0x7f, 'E', 'L', 'F'};
+        ok &= zlib_write_file("/cu-fileops/cross-program", elf_program, sizeof(elf_program)) &&
+              coreutil_check("mv cross filesystem",
+                             CU_ARGS("/bin/mv", "/cu-fileops/cross-program", "/data/cu-fileops/cross-program"), 0, "",
+                             "", NULL);
+        ok &= access("/cu-fileops/cross-program", F_OK) != 0 && errno == ENOENT &&
+              zlib_file_matches("/data/cu-fileops/cross-program", elf_program, sizeof(elf_program));
+    }
+
+    ok &= coreutil_check("rm boot entry refused", CU_ARGS("/bin/rm", "/etc/passwd"), 1, "",
+                         "rm: /etc/passwd: Read-only file system\n", NULL);
+    if (stat("/etc/passwd", &made) != 0 || !S_ISREG(made.st_mode)) {
+        LOG_ERROR(LOG_SCOPE, "%s", "scenario coreutils: an immutable boot entry disappeared");
+        ok = false;
+    }
+    ok &= coreutil_check("rm directory", CU_ARGS("/bin/rm", "/cu-fileops/moved-dir"), 1, "",
+                         "rm: /cu-fileops/moved-dir: Is a directory\n", NULL);
+    ok &= coreutil_check("rm -f missing", CU_ARGS("/bin/rm", "-f", "/cu-fileops/missing"), 0, "", "", NULL);
+    ok &= coreutil_check("rm -f no operands", CU_ARGS("/bin/rm", "-f"), 0, "", "", NULL);
+    ok &= coreutil_check("rm recursive", CU_ARGS("/bin/rm", "-r", "/cu-fileops/moved-dir"), 0, "", "", NULL);
+    if (stat("/cu-fileops/moved-dir", &made) == 0 || errno != ENOENT) {
+        LOG_ERROR(LOG_SCOPE, "%s", "scenario coreutils: rm -r left the copied tree behind");
+        ok = false;
+    }
+    ok &= coreutil_check("rm FAT tree", CU_ARGS("/bin/rm", "-rf", "/data/cu-fileops"), 0, "", "", NULL);
+    ok &= coreutil_check("rm remaining tree", CU_ARGS("/bin/rm", "-r", "/cu-fileops"), 0, "", "", NULL);
+    if (stat("/cu-fileops", &made) == 0 || errno != ENOENT) {
+        LOG_ERROR(LOG_SCOPE, "%s", "scenario coreutils: rm -r left the fixture tree behind");
+        ok = false;
+    }
+    coreutil_cleanup_tree("/cu-fileops", 0);
+    coreutil_cleanup_tree("/data/cu-fileops", 0);
 
     unlink(fields);
     unlink(plain);

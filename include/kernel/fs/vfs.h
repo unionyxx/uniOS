@@ -48,7 +48,7 @@ struct VNodeOps
     int (*ioctl)(struct VNode *node, struct File *file, uint64_t cmd, uint64_t arg);
     struct VNode *(*lookup)(struct VNode *dir, const char *name);
     int (*create)(struct VNode *dir, const char *name);
-    int (*mkdir)(struct VNode *dir, const char *name);
+    int (*mkdir)(struct VNode *dir, const char *name, mode_t mode);
     int (*unlink)(struct VNode *dir, const char *name);
     int (*rename)(struct VNode *old_dir, const char *old_name, struct VNode *new_dir, const char *new_name);
     int (*truncate)(struct VNode *node, uint64_t size);

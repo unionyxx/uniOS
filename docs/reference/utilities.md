@@ -25,13 +25,19 @@ Every command follows the same rules.
 | `base64` | `[-d] [-D] [-w count] [file ...]` | Encodes or decodes base64. `-w` sets the exact output width, and zero disables wrapping. |
 | `basename` | `string [suffix]` | Prints the final component of a path, with an optional suffix removed when it is shorter than that component. |
 | `cat` | `[-u] [file ...]` | Prints files in order; `-u` is accepted because output is never buffered. |
+| `cp` | `[-Rrpf] source ... target` | Copies regular files and recursive directory trees; `-p` preserves modes and times. |
 | `cut` | `-b list \| -c list \| -f list [-d delim] [-s] [file ...]` | Selects byte ranges or delimiter-separated fields from each line. |
+| `dd` | `[if=file] [of=file] [ibs=n] [obs=n] [bs=n] [count=n] [skip=n] [seek=n] [conv=notrunc] [status=none]` | Copies and reblocks bytes between files or standard streams. |
 | `dirname` | `string ...` | Prints the directory part of each path; a name without a slash lives in `.`. |
+| `du` | `[-a] [-s] [-k] [-c] [file ...]` | Reports 512-byte VFS block counts, 1 KiB counts with `-k`, per-file output with `-a`, and totals with `-c`. |
 | `echo` | `[-n] [string ...]` | Prints the arguments separated by spaces; `-n` omits the newline. |
 | `env` | `[-i] [-u name] [name=value ...] [utility [argument ...]]` | Prints or modifies the environment, then runs a utility when one is given. |
 | `false` | | Does nothing and exits 1. |
 | `head` | `[-n lines \| -c bytes] [file ...]` | Prints the first lines or bytes. `-20` is the old spelling of `-n 20`. |
+| `mkdir` | `[-p] [-m mode] directory ...` | Creates directories, including missing parents with `-p`; the final mode is octal. |
+| `mv` | `[-f] source ... target` | Renames when possible and otherwise moves by recursive copy and removal. |
 | `pwd` | `[-L\|-P]` | Prints the working directory. |
+| `rm` | `[-f] [-r\|-R] file ...` | Removes files or recursive directory trees; `-f` ignores missing operands. |
 | `seq` | `[-w] [-s separator] [first [increment]] last` | Prints a sequence of numbers; `-w` pads to equal width and `-s` sets the separator. |
 | `sleep` | `duration ...` | Waits for the sum of the durations; `s`, `m`, `h` and `d` suffixes are accepted. |
 | `tail` | `[-f] [-c bytes \| -n lines] [file ...]` | Prints the last lines or bytes, or from the N-th with `+N`; `-f` keeps watching. |
@@ -52,10 +58,15 @@ Details worth knowing:
 - `test` returns 0 for true, 1 for false and 2 for an invalid expression. It supports the file predicates in `test.c`, string and signed-integer comparisons, `-nt`, `-ot`, `-ef`, and compound expressions.
 - `tr` applies translation before squeezing. With `-d -s` and two sets, it deletes the first set and squeezes the second. Omitting the second set with `-d` or `-s` performs no translation; `[x*]` pads the second set to the effective length of the first.
 - `env` uses the libc environment operations, including `clearenv` for `-i`. It returns 127 when the utility cannot be found, 126 when it cannot be executed, and 125 when `env` itself cannot start or wait for it.
+- `mkdir -p` creates missing parents with mode `0777` and the final directory with the requested or default mode, all subject to the umask. Existing directories are accepted; existing non-directories are errors.
+- `cp`, `mv` and `rm` share checked path and tree operations. Paths are normalized before same-file and containment checks, recursive depth is bounded at 12, and `rm` snapshots child names before deleting any of them. `mv` tries `rename` first and copies then removes only when the backend cannot complete the rename.
+- `cp -p` and cross-volume `mv` preserve modes and timestamps when the destination filesystem can represent them. An unsupported mode is an error and the source is not removed. FAT32 accepts only `0555` and `0755` after creation; UNIFS regular-file modes remain content-derived.
+- `dd` accepts decimal values with `b`, `k`, `m` or `g` suffixes and an `x` product. It reports full and partial input and output records unless `status=none` is given. `skip` reads through a non-seekable input, while `seek` requires a seekable output.
+- `du` uses `st_blocks`, which VFS derives from logical file size in 512-byte units. It is apparent-size accounting, not physical FAT cluster allocation or UNIFS memory consumption.
 
 ## Reading Files Efficiently
 
-`cat`, `head`, `tail` and `wc` treat a regular file as memory: `mmap` maps the file read-only and the command reads the shared pages directly, so the data is copied once on its way out instead of twice. A file that cannot be mapped falls back to a heap copy, and everything else (pipes, terminals, character devices) streams through 64 KiB buffers.
+`cat`, `cp`, `head`, `tail` and `wc` treat a regular file as memory: `mmap` maps the file read-only and the command reads the shared pages directly, so the data is copied once on its way out instead of twice. A file that cannot be mapped falls back to a heap copy, and everything else (pipes, terminals, character devices) streams through 64 KiB buffers.
 
 ## The Boot Image
 
@@ -74,4 +85,4 @@ Debug boots run the threadtest `coreutils` scenario, which:
 
 ## Boundaries
 
-This is not a complete Unix userland. There is no pattern matching yet, so `grep`, `sed` and `expr` are absent; `sort`, `uniq` and the file utilities (`ls`, `cp`, `mv`, `rm`, `mkdir`) come next. `cut -c` and `tr` operate on bytes, not locale-specific multibyte characters. Until symbolic links exist, `test -h` and `test -L` are false and `pwd -L` is the same as `pwd -P`. The base64 decoder ignores newlines but no other non-alphabet bytes. `head` does not accept negative counts, and `echo` does not interpret escapes. The [POSIX compatibility baseline](compatibility.md) makes no claim about these utilities beyond the scenario above.
+This is not a complete Unix userland. There is no pattern matching yet, so `grep`, `sed` and `expr` are absent; `sort`, `uniq`, `ls`, `touch`, `chmod`, `chown`, `ln`, `df`, `date`, `uname` and `id` come next. `cut -c` and `tr` operate on bytes, not locale-specific multibyte characters. Until symbolic links exist, `test -h` and `test -L` are false and `pwd -L` is the same as `pwd -P`. The base64 decoder ignores newlines but no other non-alphabet bytes. `head` does not accept negative counts, and `echo` does not interpret escapes. `dd` works on files and standard streams; there are no `/dev/zero`, `/dev/null`, `/dev/urandom` or raw block-device nodes, and no per-file `fsync` conversion. The [POSIX compatibility baseline](compatibility.md) makes no claim about these utilities beyond the scenario above.

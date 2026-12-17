@@ -1845,7 +1845,7 @@ static int64_t fat32_vfs_write(VNode *node, const void *buf, uint64_t size, uint
 static int fat32_vfs_getdent(VNode *node, uint64_t index, VfsDirent *out);
 static VNode *fat32_vfs_lookup(VNode *dir, const char *name);
 static int fat32_vfs_create(VNode *dir, const char *name);
-static int fat32_vfs_mkdir(VNode *dir, const char *name);
+static int fat32_vfs_mkdir(VNode *dir, const char *name, mode_t mode);
 static int fat32_vfs_unlink(VNode *dir, const char *name);
 static int fat32_vfs_rename(VNode *old_dir, const char *old_name, VNode *new_dir, const char *new_name);
 
@@ -2024,10 +2024,13 @@ static int fat32_vfs_create(VNode *dir, const char *name)
     return ok ? 0 : -1;
 }
 
-static int fat32_vfs_mkdir(VNode *dir, const char *name)
+static int fat32_vfs_mkdir(VNode *dir, const char *name, mode_t mode)
 {
     if (!dir || !name || name[0] == '\0')
         return -1;
+    const uint32_t permissions = mode & 07777u;
+    if (permissions != 0555u && permissions != 0755u)
+        return -EPERM;
     auto *dir_data = static_cast<FAT32Node *>(dir->fs_data);
     if (!dir_data)
         return -1;
@@ -2055,7 +2058,8 @@ static int fat32_vfs_mkdir(VNode *dir, const char *name)
     }
 
     FAT32DirEntry entries[21];
-    int entry_count = build_dir_entries(&chain, name, FAT_ATTR_DIRECTORY, new_cluster, 0, entries, 21);
+    const uint8_t attributes = FAT_ATTR_DIRECTORY | (permissions == 0555u ? FAT_ATTR_READ_ONLY : 0);
+    int entry_count = build_dir_entries(&chain, name, attributes, new_cluster, 0, entries, 21);
     if (entry_count <= 0) {
         dir_chain_free(&chain);
         spinlock_release(&fs->lock);
