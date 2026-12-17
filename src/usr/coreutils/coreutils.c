@@ -1,0 +1,99 @@
+#include "coreutils.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define COREUTIL_VERSION "1.0"
+
+// The program's own name. "coreutils cat -l" runs a command by its name, and
+// a plain "coreutils" lists them.
+static const char k_master[] = "coreutils";
+
+// Keep this table sorted by name: tools/coreutils_commands.py reads the names
+// from it to stage the program under each one.
+static const Coreutil k_commands[] = {
+    {"basename", "string [suffix]", "strip the directory and an optional suffix from a file name", coreutil_basename},
+    {"cat", "[-u] [file ...]", "print files in order", coreutil_cat},
+    {"dirname", "string ...", "strip the last component from a file name", coreutil_dirname},
+    {"echo", "[-n] [string ...]", "print the arguments", coreutil_echo},
+    {"false", "", "do nothing unsuccessfully", coreutil_false},
+    {"head", "[-n lines | -c bytes] [file ...]", "print the first part of files", coreutil_head},
+    {"seq", "[-w] [-s separator] [first [increment]] last", "print a sequence of numbers", coreutil_seq},
+    {"sleep", "duration ...", "wait for the given time", coreutil_sleep},
+    {"tail", "[-f] [-c bytes | -n lines] [file ...]", "print the last part of files", coreutil_tail},
+    {"tee", "[-ai] [file ...]", "copy standard input to files and to standard output", coreutil_tee},
+    {"true", "", "do nothing successfully", coreutil_true},
+    {"wc", "[-c | -m] [-lw] [file ...]", "count lines, words and bytes", coreutil_wc},
+};
+
+static const Coreutil *find_command(const char *name)
+{
+    for (size_t i = 0; i < sizeof(k_commands) / sizeof(k_commands[0]); i++) {
+        if (strcmp(k_commands[i].name, name) == 0)
+            return &k_commands[i];
+    }
+    return NULL;
+}
+
+static void print_help(const Coreutil *command)
+{
+    printf("usage: %s%s%s\n\n%s\n", command->name, *command->synopsis ? " " : "", command->synopsis, command->brief);
+}
+
+static void list_commands(void)
+{
+    printf("usage: %s command [argument ...]\n\nCommands:\n", k_master);
+    for (size_t i = 0; i < sizeof(k_commands) / sizeof(k_commands[0]); i++)
+        printf("  %-10s %s\n", k_commands[i].name, k_commands[i].brief);
+}
+
+int main(int argc, char **argv)
+{
+    const char *invoked = k_master;
+    if (argc > 0 && argv[0] && argv[0][0]) {
+        const char *slash = strrchr(argv[0], '/');
+        invoked = slash ? slash + 1 : argv[0];
+    }
+
+    const Coreutil *command = find_command(invoked);
+    bool by_argument = false;
+    if (!command && strcmp(invoked, k_master) == 0 && argc > 1) {
+        command = find_command(argv[1]);
+        by_argument = true;
+    }
+    if (!command) {
+        if (strcmp(invoked, k_master) == 0) {
+            if (argc == 1) {
+                list_commands();
+                return 0;
+            }
+            fprintf(stderr, "%s: unknown command: %s\n", k_master, argv[1]);
+        } else {
+            fprintf(stderr, "%s: unknown command\n", invoked);
+        }
+        return 127;
+    }
+
+    cu_prog = command->name;
+    const int first = by_argument ? 2 : 1;
+    if (first < argc && argv[first][0] == '-' && argv[first][1] == '-') {
+        if (strcmp(argv[first], "--help") == 0) {
+            print_help(command);
+            return 0;
+        }
+        if (strcmp(argv[first], "--version") == 0) {
+            printf("%s (uniOS coreutils) %s\n", command->name, COREUTIL_VERSION);
+            return 0;
+        }
+    }
+
+    // Commands read their options from the slice that starts at their own
+    // name, wherever the dispatcher found them.
+    if (by_argument) {
+        argv += 1;
+        argc -= 1;
+        argv[0] = (char *)command->name;
+    }
+    return command->run(argc, argv);
+}

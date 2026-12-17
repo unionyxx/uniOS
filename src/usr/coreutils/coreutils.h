@@ -1,0 +1,125 @@
+#pragma once
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <sys/types.h>
+
+// Commands read options with getopt and start at optind.
+#include <getopt.h>
+
+// The native uniOS core utilities are one program staged under many names: a
+// command is selected by the file name it was invoked as, or by its first
+// argument when it is run as "coreutils".
+//
+// Every command follows the same conventions:
+// - A usage error prints "usage: <name> <synopsis>" on standard error and
+//   exits with status 2.
+// - A failure prints "<name>: <operand>: <reason>" on standard error and makes
+//   the exit status 1; the command carries on with its remaining work.
+// - --help and --version are answered before the command runs.
+
+typedef int (*CoreutilMain)(int argc, char **argv);
+
+typedef struct
+{
+    const char *name;
+    const char *synopsis; // what follows the name on the usage line
+    const char *brief;
+    CoreutilMain run;
+} Coreutil;
+
+#define COREUTIL_COMMAND(name) int coreutil_##name(int argc, char **argv)
+
+COREUTIL_COMMAND(basename);
+COREUTIL_COMMAND(cat);
+COREUTIL_COMMAND(dirname);
+COREUTIL_COMMAND(echo);
+COREUTIL_COMMAND(false);
+COREUTIL_COMMAND(head);
+COREUTIL_COMMAND(seq);
+COREUTIL_COMMAND(sleep);
+COREUTIL_COMMAND(tail);
+COREUTIL_COMMAND(tee);
+COREUTIL_COMMAND(true);
+COREUTIL_COMMAND(wc);
+
+// ---- diagnostics ------------------------------------------------------------
+
+// The command name every diagnostic starts with.
+extern const char *cu_prog;
+
+// Prints "<name>: <message>" on standard error.
+void cu_error(const char *format, ...) __attribute__((format(printf, 1, 2)));
+// Prints "<name>: <operand>: <strerror(errno)>" on standard error.
+void cu_fail(const char *operand);
+// Prints the usage line and exits with status 2.
+void cu_usage(const char *synopsis) __attribute__((noreturn));
+// getopt with the suite's diagnostics: an unknown option or a missing option
+// argument is reported and the command exits with status 2.
+int cu_getopt(int argc, char *const argv[], const char *optstring, const char *synopsis);
+
+// ---- memory -----------------------------------------------------------------
+
+// Aborts the command with an out-of-memory diagnostic.
+void *cu_alloc(size_t size);
+
+// A growable byte buffer for building output without stdio.
+typedef struct
+{
+    uint8_t *data;
+    size_t size;
+    size_t capacity;
+} CuBuf;
+
+void cu_buf_put(CuBuf *buf, const void *data, size_t size);
+void cu_buf_putc(CuBuf *buf, int c);
+void cu_buf_puts(CuBuf *buf, const char *text);
+// Appends `value` in decimal, or right-aligned in `width` columns.
+void cu_buf_put_u64(CuBuf *buf, uint64_t value);
+void cu_buf_put_u64_width(CuBuf *buf, uint64_t value, size_t width);
+void cu_buf_put_i64(CuBuf *buf, int64_t value);
+
+// ---- input and output -------------------------------------------------------
+
+#define CU_IO_BYTES (64u * 1024u)
+
+// A read-only view of an open regular file: the shared file mapping when the
+// file supports mmap (no copy at all), otherwise a heap copy of its first
+// `size` bytes.
+typedef struct
+{
+    const uint8_t *data;
+    size_t size;
+    bool mapped;
+    void *heap;
+} CuView;
+
+bool cu_view_file(int fd, size_t size, CuView *view);
+void cu_view_release(CuView *view);
+
+typedef enum
+{
+    CU_COPY_OK,
+    CU_COPY_READ_FAILED,
+    CU_COPY_WRITE_FAILED
+} CuCopyResult;
+
+// Writes all of `data`, retrying partial writes and EINTR.
+CuCopyResult cu_write_all(int fd, const void *data, size_t size);
+// Streams `in` to `out` in CU_IO_BYTES chunks until end of file.
+CuCopyResult cu_stream(int out, int in);
+// Copies `in` to `out`: a regular file goes through its mapping when it can
+// (one copy instead of two), everything else streams.
+CuCopyResult cu_copy(int out, int in);
+
+// ---- numbers ----------------------------------------------------------------
+
+// Decimal digits only; false on any other character or on overflow.
+bool cu_parse_u64(const char *text, uint64_t *out);
+bool cu_parse_i64(const char *text, int64_t *out);
+// A non-negative decimal number, optionally fractional.
+bool cu_parse_double(const char *text, double *out);
+// Prints "<name>: <what>: '<text>'" and exits with status 2.
+void cu_bad_number(const char *what, const char *text) __attribute__((noreturn));

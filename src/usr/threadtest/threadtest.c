@@ -1753,6 +1753,298 @@ out:
     return ok;
 }
 
+/* ---- coreutils: the native multi-call utilities under their own names. */
+
+#define CU_ARGS(...)                                                                                                   \
+    (char *const[])                                                                                                    \
+    {                                                                                                                  \
+        __VA_ARGS__, NULL                                                                                              \
+    }
+
+// Reads a descriptor to its end into `buffer`.
+static bool coreutil_read_all(int fd, char *buffer, size_t capacity)
+{
+    size_t used = 0;
+    for (;;) {
+        const ssize_t got = read(fd, buffer + used, capacity - 1 - used);
+        if (got < 0) {
+            if (errno == EINTR)
+                continue;
+            return false;
+        }
+        if (got == 0)
+            break;
+        used += (size_t)got;
+        if (used == capacity - 1) {
+            char scratch[256];
+            while (read(fd, scratch, sizeof(scratch)) > 0) {
+            }
+            break;
+        }
+    }
+    buffer[used] = '\0';
+    return true;
+}
+
+// Runs `argv` (argv[0] is the program) and compares its exit status, standard
+// output and standard error with the expected ones. A NULL expectation is not
+// checked; `stdin_path` redirects standard input from a file.
+static bool coreutil_check(const char *label, char *const argv[], int want_status, const char *want_out,
+                           const char *want_err, const char *stdin_path)
+{
+    int out_pipe[2];
+    int err_pipe[2];
+    if (pipe(out_pipe) != 0 || pipe(err_pipe) != 0) {
+        LOG_ERROR(LOG_SCOPE, "scenario coreutils: %s: pipes failed, errno %d", label, errno);
+        return false;
+    }
+
+    const pid_t child = fork();
+    if (child == 0) {
+        close(out_pipe[0]);
+        close(err_pipe[0]);
+        if (stdin_path) {
+            const int input = open(stdin_path, O_RDONLY);
+            if (input < 0 || dup2(input, STDIN_FILENO) < 0)
+                _exit(126);
+            close(input);
+        }
+        if (dup2(out_pipe[1], STDOUT_FILENO) < 0 || dup2(err_pipe[1], STDERR_FILENO) < 0)
+            _exit(126);
+        close(out_pipe[1]);
+        close(err_pipe[1]);
+        execv(argv[0], argv);
+        _exit(127);
+    }
+
+    close(out_pipe[1]);
+    close(err_pipe[1]);
+    char out[4096];
+    char err[1024];
+    coreutil_read_all(out_pipe[0], out, sizeof(out));
+    coreutil_read_all(err_pipe[0], err, sizeof(err));
+    close(out_pipe[0]);
+    close(err_pipe[0]);
+    int status = 0;
+    pid_t waited;
+    do {
+        waited = waitpid(child, &status, 0);
+    } while (waited < 0 && errno == EINTR);
+
+    const bool status_ok =
+        want_status < 0 || (waited == child && WIFEXITED(status) && WEXITSTATUS(status) == want_status);
+    const bool ok = status_ok && (!want_out || strcmp(out, want_out) == 0) && (!want_err || strcmp(err, want_err) == 0);
+    if (!ok)
+        LOG_ERROR(LOG_SCOPE, "scenario coreutils: %s: status %x out=[%s] err=[%s]", label, status, out, err);
+    return ok;
+}
+
+// Joins two programs with a pipe and compares the reader's standard output.
+static bool coreutil_pipeline(char *const left[], char *const right[], const char *want_out)
+{
+    int descriptors[2];
+    int out_pipe[2];
+    if (pipe(descriptors) != 0 || pipe(out_pipe) != 0)
+        return false;
+    const pid_t writer = fork();
+    if (writer == 0) {
+        close(descriptors[0]);
+        close(out_pipe[0]);
+        close(out_pipe[1]);
+        dup2(descriptors[1], STDOUT_FILENO);
+        close(descriptors[1]);
+        execv(left[0], left);
+        _exit(127);
+    }
+    const pid_t reader = fork();
+    if (reader == 0) {
+        close(descriptors[1]);
+        close(out_pipe[0]);
+        dup2(descriptors[0], STDIN_FILENO);
+        dup2(out_pipe[1], STDOUT_FILENO);
+        close(descriptors[0]);
+        close(out_pipe[1]);
+        execv(right[0], right);
+        _exit(127);
+    }
+    close(descriptors[0]);
+    close(descriptors[1]);
+    close(out_pipe[1]);
+    char out[4096];
+    coreutil_read_all(out_pipe[0], out, sizeof(out));
+    close(out_pipe[0]);
+    int writer_status = 0;
+    int reader_status = 0;
+    waitpid(writer, &writer_status, 0);
+    const pid_t waited = waitpid(reader, &reader_status, 0);
+    const bool ok = waited == reader && WIFEXITED(writer_status) && WIFEXITED(reader_status) &&
+                    WEXITSTATUS(writer_status) == 0 && WEXITSTATUS(reader_status) == 0 && strcmp(out, want_out) == 0;
+    if (!ok)
+        LOG_ERROR(LOG_SCOPE, "scenario coreutils: pipeline: writer %x reader %x out=[%s]", writer_status, reader_status,
+                  out);
+    return ok;
+}
+
+static bool coreutil_write_fixture(const char *path, const char *text)
+{
+    const int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0)
+        return false;
+    const size_t length = strlen(text);
+    const bool ok = write(fd, text, length) == (ssize_t)length;
+    close(fd);
+    return ok;
+}
+
+static bool scenario_coreutils(void)
+{
+    static char fixture[] = "/cu-fixture.txt";
+    static char utf8[] = "/cu-utf8.txt";
+    static char tee_path[] = "/cu-tee.out";
+    static char content[] = "alpha\nbeta\ngamma\ndelta\n";
+    static char wide[] = "h\xc3\xa9llo\n";
+    unlink(fixture);
+    unlink(utf8);
+    unlink(tee_path);
+
+    bool ok = coreutil_write_fixture(fixture, content) && coreutil_write_fixture(utf8, wide);
+
+    // Every command is its own program, and all of them are one program.
+    static const char *const names[] = {"basename", "cat",   "dirname", "echo", "false", "head",
+                                        "seq",      "sleep", "tail",    "tee",  "true",  "wc"};
+    struct stat first;
+    bool sized = false;
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+        char path[32];
+        snprintf(path, sizeof(path), "/bin/%s", names[i]);
+        struct stat info;
+        if (access(path, X_OK) != 0 || stat(path, &info) != 0 || !S_ISREG(info.st_mode)) {
+            LOG_ERROR(LOG_SCOPE, "scenario coreutils: %s is not an executable program", path);
+            ok = false;
+            continue;
+        }
+        if (sized && info.st_size != first.st_size) {
+            LOG_ERROR(LOG_SCOPE, "scenario coreutils: %s is not the shared program", path);
+            ok = false;
+        }
+        if (!sized) {
+            first = info;
+            sized = true;
+        }
+    }
+    if (access("/bin/coreutils", X_OK) != 0) {
+        LOG_ERROR(LOG_SCOPE, "scenario coreutils: %s is missing", "/bin/coreutils");
+        ok = false;
+    }
+
+    ok &= coreutil_check("cat file", CU_ARGS("/bin/cat", fixture), 0, content, "", NULL);
+    {
+        char doubled[128];
+        snprintf(doubled, sizeof(doubled), "%s%s", content, content);
+        ok &= coreutil_check("cat twice", CU_ARGS("/bin/cat", fixture, fixture), 0, doubled, "", NULL);
+    }
+    ok &= coreutil_check("cat missing", CU_ARGS("/bin/cat", "/cu-no-such-file"), 1, "",
+                         "cat: /cu-no-such-file: No such file or directory\n", NULL);
+    ok &= coreutil_check("cat bad option", CU_ARGS("/bin/cat", "-z"), 2, "",
+                         "cat: illegal option -- z\nusage: cat [-u] [file ...]\n", NULL);
+    ok &= coreutil_check("cat version", CU_ARGS("/bin/cat", "--version"), 0, "cat (uniOS coreutils) 1.0\n", "", NULL);
+    ok &= coreutil_check("wc help", CU_ARGS("/bin/coreutils", "wc", "--help"), 0,
+                         "usage: wc [-c | -m] [-lw] [file ...]\n\ncount lines, words and bytes\n", "", NULL);
+
+    ok &= coreutil_check("echo", CU_ARGS("/bin/echo", "hello", "world"), 0, "hello world\n", "", NULL);
+    ok &= coreutil_check("echo -n", CU_ARGS("/bin/echo", "-n", "hi"), 0, "hi", "", NULL);
+    ok &= coreutil_check("true", (char *const[]){"/bin/true", NULL}, 0, "", "", NULL);
+    ok &= coreutil_check("false", (char *const[]){"/bin/false", NULL}, 1, "", "", NULL);
+
+    ok &= coreutil_check("head -n", CU_ARGS("/bin/head", "-n", "2", fixture), 0, "alpha\nbeta\n", "", NULL);
+    ok &= coreutil_check("head -2", CU_ARGS("/bin/head", "-2", fixture), 0, "alpha\nbeta\n", "", NULL);
+    ok &= coreutil_check("head -c", CU_ARGS("/bin/head", "-c", "5", fixture), 0, "alpha", "", NULL);
+    ok &= coreutil_check("head zero", CU_ARGS("/bin/head", "-n", "0", fixture), 0, "", "", NULL);
+    ok &= coreutil_check("head past end", CU_ARGS("/bin/head", "-n", "99", fixture), 0, content, "", NULL);
+    {
+        char headers[512];
+        snprintf(headers, sizeof(headers), "==> %s <==\n%s\n==> %s <==\n%s", fixture, content, fixture, content);
+        ok &= coreutil_check("head headers", CU_ARGS("/bin/head", fixture, fixture), 0, headers, "", NULL);
+    }
+
+    ok &= coreutil_check("tail -n", CU_ARGS("/bin/tail", "-n", "2", fixture), 0, "gamma\ndelta\n", "", NULL);
+    ok &= coreutil_check("tail -3", CU_ARGS("/bin/tail", "-3", fixture), 0, "beta\ngamma\ndelta\n", "", NULL);
+    ok &= coreutil_check("tail -c", CU_ARGS("/bin/tail", "-c", "5", fixture), 0, "elta\n", "", NULL);
+    ok &= coreutil_check("tail +3", CU_ARGS("/bin/tail", "-n", "+3", fixture), 0, "gamma\ndelta\n", "", NULL);
+    ok &= coreutil_check("tail whole", CU_ARGS("/bin/tail", "-c", "99", fixture), 0, content, "", NULL);
+    ok &= coreutil_check("tail none", CU_ARGS("/bin/tail", "-n", "0", fixture), 0, "", "", NULL);
+
+    ok &= coreutil_check("wc", CU_ARGS("/bin/wc", fixture), 0, "4 4 23 /cu-fixture.txt\n", "", NULL);
+    ok &= coreutil_check("wc -l", CU_ARGS("/bin/wc", "-l", fixture), 0, "4 /cu-fixture.txt\n", "", NULL);
+    ok &= coreutil_check("wc -c", CU_ARGS("/bin/wc", "-c", utf8), 0, "7 /cu-utf8.txt\n", "", NULL);
+    ok &= coreutil_check("wc -m", CU_ARGS("/bin/wc", "-m", utf8), 0, "6 /cu-utf8.txt\n", "", NULL);
+    ok &= coreutil_check("wc total", CU_ARGS("/bin/wc", "-l", fixture, fixture), 0,
+                         "4 /cu-fixture.txt\n4 /cu-fixture.txt\n8 total\n", "", NULL);
+
+    ok &= coreutil_check("seq", CU_ARGS("/bin/seq", "3"), 0, "1\n2\n3\n", "", NULL);
+    ok &= coreutil_check("seq range", CU_ARGS("/bin/seq", "2", "5"), 0, "2\n3\n4\n5\n", "", NULL);
+    ok &= coreutil_check("seq down", CU_ARGS("/bin/seq", "10", "-2", "0"), 0, "10\n8\n6\n4\n2\n0\n", "", NULL);
+    ok &= coreutil_check("seq fraction", CU_ARGS("/bin/seq", "0", "0.5", "1"), 0, "0.0\n0.5\n1.0\n", "", NULL);
+    ok &= coreutil_check("seq -w", CU_ARGS("/bin/seq", "-w", "8", "10"), 0, "08\n09\n10\n", "", NULL);
+    ok &= coreutil_check("seq -s", CU_ARGS("/bin/seq", "-s", ",", "1", "3"), 0, "1,2,3\n", "", NULL);
+    ok &= coreutil_check("seq empty", CU_ARGS("/bin/seq", "5", "1"), 0, "", "", NULL);
+    ok &= coreutil_check("seq zero step", CU_ARGS("/bin/seq", "1", "0", "5"), 1, "", "seq: increment cannot be zero\n",
+                         NULL);
+    ok &= coreutil_check("seq bad number", CU_ARGS("/bin/seq", "x"), 2, "", "seq: operand: 'x'\n", NULL);
+
+    ok &= coreutil_check("basename suffix", CU_ARGS("/bin/basename", "/usr/lib/libc.so", ".so"), 0, "libc\n", "", NULL);
+    ok &= coreutil_check("basename slash", CU_ARGS("/bin/basename", "/a/b/"), 0, "b\n", "", NULL);
+    ok &= coreutil_check("basename root", CU_ARGS("/bin/basename", "/"), 0, "/\n", "", NULL);
+    ok &= coreutil_check("basename file", CU_ARGS("/bin/basename", "a.txt", ".txt"), 0, "a\n", "", NULL);
+    ok &= coreutil_check("dirname", CU_ARGS("/bin/dirname", "/usr/bin"), 0, "/usr\n", "", NULL);
+    ok &= coreutil_check("dirname relative", CU_ARGS("/bin/dirname", "usr"), 0, ".\n", "", NULL);
+    ok &= coreutil_check("dirname many", CU_ARGS("/bin/dirname", "/a/b/", "/"), 0, "/a\n/\n", "", NULL);
+
+    ok &= coreutil_check("sleep bad", CU_ARGS("/bin/sleep", "x"), 2, "", "sleep: time interval: 'x'\n", NULL);
+    {
+        struct timespec before;
+        struct timespec after;
+        clock_gettime(CLOCK_MONOTONIC, &before);
+        const bool slept = coreutil_check("sleep", CU_ARGS("/bin/sleep", "0.05"), 0, "", "", NULL);
+        clock_gettime(CLOCK_MONOTONIC, &after);
+        const int64_t elapsed_ms = (after.tv_sec - before.tv_sec) * 1000 + (after.tv_nsec - before.tv_nsec) / 1000000;
+        if (slept && (elapsed_ms < 40 || elapsed_ms > 2000)) {
+            LOG_ERROR(LOG_SCOPE, "scenario coreutils: sleep 0.05 took %lld ms", (long long)elapsed_ms);
+            ok = false;
+        }
+        ok &= slept;
+    }
+
+    ok &= coreutil_check("tee", CU_ARGS("/bin/tee", tee_path), 0, content, "", fixture);
+    ok &= zlib_file_matches(tee_path, content, strlen(content));
+    ok &= coreutil_check("tee -a", CU_ARGS("/bin/tee", "-a", tee_path), 0, content, "", fixture);
+    {
+        char appended[128];
+        snprintf(appended, sizeof(appended), "%s%s", content, content);
+        ok &= zlib_file_matches(tee_path, appended, strlen(appended));
+    }
+
+    // A stream is handled the same way as a file, and utilities compose:
+    // each pipeline stage is a separate program joined by a pipe.
+    ok &= coreutil_check("cat stdin", (char *const[]){"/bin/cat", NULL}, 0, content, "", fixture);
+    ok &= coreutil_check("tail stdin", CU_ARGS("/bin/tail", "-n", "1"), 0, "delta\n", "", fixture);
+    ok &= coreutil_check("head stdin", CU_ARGS("/bin/head", "-n", "1"), 0, "alpha\n", "", fixture);
+    ok &= coreutil_pipeline(CU_ARGS("/bin/echo", "a", "b", "c"), CU_ARGS("/bin/wc", "-w"), "3\n");
+    ok &= coreutil_pipeline(CU_ARGS("/bin/seq", "5"), CU_ARGS("/bin/tail", "-n", "2"), "4\n5\n");
+    ok &= coreutil_pipeline(CU_ARGS("/bin/seq", "1000"), CU_ARGS("/bin/head", "-n", "3"), "1\n2\n3\n");
+
+    // dash finds the commands by name through the default PATH.
+    ok &= coreutil_check("dash pipeline", CU_ARGS("/bin/dash.elf", "-c", "seq 5 | tail -n 2 | head -n 1"), 0, "4\n", "",
+                         NULL);
+    ok &= coreutil_check("dash chain", CU_ARGS("/bin/dash.elf", "-c", "basename /a/b/c; dirname x/y; seq -s ' ' 2 4"),
+                         0, "c\nx\n2 3 4\n", "", NULL);
+
+    unlink(fixture);
+    unlink(utf8);
+    unlink(tee_path);
+    return ok;
+}
+
 /* ---- net: sockets as descriptors. Only a boot with a network runs it; the
  * others report SKIP. The slirp host answers, refuses, or times out the test
  * HTTP port, and each outcome is checked all the way. */
@@ -4945,6 +5237,7 @@ int main(int argc, char **argv)
     const bool exec_ok = scenario_exec();
     const bool zlib_ok = scenario_zlib();
     const bool dash_ok = scenario_dash() && scenario_dash_job_control();
+    const bool coreutils_ok = scenario_coreutils();
     const bool net_ok = scenario_net();
     const bool sig_ok = scenario_signal();
     const bool fault_ok = scenario_fault();
@@ -4961,19 +5254,20 @@ int main(int argc, char **argv)
     LOG_INFO(
         LOG_SCOPE,
         "thread self-test summary: create=%s mutex=%s cond=%s join=%s detach=%s tls=%s wavprobe=%s proc=%s priv=%s "
-        "exec=%s net=%s sig=%s fault=%s child=%s jobs=%s time=%s pty=%s libc=%s stdio=%s zlib=%s dash=%s filevm=%s "
+        "exec=%s net=%s sig=%s fault=%s child=%s jobs=%s time=%s pty=%s libc=%s stdio=%s zlib=%s dash=%s coreutils=%s "
+        "filevm=%s "
         "unix=%s term=%s",
         create_ok ? "PASS" : "FAIL", mutex_ok ? "PASS" : "FAIL", cond_ok ? "PASS" : "FAIL", join_ok ? "PASS" : "FAIL",
         detach_ok ? "PASS" : "FAIL", tls_ok ? "PASS" : "FAIL", wavprobe_ok ? "PASS" : "FAIL", proc_ok ? "PASS" : "FAIL",
         priv_ok ? "PASS" : "FAIL", exec_ok ? "PASS" : "FAIL", net_ok ? (g_net_skipped ? "SKIP" : "PASS") : "FAIL",
         sig_ok ? "PASS" : "FAIL", fault_ok ? "PASS" : "FAIL", child_ok ? "PASS" : "FAIL", jobs_ok ? "PASS" : "FAIL",
         time_ok ? "PASS" : "FAIL", pty_ok ? "PASS" : "FAIL", libc_ok ? "PASS" : "FAIL", stdio_ok ? "PASS" : "FAIL",
-        zlib_ok ? "PASS" : "FAIL", dash_ok ? "PASS" : "FAIL", filevm_ok ? "PASS" : "FAIL", unix_ok ? "PASS" : "FAIL",
-        term_ok ? "PASS" : "FAIL");
+        zlib_ok ? "PASS" : "FAIL", dash_ok ? "PASS" : "FAIL", coreutils_ok ? "PASS" : "FAIL",
+        filevm_ok ? "PASS" : "FAIL", unix_ok ? "PASS" : "FAIL", term_ok ? "PASS" : "FAIL");
 
     return (create_ok && mutex_ok && cond_ok && join_ok && detach_ok && tls_ok && wavprobe_ok && proc_ok && priv_ok &&
             exec_ok && net_ok && sig_ok && fault_ok && child_ok && jobs_ok && time_ok && pty_ok && libc_ok &&
-            stdio_ok && zlib_ok && dash_ok && filevm_ok && unix_ok && term_ok)
+            stdio_ok && zlib_ok && dash_ok && coreutils_ok && filevm_ok && unix_ok && term_ok)
                ? 0
                : 1;
 }

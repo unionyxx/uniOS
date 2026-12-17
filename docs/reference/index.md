@@ -51,6 +51,7 @@ Its process, file, signal, socket, and virtual-memory interfaces run through nat
 - [Window manager](wm.md) — the shared-memory registry and window protocol.
 - [Shell](shell.md) — builtins, pipelines, line editing.
 - [Shell scripting](scripting.md) — variables, conditionals, loops, limits.
+- [Core utilities](utilities.md) — the native multi-call commands, their conventions and testing.
 - [Desktop services and apps](apps.md) — init, menubar, dock, bundled apps.
 
 **Reference**

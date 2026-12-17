@@ -18,6 +18,11 @@
 extern "C" {
 #endif
 
+/* The standard descriptors every process starts with. */
+#define STDIN_FILENO 0
+#define STDOUT_FILENO 1
+#define STDERR_FILENO 2
+
 /* ---- Processes ---------------------------------------------------------- */
 
 __LIBC_NORETURN void exit(int status);

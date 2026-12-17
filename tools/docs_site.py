@@ -69,6 +69,7 @@ NAV = [
         ("Window Manager", "wm.md", False),
         ("Shell", "shell.md", False),
         ("Shell Scripting", "scripting.md", False),
+        ("Core Utilities", "utilities.md", False),
         ("Desktop and Apps", "apps.md", False),
     ]),
     ("Reference", [

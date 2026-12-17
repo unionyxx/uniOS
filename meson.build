@@ -541,6 +541,46 @@ foreach app_name, search_roots : app_sources
   user_app_targets += [app_target]
 endforeach
 
+# The native core utilities: one multi-call program, staged under every
+# command name so shells and scripts find /bin/cat and friends. The boot image
+# stores the shared program once.
+coreutils_sources = run_command(
+  py,
+  list_sources,
+  'src/usr/coreutils',
+  '--glob', '*.c',
+  check : true,
+).stdout().strip().split('\n')
+coreutils_archive = static_library(
+  'coreutils_objs',
+  files(coreutils_sources),
+  include_directories : [kernel_inc, user_inc],
+  c_args : user_c_args,
+)
+coreutils_program = custom_target(
+  'coreutils',
+  input : [user_linker_script, coreutils_archive, crt0, libc],
+  output : 'coreutils.elf',
+  command : [
+    ld_lld,
+    '-m', 'elf_x86_64',
+    '-o', '@OUTPUT@',
+    '-T', user_linker_script,
+    '--whole-archive',
+    crt0,
+    libc,
+    coreutils_archive,
+    '--no-whole-archive',
+  ],
+)
+# The command names come from the dispatch table itself.
+coreutils_commands = run_command(
+  py,
+  files('tools/coreutils_commands.py'),
+  'src/usr/coreutils/coreutils.c',
+  check : true,
+).stdout().strip().split('\n')
+
 stage_overlays = []
 
 foreach app_name, app_target : user_apps
@@ -556,7 +596,11 @@ stage_overlays += [
   '--overlay', 'bin/dash.elf', dash_port[0],
   '--overlay', 'usr/share/licenses/dash/COPYING', dash_port[1],
   '--overlay', 'usr/share/dash/runtime.sh', dash_runtime_script,
+  '--overlay', 'bin/coreutils', coreutils_program,
 ]
+foreach command : coreutils_commands
+  stage_overlays += ['--overlay', 'bin/@0@'.format(command), coreutils_program]
+endforeach
 
 default_wallpaper = custom_target(
   'default-wallpaper',
@@ -596,7 +640,7 @@ stage_overlays += ['--overlay', 'usr/share/music/demo.wav', demo_track]
 
 rootfs_stamp = custom_target(
   'stage-rootfs',
-  input : user_app_targets + [zlib_port, dash_port, default_wallpaper, demo_track],
+  input : user_app_targets + [zlib_port, dash_port, coreutils_program, default_wallpaper, demo_track],
   output : 'rootfs.stamp',
   command : [
     py,
@@ -1002,6 +1046,7 @@ if qemu.found() and ovmf_code != '' and fs.exists(ovmf_code)
       '--success', 'stdio=PASS',
       '--success', 'zlib=PASS',
       '--success', 'dash=PASS',
+      '--success', 'coreutils=PASS',
       '--success', 'filevm=PASS',
       '--success', 'unix=PASS',
       # net is PASS on a networked boot and SKIP otherwise; only its failure
@@ -1073,6 +1118,7 @@ if qemu.found() and ovmf_code != '' and fs.exists(ovmf_code)
       '--fail', 'stdio=FAIL',
       '--fail', 'zlib=FAIL',
       '--fail', 'dash=FAIL',
+      '--fail', 'coreutils=FAIL',
       '--fail', 'filevm=FAIL',
       '--fail', 'unix=FAIL',
     ]

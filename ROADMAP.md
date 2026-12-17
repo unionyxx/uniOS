@@ -10,10 +10,13 @@ One line per item, with the file that proves the current state. Order within a s
 - Non-root privilege boundary for system-wide operations, with group-wide UID changes and real userspace denial tests (`src/kernel/core/syscall.cpp`, `src/kernel/sched/scheduler.cpp`, `src/usr/threadtest/threadtest.c`).
 - Failure-safe configuration replacement, cached-EOF size persistence, and a write-through FAT-sector cache (`src/usr/libc/config_utils.h`, `src/fs/fat32/fat32.cpp`, `docs/reference/filesystems.md`).
 - Desktop visual refresh and bounded respawn backoff for WM, menubar, and dock (`src/usr/init/init.cpp`, `src/usr/apps/`, `src/usr/dock/`).
+- Native core utilities as one multi-call program staged under every command name, with a boot image that stores identical contents once (`src/usr/coreutils/`, `tools/mkunifs.py`, `docs/reference/utilities.md`).
 
 ## Next — the highest-leverage gaps
 
-- **Real Unix ports**: continue from zlib to dash, then BusyBox/coreutils, Git and curl. Keep each source pinned and hash-verified, add only real libc mechanisms, and prove behavior in the guest (`ports/`, `tools/port_zlib.py`, `docs/reference/ports.md`).
+- **Own userland**: grow the native core utilities from the first tranche to pattern matching (`grep`, `sed`), `sort`/`uniq`/`cut`/`tr`, and the file utilities, keeping POSIX syntax and output (`src/usr/coreutils/`, `docs/reference/utilities.md`).
+- **Native shell `uosh`**: a headless POSIX-shaped shell engine shared with the desktop shell, `#!` script execution in `exec`, and a terminal front-end (`src/usr/shell/`, `src/kernel/core/syscall.cpp`).
+- **Real Unix ports**: continue from zlib and dash to Git and curl. Keep each source pinned and hash-verified, add only real libc mechanisms, and prove behavior in the guest (`ports/`, `tools/port_zlib.py`, `docs/reference/ports.md`).
 - **Feature discovery and compatibility profiles**: selected `sysconf`/`confstr`/`pathconf` and a real libc `uname`, backed by the named baseline rather than premature `_POSIX_VERSION` or feature macros (`src/usr/libc/`, `include/uapi/`, `src/usr/posixtest/`, `docs/reference/compatibility.md`).
 - **Unix semantic audits**: blocking and interruption rules, file-description sharing, poll/epoll corner cases, filesystem atomicity, and file-VM behavior under concurrent I/O and memory pressure (`src/kernel/`, `src/fs/`, `src/mm/`, `src/usr/threadtest/threadtest.c`).
 - **UTF-8 / international input end-to-end**: input remains ASCII-oriented. This needs the input path, fonts, terminal, editor, and shell (`include/uapi/input.h`, `src/usr/shell/`, `src/usr/libgui/`, `src/usr/apps/terminal/`, `src/usr/apps/latitude/`).
