@@ -42,6 +42,9 @@ stage_sysroot_script = files('tools/stage_sysroot.py')[0]
 check_cross_script = files('tools/check_cross.py')[0]
 port_zlib_script = files('tools/port_zlib.py')[0]
 zlib_recipe = files('ports/zlib/recipe.json')[0]
+port_dash_script = files('tools/port_dash.py')[0]
+dash_recipe = files('ports/dash/recipe.json')[0]
+dash_runtime_script = files('ports/dash/runtime.sh')[0]
 unios_cc_script = files('tools/unios_cc.py')[0]
 mkunifs = files('tools/mkunifs.py')[0]
 create_iso = files('tools/create_iso.py')[0]
@@ -388,7 +391,21 @@ zlib_port = custom_target(
     '--license', '@OUTPUT5@',
   ],
 )
-alias_target('ports', zlib_port)
+dash_port = custom_target(
+  'ports-dash',
+  input : [sysroot, port_dash_script, dash_recipe, dash_runtime_script],
+  output : ['dash.elf', 'dash-COPYING'],
+  command : [
+    py,
+    port_dash_script,
+    '--recipe', dash_recipe,
+    '--sysroot', sysroot_dir,
+    '--work-dir', build_root / 'ports/dash',
+    '--executable', '@OUTPUT0@',
+    '--license', '@OUTPUT1@',
+  ],
+)
+alias_target('ports', zlib_port, dash_port)
 
 libgui = static_library(
   'uni_libgui',
@@ -533,6 +550,9 @@ stage_overlays += [
   '--overlay', 'usr/share/zlib/host-fixture.gz', zlib_port[3],
   '--overlay', 'usr/share/zlib/host-fixture.expected', zlib_port[4],
   '--overlay', 'usr/share/licenses/zlib/LICENSE', zlib_port[5],
+  '--overlay', 'bin/dash.elf', dash_port[0],
+  '--overlay', 'usr/share/licenses/dash/COPYING', dash_port[1],
+  '--overlay', 'usr/share/dash/runtime.sh', dash_runtime_script,
 ]
 
 default_wallpaper = custom_target(
@@ -573,7 +593,7 @@ stage_overlays += ['--overlay', 'usr/share/music/demo.wav', demo_track]
 
 rootfs_stamp = custom_target(
   'stage-rootfs',
-  input : user_app_targets + [zlib_port, default_wallpaper, demo_track],
+  input : user_app_targets + [zlib_port, dash_port, default_wallpaper, demo_track],
   output : 'rootfs.stamp',
   command : [
     py,
@@ -978,6 +998,7 @@ if qemu.found() and ovmf_code != '' and fs.exists(ovmf_code)
       '--success', 'libc=PASS',
       '--success', 'stdio=PASS',
       '--success', 'zlib=PASS',
+      '--success', 'dash=PASS',
       '--success', 'filevm=PASS',
       '--success', 'unix=PASS',
       # net is PASS on a networked boot and SKIP otherwise; only its failure
@@ -1048,6 +1069,7 @@ if qemu.found() and ovmf_code != '' and fs.exists(ovmf_code)
       '--fail', 'libc=FAIL',
       '--fail', 'stdio=FAIL',
       '--fail', 'zlib=FAIL',
+      '--fail', 'dash=FAIL',
       '--fail', 'filevm=FAIL',
       '--fail', 'unix=FAIL',
     ]

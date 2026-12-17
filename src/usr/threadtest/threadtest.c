@@ -8,13 +8,16 @@
 // The exec scenario re-executes this binary with an argument vector; the new
 // image checks what it was started with and reports through its exit status.
 
+#include <ctype.h>
 #include <dirent.h>
 #include <elf.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <path.h>
 #include <poll.h>
 #include <pty.h>
+#include <setjmp.h>
 #include <signal.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -28,6 +31,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/time.h>
+#include <sys/times.h>
 #include <sys/un.h>
 #include <sys/wait.h>
 #include <termios.h>
@@ -1505,12 +1509,13 @@ static ssize_t zlib_read_some(int fd, void *data, size_t size)
     }
 }
 
-static bool zlib_run_captured(const char *path, char *const argv[], char *output, size_t capacity, size_t *output_len)
+static bool run_captured(const char *scenario, const char *path, char *const argv[], char *output, size_t capacity,
+                         size_t *output_len)
 {
     int descriptors[2];
     *output_len = 0;
     if (capacity == 0 || pipe(descriptors) != 0) {
-        LOG_ERROR(LOG_SCOPE, "scenario zlib: capture pipe for %s failed, errno %d", path, errno);
+        LOG_ERROR(LOG_SCOPE, "scenario %s: capture pipe for %s failed, errno %d", scenario, path, errno);
         return false;
     }
 
@@ -1527,7 +1532,7 @@ static bool zlib_run_captured(const char *path, char *const argv[], char *output
     close(descriptors[1]);
     if (child < 0) {
         close(descriptors[0]);
-        LOG_ERROR(LOG_SCOPE, "scenario zlib: fork for %s failed, errno %d", path, errno);
+        LOG_ERROR(LOG_SCOPE, "scenario %s: fork for %s failed, errno %d", scenario, path, errno);
         return false;
     }
 
@@ -1538,7 +1543,7 @@ static bool zlib_run_captured(const char *path, char *const argv[], char *output
         uint8_t buffer[512];
         const ssize_t got = zlib_read_some(descriptors[0], buffer, sizeof(buffer));
         if (got < 0) {
-            LOG_ERROR(LOG_SCOPE, "scenario zlib: reading %s output failed, errno %d", path, errno);
+            LOG_ERROR(LOG_SCOPE, "scenario %s: reading %s output failed, errno %d", scenario, path, errno);
             ok = false;
             break;
         }
@@ -1561,11 +1566,11 @@ static bool zlib_run_captured(const char *path, char *const argv[], char *output
         waited = waitpid(child, &status, 0);
     } while (waited < 0 && errno == EINTR);
     if (waited != child || !WIFEXITED(status) || WEXITSTATUS(status) != 0) {
-        LOG_ERROR(LOG_SCOPE, "scenario zlib: %s wait result %d, status %x", path, (int)waited, status);
+        LOG_ERROR(LOG_SCOPE, "scenario %s: %s wait result %d, status %x", scenario, path, (int)waited, status);
         ok = false;
     }
     if (overflow) {
-        LOG_ERROR(LOG_SCOPE, "scenario zlib: %s output exceeded %u bytes", path, (unsigned int)(capacity - 1));
+        LOG_ERROR(LOG_SCOPE, "scenario %s: %s output exceeded %u bytes", scenario, path, (unsigned int)(capacity - 1));
         ok = false;
     }
     return ok;
@@ -1628,7 +1633,7 @@ static bool scenario_zlib(void)
     unlink(roundtrip_gz);
 
     char *example_args[] = {(char *)"example", (char *)example_gz, NULL};
-    const bool example_ran = zlib_run_captured(example_path, example_args, output, sizeof(output), &output_len);
+    const bool example_ran = run_captured("zlib", example_path, example_args, output, sizeof(output), &output_len);
     LOG_INFO(LOG_SCOPE, "scenario zlib: upstream example output follows", 0);
     if (!zlib_write_all(1, output, output_len) || !example_ran)
         goto out;
@@ -1659,17 +1664,17 @@ static bool scenario_zlib(void)
         goto out;
     }
     char *compress_args[] = {(char *)"minigzip", (char *)"-9", (char *)roundtrip, NULL};
-    if (!zlib_run_captured(minigzip_path, compress_args, output, sizeof(output), &output_len))
+    if (!run_captured("zlib", minigzip_path, compress_args, output, sizeof(output), &output_len))
         goto out;
     char *decompress_args[] = {(char *)"minigzip", (char *)"-d", (char *)roundtrip_gz, NULL};
-    if (!zlib_run_captured(minigzip_path, decompress_args, output, sizeof(output), &output_len) ||
+    if (!run_captured("zlib", minigzip_path, decompress_args, output, sizeof(output), &output_len) ||
         !zlib_file_matches(roundtrip, original, sizeof(original))) {
         LOG_ERROR(LOG_SCOPE, "scenario zlib: minigzip roundtrip differs, errno %d", errno);
         goto out;
     }
 
     char *fixture_args[] = {(char *)"minigzip", (char *)"-d", (char *)"-c", (char *)host_gz, NULL};
-    if (!zlib_run_captured(minigzip_path, fixture_args, output, sizeof(output), &output_len) ||
+    if (!run_captured("zlib", minigzip_path, fixture_args, output, sizeof(output), &output_len) ||
         !zlib_file_matches(host_expected, output, output_len)) {
         LOG_ERROR(LOG_SCOPE, "scenario zlib: host gzip fixture differs (%u bytes), errno %d", (unsigned int)output_len,
                   errno);
@@ -1681,6 +1686,70 @@ out:
     unlink(example_gz);
     unlink(roundtrip);
     unlink(roundtrip_gz);
+    return ok;
+}
+
+/* ---- dash: unmodified upstream shell, noninteractive commands and a file. */
+
+static bool scenario_dash_job_control(void);
+
+static bool scenario_dash(void)
+{
+    static const char dash[] = "/bin/dash.elf";
+    static const char value_path[] = "/dash-value";
+    static char output[16384];
+    size_t output_len = 0;
+    bool ok = false;
+    unlink(value_path);
+
+    char *builtins[] = {
+        (char *)"dash",
+        (char *)"-c",
+        (char *)"echo builtin-ok; printf '%s:%d:%.4o:%.2f\\n' value 42 18 1.25; false; test $? -eq 1",
+        NULL,
+    };
+    if (!run_captured("dash", dash, builtins, output, sizeof(output), &output_len) ||
+        strcmp(output, "builtin-ok\nvalue:42:0022:1.25\n") != 0) {
+        LOG_ERROR(LOG_SCOPE, "scenario dash: builtin output was: %s", output);
+        goto out;
+    }
+
+    char *redirection[] = {
+        (char *)"dash",
+        (char *)"-c",
+        (char *)"value=exported; export value; echo \"$value\" >/dash-value; "
+                "/bin/dash.elf -c \"read got </dash-value; test \\\"\\$got\\\" = exported; echo child-\\$got-\\$?\"",
+        NULL,
+    };
+    if (!run_captured("dash", dash, redirection, output, sizeof(output), &output_len) ||
+        strcmp(output, "child-exported-0\n") != 0 || !zlib_file_matches(value_path, "exported\n", 9)) {
+        LOG_ERROR(LOG_SCOPE, "scenario dash: redirection or external execution output was: %s", output);
+        goto out;
+    }
+
+    char *statuses[] = {
+        (char *)"dash",
+        (char *)"-c",
+        (char *)"false; test $? -eq 1; /bin/dash.elf -c \"exit 7\"; test $? -eq 7; "
+                "/no/such/command; test $? -eq 127",
+        NULL,
+    };
+    if (!run_captured("dash", dash, statuses, output, sizeof(output), &output_len))
+        goto out;
+
+    char *script[] = {(char *)"dash", (char *)"/usr/share/dash/runtime.sh", NULL};
+    if (!run_captured("dash", dash, script, output, sizeof(output), &output_len) || !strstr(output, "real-script\n") ||
+        !strstr(output, "permissions-ok\n") || !strstr(output, "0027\n") || !strstr(output, "script-external\n") ||
+        !strstr(output, "script-done\n") || !strstr(output, "s\n")) {
+        LOG_ERROR(LOG_SCOPE, "scenario dash: runtime script output was: %s", output);
+        goto out;
+    }
+    ok = true;
+
+out:
+    unlink(value_path);
+    if (!ok)
+        LOG_ERROR(LOG_SCOPE, "scenario dash: final transcript was: %s", output);
     return ok;
 }
 
@@ -2969,8 +3038,54 @@ out:
     return ok;
 }
 
+__attribute__((noinline)) static void burn_cpu_for_times(void)
+{
+    for (volatile uint32_t iteration = 0; iteration < 4000000; iteration++)
+        __asm__ volatile("");
+}
+
+static bool scenario_process_times(void)
+{
+    // This scenario owns another child lifecycle, independently of the job
+    // tests' fixed-size SIGCHLD transcript.
+    g_sigchld_count = 0;
+    struct tms initial = {0}, after_self = {0}, after_child = {0};
+    const clock_t start = times(&initial);
+    burn_cpu_for_times();
+    const clock_t after = times(&after_self);
+    const clock_t initial_self = initial.tms_utime + initial.tms_stime;
+    const clock_t later_self = after_self.tms_utime + after_self.tms_stime;
+    if (start < 0 || after < start || later_self <= initial_self) {
+        LOG_ERROR(LOG_SCOPE, "scenario time: process CPU counters did not advance: %lld -> %lld",
+                  (long long)initial_self, (long long)later_self);
+        return false;
+    }
+
+    const pid_t child = fork();
+    if (child == 0) {
+        burn_cpu_for_times();
+        _exit(0);
+    }
+    if (child < 0)
+        return false;
+    int status = 0;
+    if (waitpid(child, &status, 0) != child || !WIFEXITED(status) || WEXITSTATUS(status) != 0 ||
+        times(&after_child) < 0)
+        return false;
+    const clock_t before_children = after_self.tms_cutime + after_self.tms_cstime;
+    const clock_t after_children = after_child.tms_cutime + after_child.tms_cstime;
+    if (after_children <= before_children || times(NULL) < after) {
+        LOG_ERROR(LOG_SCOPE, "scenario time: waited-child CPU counters did not advance: %lld -> %lld",
+                  (long long)before_children, (long long)after_children);
+        return false;
+    }
+    return true;
+}
+
 static bool scenario_time(void)
 {
+    if (!scenario_process_times())
+        return false;
     struct timespec mono_start = {0}, mono_end = {0}, realtime = {0};
     struct timeval wall = {0};
     struct timezone zone = {0};
@@ -3039,6 +3154,23 @@ static bool scenario_time(void)
                   g_time_signal_count);
         return false;
     }
+
+    sigset_t blocked, suspend_mask;
+    sigemptyset(&blocked);
+    sigaddset(&blocked, SIGUSR1);
+    if (sigprocmask(SIG_BLOCK, &blocked, NULL) != 0 || !raise_in_a_thread(SIGUSR1, &raiser))
+        return false;
+    sigemptyset(&suspend_mask);
+    errno = 0;
+    const int suspended = sigsuspend(&suspend_mask);
+    const int suspend_errno = errno;
+    (void)pthread_join(raiser, NULL);
+    if (sigprocmask(SIG_UNBLOCK, &blocked, NULL) != 0 || suspended != -1 || suspend_errno != EINTR ||
+        g_time_signal_count != 3) {
+        LOG_ERROR(LOG_SCOPE, "scenario time: sigsuspend returned %d/%d with %d signals", suspended, suspend_errno,
+                  g_time_signal_count);
+        return false;
+    }
     return scenario_itimer();
 }
 
@@ -3098,6 +3230,107 @@ static bool pty_send_line(int fd, const char *line, uint32_t settle_ms, char *tr
         break;
     }
     return true;
+}
+
+static bool scenario_dash_job_control(void)
+{
+    int master = -1, slave = -1, pid = -1, status = 0;
+    bool output = false, hung_up = false, reaped = false, ok = false;
+    static char transcript[65536];
+    size_t transcript_len = 0;
+    struct winsize ws = {25, 80, 0, 0};
+    if (openpty(&master, &slave, NULL, NULL, &ws) != 0)
+        return false;
+
+    struct termios tio;
+    if (tcgetattr(slave, &tio) != 0)
+        goto out;
+    tio.c_lflag &= ~(ICANON | ECHO | ECHOE | ECHOK | ECHONL);
+    tio.c_cc[VMIN] = 1;
+    tio.c_cc[VTIME] = 0;
+    const int flags = fcntl(master, F_GETFL);
+    if (tcsetattr(slave, TCSANOW, &tio) != 0 || flags < 0 || fcntl(master, F_SETFL, flags | O_NONBLOCK) != 0)
+        goto out;
+
+    pid = fork();
+    if (pid < 0)
+        goto out;
+    if (pid == 0) {
+        const bool ready = setsid() >= 0 && ioctl(slave, TIOCSCTTY, 0) == 0 && dup2(slave, 0) >= 0 &&
+                           dup2(slave, 1) >= 0 && dup2(slave, 2) >= 0;
+        close(master);
+        if (slave > 2)
+            close(slave);
+        if (!ready)
+            _exit(127);
+        execl("/bin/dash.elf", "dash", "-i", (char *)NULL);
+        _exit(127);
+    }
+    close(slave);
+    slave = -1;
+#define SEND_DASH_LINE(line, delay) pty_send_line(master, line, delay, transcript, &transcript_len, &output)
+    if (!SEND_DASH_LINE("/bin/jobtest.elf stop 0 &\n", 150) || !SEND_DASH_LINE("jobs\n", 50) ||
+        !SEND_DASH_LINE("bg %1\n", 150) || !SEND_DASH_LINE("/bin/jobtest.elf sleep 300 &\n", 75) ||
+        !SEND_DASH_LINE("jobs\n", 50) || !SEND_DASH_LINE("fg %2\n", 500) || !SEND_DASH_LINE("jobs\n", 50) ||
+        !SEND_DASH_LINE("exit\n", 0))
+        goto out;
+#undef SEND_DASH_LINE
+
+    for (int attempt = 0; attempt < 2000 && !hung_up; attempt++) {
+        char buffer[256];
+        const int got = read(master, buffer, sizeof(buffer));
+        if (got > 0) {
+            output = true;
+            if (transcript_len + (size_t)got < sizeof(transcript)) {
+                memcpy(transcript + transcript_len, buffer, (size_t)got);
+                transcript_len += (size_t)got;
+            }
+            continue;
+        }
+        if (got < 0 && errno == EINTR)
+            continue;
+        if (got < 0 && errno == EAGAIN) {
+            sleep_ms(2);
+            continue;
+        }
+        if (got < 0 && errno == EIO) {
+            hung_up = true;
+            break;
+        }
+        break;
+    }
+    for (int attempt = 0; attempt < 500 && !reaped; attempt++) {
+        const pid_t got = waitpid(pid, &status, WNOHANG);
+        if (got == pid) {
+            reaped = true;
+            break;
+        }
+        if (got < 0 && errno != EINTR)
+            break;
+        sleep_ms(2);
+    }
+    transcript[transcript_len] = '\0';
+    ok = hung_up && output && reaped && WIFEXITED(status) && WEXITSTATUS(status) == 0 &&
+         strstr(transcript, "Stopped") && strstr(transcript, "Running") && strstr(transcript, "Done") &&
+         !strstr(transcript, "can't access tty") && !strstr(transcript, "not found");
+
+out:
+    if (slave >= 0)
+        close(slave);
+    if (master >= 0)
+        close(master);
+    if (pid > 0 && !reaped) {
+        (void)kill(-pid, SIGKILL);
+        (void)waitpid(pid, NULL, 0);
+    }
+    if (!ok) {
+        transcript[transcript_len] = '\0';
+        LOG_ERROR(LOG_SCOPE, "scenario dash job control: output=%d hangup=%d reaped=%d status=%x bytes=%u", output,
+                  hung_up, reaped, status, (unsigned int)transcript_len);
+        const char *tail = transcript_len > 1800 ? transcript + transcript_len - 1800 : transcript;
+        LOG_ERROR(LOG_SCOPE, "scenario dash job control transcript: %s", tail);
+    }
+    return ok;
 }
 
 static void record_pty_sigint(int sig)
@@ -3636,6 +3869,28 @@ out:
     return ok;
 }
 
+static int libc_int_compare(const void *left, const void *right)
+{
+    const int a = *(const int *)left;
+    const int b = *(const int *)right;
+    return (a > b) - (a < b);
+}
+
+static jmp_buf libc_jump_buffer;
+
+__attribute__((noinline)) static void libc_jump_away(void)
+{
+    longjmp(libc_jump_buffer, 37);
+}
+
+static volatile int libc_signal_count;
+
+static void libc_record_signal(int signal_number)
+{
+    if (signal_number == SIGUSR2)
+        libc_signal_count++;
+}
+
 static bool scenario_libc(void)
 {
     errno = 0;
@@ -3649,6 +3904,43 @@ static bool scenario_libc(void)
         memchr(bytes, 0x180, sizeof(bytes)) != bytes + 2 || memchr(bytes, 0xff, sizeof(bytes) - 1) != NULL ||
         memchr(bytes, 0xff, sizeof(bytes)) != bytes + 3 || memchr(bytes, 0x55, sizeof(bytes)) != NULL ||
         memchr(bytes, 0x80, 0) != NULL)
+        return false;
+
+    if (!isalpha('A') || isalpha(-1) || !isblank('\t') || isblank('x') || tolower('Q') != 'q' || toupper('q') != 'Q')
+        return false;
+
+    int values[] = {9, -4, 18, 0, 7, 7, 2};
+    qsort(values, sizeof(values) / sizeof(values[0]), sizeof(values[0]), libc_int_compare);
+    static const int sorted[] = {-4, 0, 2, 7, 7, 9, 18};
+    if (memcmp(values, sorted, sizeof(values)) != 0)
+        return false;
+
+    char *duplicate = strdup("duplicate");
+    if (!duplicate || strcmp(duplicate, "duplicate") != 0)
+        return false;
+    free(duplicate);
+    if (strspn("aaab", "a") != 3 || strcspn("abc:def", ":") != 3 || strcmp(strpbrk("abcdef", "dz"), "def") != 0 ||
+        strcasecmp("InterRUPT", "interrupt") != 0)
+        return false;
+    char padded[5] = {'x', 'x', 'x', 'x', 'x'};
+    if (stpncpy(padded, "ab", 4) != padded + 2 || padded[0] != 'a' || padded[1] != 'b' || padded[2] != 0 ||
+        padded[3] != 0 || padded[4] != 'x')
+        return false;
+
+    volatile int jump_state = 4;
+    const int jumped = setjmp(libc_jump_buffer);
+    if (jumped == 0) {
+        jump_state = 9;
+        libc_jump_away();
+        return false;
+    }
+    if (jumped != 37 || jump_state != 9)
+        return false;
+
+    libc_signal_count = 0;
+    const sighandler_t old_usr2 = signal(SIGUSR2, libc_record_signal);
+    if (old_usr2 == SIG_ERR || raise(SIGUSR2) != 0 || libc_signal_count != 1 || signal(SIGUSR2, old_usr2) == SIG_ERR ||
+        !strsignal(SIGINT) || strcasecmp(strsignal(SIGINT), "interrupt") != 0)
         return false;
 
     char *end = NULL;
@@ -3677,6 +3969,53 @@ static bool scenario_libc(void)
     if (strtol(invalid, &end, 1) != 0 || end != invalid || errno != EINVAL)
         return false;
     if (atoi("2147483648") != 2147483647 || atoi("-2147483649") != (-2147483647 - 1))
+        return false;
+
+    errno = 0;
+    const char decimal[] = " -12.5e2tail";
+    if (strtod(decimal, &end) != -1250.0 || end != decimal + sizeof(" -12.5e2") - 1 || errno != 0 ||
+        strtod("1.25", &end) != 1.25 || *end != '\0')
+        return false;
+    const char invalid_float[] = "not-a-number";
+    if (strtod(invalid_float, &end) != 0.0 || end != invalid_float)
+        return false;
+    errno = 0;
+    if (strtod("1e10000", &end) != __builtin_inf() || errno != ERANGE)
+        return false;
+    errno = 0;
+    if (strtod("1e-10000", &end) != 0.0 || errno != ERANGE)
+        return false;
+
+    char formatted[128];
+    if (snprintf(formatted, sizeof(formatted), "%.4o", 18) != 4 || strcmp(formatted, "0022") != 0 ||
+        snprintf(formatted, sizeof(formatted), "%+.2f", 1.25) != 5 || strcmp(formatted, "+1.25") != 0 ||
+        snprintf(formatted, sizeof(formatted), "%.3g", 1234.0) != 8 || strcmp(formatted, "1.23e+03") != 0 ||
+        snprintf(formatted, sizeof(formatted), "%#x", 42) != 4 || strcmp(formatted, "0x2a") != 0 ||
+        snprintf(formatted, sizeof(formatted), "%*s", -6, "xy") != 6 || strcmp(formatted, "xy    ") != 0)
+        return false;
+    errno = 0;
+    if (snprintf(formatted, sizeof(formatted), "%a", 1.0) != -1 || errno != ENOTSUP)
+        return false;
+
+    if (getuid() != geteuid() || getgid() != getegid() || getgroups(0, NULL) != 0 || sysconf(_SC_CLK_TCK) != CLK_TCK ||
+        sysconf(_SC_OPEN_MAX) != OPEN_MAX || access("/bin/dash.elf", X_OK) != 0 ||
+        faccessat(999, "/bin/dash.elf", X_OK, AT_EACCESS) != 0)
+        return false;
+    errno = 0;
+    if (faccessat(AT_FDCWD, "/bin/dash.elf", X_OK, 0x4000) != -1 || errno != EINVAL ||
+        faccessat(999, "relative", F_OK, 0) != -1 || errno != ENOTSUP || getgroups(-1, NULL) != -1 || errno != EINVAL)
+        return false;
+
+    const mode_t old_umask = umask(0027);
+    const int mask_fd = open("/libc-umask-test", O_WRONLY | O_CREAT | O_TRUNC, 0666);
+    const mode_t observed_umask = umask(old_umask);
+    struct stat mask_stat;
+    const bool mask_ok =
+        observed_umask == 0027 && mask_fd >= 0 && fstat(mask_fd, &mask_stat) == 0 && (mask_stat.st_mode & 0777) == 0640;
+    if (mask_fd >= 0)
+        close(mask_fd);
+    unlink("/libc-umask-test");
+    if (!mask_ok)
         return false;
 
     if (!path_is_storage("/data") || !path_is_storage("/data/etc") || !path_is_storage("/Users") ||
@@ -4585,6 +4924,7 @@ int main(int argc, char **argv)
     const bool priv_ok = scenario_privilege();
     const bool exec_ok = scenario_exec();
     const bool zlib_ok = scenario_zlib();
+    const bool dash_ok = scenario_dash() && scenario_dash_job_control();
     const bool net_ok = scenario_net();
     const bool sig_ok = scenario_signal();
     const bool fault_ok = scenario_fault();
@@ -4601,18 +4941,19 @@ int main(int argc, char **argv)
     LOG_INFO(
         LOG_SCOPE,
         "thread self-test summary: create=%s mutex=%s cond=%s join=%s detach=%s tls=%s wavprobe=%s proc=%s priv=%s "
-        "exec=%s net=%s sig=%s fault=%s child=%s jobs=%s time=%s pty=%s libc=%s stdio=%s zlib=%s filevm=%s unix=%s "
-        "term=%s",
+        "exec=%s net=%s sig=%s fault=%s child=%s jobs=%s time=%s pty=%s libc=%s stdio=%s zlib=%s dash=%s filevm=%s "
+        "unix=%s term=%s",
         create_ok ? "PASS" : "FAIL", mutex_ok ? "PASS" : "FAIL", cond_ok ? "PASS" : "FAIL", join_ok ? "PASS" : "FAIL",
         detach_ok ? "PASS" : "FAIL", tls_ok ? "PASS" : "FAIL", wavprobe_ok ? "PASS" : "FAIL", proc_ok ? "PASS" : "FAIL",
         priv_ok ? "PASS" : "FAIL", exec_ok ? "PASS" : "FAIL", net_ok ? (g_net_skipped ? "SKIP" : "PASS") : "FAIL",
         sig_ok ? "PASS" : "FAIL", fault_ok ? "PASS" : "FAIL", child_ok ? "PASS" : "FAIL", jobs_ok ? "PASS" : "FAIL",
         time_ok ? "PASS" : "FAIL", pty_ok ? "PASS" : "FAIL", libc_ok ? "PASS" : "FAIL", stdio_ok ? "PASS" : "FAIL",
-        zlib_ok ? "PASS" : "FAIL", filevm_ok ? "PASS" : "FAIL", unix_ok ? "PASS" : "FAIL", term_ok ? "PASS" : "FAIL");
+        zlib_ok ? "PASS" : "FAIL", dash_ok ? "PASS" : "FAIL", filevm_ok ? "PASS" : "FAIL", unix_ok ? "PASS" : "FAIL",
+        term_ok ? "PASS" : "FAIL");
 
     return (create_ok && mutex_ok && cond_ok && join_ok && detach_ok && tls_ok && wavprobe_ok && proc_ok && priv_ok &&
             exec_ok && net_ok && sig_ok && fault_ok && child_ok && jobs_ok && time_ok && pty_ok && libc_ok &&
-            stdio_ok && zlib_ok && filevm_ok && unix_ok && term_ok)
+            stdio_ok && zlib_ok && dash_ok && filevm_ok && unix_ok && term_ok)
                ? 0
                : 1;
 }
