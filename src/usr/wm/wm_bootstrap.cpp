@@ -16,6 +16,13 @@
 
 Registry *wm_bootstrap()
 {
+    // Singleton rejection must precede every shared-state side effect. A
+    // second WM must not zero the live registry or take over the framebuffer.
+    if (wm_fd_server_start() != 0) {
+        LOG_ERROR("wm", "bootstrap: fd service bind failed: %s", strerror(errno));
+        return nullptr;
+    }
+
     g_screen = gui_init_framebuffer();
     if (!g_screen.buffer) {
         LOG_ERROR("wm", "bootstrap: framebuffer init failed");
@@ -63,10 +70,6 @@ Registry *wm_bootstrap()
     }
 
     syscall1(SYS_GUI_REGISTER_WM, 0);
-    if (wm_fd_server_start() != 0) {
-        LOG_ERROR("wm", "bootstrap: fd service bind failed: %s", strerror(errno));
-        return nullptr;
-    }
     RuntimeGuiSettings runtime_settings = load_runtime_settings();
     wm_apply_input_settings(runtime_settings);
     g_system_flags = runtime_settings.system_flags;
