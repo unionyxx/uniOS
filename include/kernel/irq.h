@@ -15,6 +15,14 @@ bool apic_is_enabled();
 uint32_t apic_get_current_id();
 void apic_send_eoi();
 void apic_send_ipi_all_excluding_self(uint8_t vector);
+
+// Physical destination, fixed delivery, no level/trigger/shorthand bits. The
+// Level/Assert bit used by INIT/SIPI is not valid on a directed fixed IPI.
+constexpr uint32_t apic_fixed_ipi_icr_low(uint8_t vector)
+{
+    return static_cast<uint32_t>(vector);
+}
+
 bool apic_send_ipi_to(uint8_t dest_apic_id, uint8_t vector);
 bool apic_send_init_ipi(uint8_t dest_apic_id);
 bool apic_send_init_deassert_ipi(uint8_t dest_apic_id);

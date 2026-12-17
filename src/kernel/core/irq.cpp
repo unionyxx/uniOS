@@ -712,7 +712,7 @@ bool apic_send_sipi(uint8_t dest_apic_id, uint8_t vector)
 
 bool apic_send_ipi_to(uint8_t dest_apic_id, uint8_t vector)
 {
-    return icr_send_to(dest_apic_id, 0x00004000 | vector);
+    return icr_send_to(dest_apic_id, apic_fixed_ipi_icr_low(vector));
 }
 
 void apic_send_ipi_all_excluding_self(uint8_t vector)

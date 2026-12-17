@@ -1,4 +1,5 @@
 #include <kernel/cpu.h>
+#include <kernel/irq.h>
 #include <kernel/ktest.h>
 #include <kernel/mm/heap.h>
 #include <kernel/process.h>
@@ -27,6 +28,17 @@ KTEST(smp_percpu_sanity)
     KTEST_EXPECT(cpu->online);
     KTEST_EXPECT(__atomic_load_n(&g_cpu_online_count, __ATOMIC_ACQUIRE) >= 1);
     KTEST_EXPECT(process_get_current() != nullptr);
+}
+
+KTEST(apic_directed_fixed_ipi_encoding)
+{
+    constexpr uint32_t mode_and_control_bits = (7u << 8) | (1u << 11) | (1u << 14) | (1u << 15) | (3u << 18);
+    for (uint32_t vector = 32; vector < 255; vector++) {
+        const uint32_t icr = apic_fixed_ipi_icr_low(static_cast<uint8_t>(vector));
+        KTEST_EXPECT_EQ(icr & 0xFFu, vector);
+        KTEST_EXPECT_EQ(icr & mode_and_control_bits, 0u);
+        KTEST_EXPECT_EQ(icr & 0xFFF00000u, 0u);
+    }
 }
 
 namespace {
