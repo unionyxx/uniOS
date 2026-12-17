@@ -16,9 +16,8 @@
 #include <unistd.h>
 
 #include "../../libapp/app.h"
-#include "../../libc/config_utils.h"
-#include "../../libc/wallpaper_defaults.h"
 #include "../../libgui/gui.h"
+#include "terminal_input.h"
 
 struct Cell
 {
@@ -60,10 +59,6 @@ static inline uint32_t term_sel_bg()
     return 0xFF000000u | (r << 16) | (g << 8) | bl;
 }
 static constexpr int TERM_CURSOR_H = 2;
-static constexpr const char *WALLPAPER_CONFIG_PATH = "/data/WALLPAPR.CFG";
-static constexpr const char *WALLPAPER_BOOTSTRAP_CONFIG_PATH = "/etc/wallpaper.conf";
-static constexpr const char *SYSTEM_CONFIG_PATH = "/data/SYSTEM.CFG";
-static constexpr const char *SYSTEM_BOOTSTRAP_CONFIG_PATH = "/etc/system.conf";
 static constexpr uint32_t TERM_HISTORY_LINES = 2048;
 static constexpr uint32_t TERM_HISTORY_LINE_LEN = 1024;
 static constexpr uint32_t TERM_MAX_VISIBLE_ROWS = 512;
@@ -1405,8 +1400,6 @@ private:
     bool m_help_visible = false;
 };
 
-static constexpr size_t TERM_INPUT_CAPACITY = 8192;
-
 struct TermRun
 {
     TerminalEmulator *term;
@@ -1419,45 +1412,30 @@ struct TermRun
     int epfd;
     uint64_t last_activity_ticks;
     bool menu_focus_dirty;
-    uint8_t input[TERM_INPUT_CAPACITY];
-    size_t input_head;
-    size_t input_tail;
+    TermInputQueue input;
     bool epoll_out_enabled;
 };
 
-static size_t term_input_count(const TermRun &run)
-{
-    return run.input_tail >= run.input_head ? run.input_tail - run.input_head
-                                            : TERM_INPUT_CAPACITY - run.input_head + run.input_tail;
-}
-
 static bool term_queue_input(TermRun &run, const void *data, size_t size)
 {
-    if (!run.shell_alive || run.hung_up || size > TERM_INPUT_CAPACITY - term_input_count(run))
+    if (!run.shell_alive || run.hung_up)
         return false;
-    const uint8_t *bytes = static_cast<const uint8_t *>(data);
-    for (size_t i = 0; i < size; i++) {
-        run.input[run.input_tail] = bytes[i];
-        run.input_tail = (run.input_tail + 1) % TERM_INPUT_CAPACITY;
-    }
-    return true;
+    return term_input_write(&run.input, data, size);
 }
 
 static void term_flush_input(TermRun &run)
 {
     if (run.hung_up) {
-        run.input_head = run.input_tail = 0;
+        run.input.head = run.input.tail = 0;
         return;
     }
-    for (int attempts = 0; attempts < 16 && term_input_count(run) != 0; attempts++) {
-        size_t count = term_input_count(run);
+    for (int attempts = 0; attempts < 16 && term_input_count(&run.input) != 0; attempts++) {
+        size_t count = term_input_contiguous(&run.input);
         if (count > 2048)
             count = 2048;
-        const int written = write(run.master_fd, run.input + run.input_head, count);
+        const int written = write(run.master_fd, run.input.bytes + run.input.head, count);
         if (written > 0) {
-            run.input_head = (run.input_head + (size_t)written) % TERM_INPUT_CAPACITY;
-            if (run.input_head == run.input_tail)
-                run.input_head = run.input_tail = 0;
+            term_input_advance(&run.input, (size_t)written);
             continue;
         }
         if (written < 0 && errno == EINTR)
@@ -1465,7 +1443,7 @@ static void term_flush_input(TermRun &run)
         if (written < 0 && errno == EAGAIN)
             break;
         run.hung_up = true;
-        run.input_head = run.input_tail = 0;
+        run.input.head = run.input.tail = 0;
         break;
     }
 }
@@ -1474,7 +1452,7 @@ static void term_update_epoll(TermRun &run)
 {
     if (run.epfd < 0)
         return;
-    const bool want_out = !run.hung_up && term_input_count(run) != 0;
+    const bool want_out = !run.hung_up && term_input_count(&run.input) != 0;
     if (want_out == run.epoll_out_enabled)
         return;
     epoll_event ev = {};

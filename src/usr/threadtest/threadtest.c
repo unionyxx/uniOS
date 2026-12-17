@@ -43,6 +43,7 @@
 #include <uapi/tcb.h>
 #include <utime.h>
 
+#include "../apps/terminal/terminal_input.h"
 #include "../libc/config_utils.h"
 #include "../libc/err.h"
 #include "../libc/syscall.h"
@@ -6006,8 +6007,42 @@ out:
 
 /* ---- terminal: a real shell on its controlling PTY. -------------------- */
 
+static bool terminal_input_queue_ok(void)
+{
+    static uint8_t first[7000];
+    static uint8_t second[7500];
+    static uint8_t expected[1692];
+    memset(first, 'a', sizeof(first));
+    memset(second, 'b', sizeof(second));
+
+    TermInputQueue queue = {0};
+    if (!term_input_write(&queue, first, sizeof(first)))
+        return false;
+    term_input_advance(&queue, 6500);
+    if (term_input_count(&queue) != 500 || term_input_contiguous(&queue) != 500 ||
+        !term_input_write(&queue, second, sizeof(second)))
+        return false;
+    if (term_input_count(&queue) != 8000 || term_input_contiguous(&queue) != 1692)
+        return false;
+
+    memset(expected, 'a', 500);
+    memset(expected + 500, 'b', sizeof(expected) - 500);
+    if (memcmp(queue.bytes + queue.head, expected, sizeof(expected)) != 0)
+        return false;
+    term_input_advance(&queue, sizeof(expected));
+    if (queue.head != 0 || term_input_count(&queue) != 6308 || term_input_contiguous(&queue) != 6308 ||
+        memcmp(queue.bytes + queue.head, second + 1192, 6308) != 0)
+        return false;
+    term_input_advance(&queue, 6308);
+    return term_input_count(&queue) == 0 && term_input_contiguous(&queue) == 0;
+}
+
 static bool scenario_terminal(void)
 {
+    if (!terminal_input_queue_ok()) {
+        LOG_ERROR(LOG_SCOPE, "%s", "scenario terminal: wrapped input queue corrupted its contents");
+        return false;
+    }
     // This scenario has its own child lifecycle and does not test SIGCHLD.
     // Do not let earlier scenarios' recorded events exhaust the shared array.
     g_sigchld_count = 0;
