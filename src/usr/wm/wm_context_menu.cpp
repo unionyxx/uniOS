@@ -67,9 +67,12 @@ int build_context_menu_items(const Registry *registry, GuiMenuItem *items, int m
         int target_index = resolve_context_menu_target_index();
         bool can_act = target_index >= WM_FIRST_USER_WINDOW && g_windows[target_index].entry;
         bool maxed = can_act && g_windows[target_index].entry->state == WIN_MAXIMIZED;
-        items[0] = {maxed ? "Restore Window" : "Maximize Window", can_act, false};
-        items[1] = {"Minimize Window", can_act, false};
-        items[2] = {"Close Window", can_act, false};
+        bool can_maximize = can_act && (maxed || gui_window_can_maximize(g_windows[target_index].entry->flags));
+        bool can_minimize = can_act && gui_window_can_minimize(g_windows[target_index].entry->flags);
+        bool can_close = can_act && gui_window_can_close(g_windows[target_index].entry->flags);
+        items[0] = {maxed ? "Restore Window" : "Maximize Window", can_maximize, false};
+        items[1] = {"Minimize Window", can_minimize, false};
+        items[2] = {"Close Window", can_close, false};
         items[3] = {"Settings", true, false};
         items[4] = {"Storage Mode", true, false};
         return 5;
@@ -186,6 +189,12 @@ bool activate_context_menu_item(Registry *registry, int index)
         }
         const Window &t = g_windows[target_index];
         if (!t.entry) {
+            close_context_menu();
+            return false;
+        }
+        if ((index == 0 && t.entry->state != WIN_MAXIMIZED && !gui_window_can_maximize(t.entry->flags)) ||
+            (index == 1 && !gui_window_can_minimize(t.entry->flags)) ||
+            (index == 2 && !gui_window_can_close(t.entry->flags))) {
             close_context_menu();
             return false;
         }

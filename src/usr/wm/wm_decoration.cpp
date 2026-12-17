@@ -128,6 +128,9 @@ static void gui_draw_rounded_rect_clipped(Surface *dst, int x, int y, int w, int
 static Surface g_icon_close = {};
 static Surface g_icon_minimize = {};
 static Surface g_icon_maximize = {};
+static Surface g_icon_close_disabled = {};
+static Surface g_icon_minimize_disabled = {};
+static Surface g_icon_maximize_disabled = {};
 static int g_icons_scale = -1;
 
 static void scale_surface_alpha(Surface *s, uint8_t scale)
@@ -190,6 +193,12 @@ static void ensure_button_icons()
         gui_destroy_surface(&g_icon_minimize);
     if (g_icon_maximize.buffer)
         gui_destroy_surface(&g_icon_maximize);
+    if (g_icon_close_disabled.buffer)
+        gui_destroy_surface(&g_icon_close_disabled);
+    if (g_icon_minimize_disabled.buffer)
+        gui_destroy_surface(&g_icon_minimize_disabled);
+    if (g_icon_maximize_disabled.buffer)
+        gui_destroy_surface(&g_icon_maximize_disabled);
 
     gui_load_uoic("/usr/share/wm/close.uoic", static_cast<uint32_t>(BTN_SIZE), static_cast<uint32_t>(scale),
                   &g_icon_close);
@@ -197,10 +206,19 @@ static void ensure_button_icons()
                   &g_icon_minimize);
     gui_load_uoic("/usr/share/wm/maximize.uoic", static_cast<uint32_t>(BTN_SIZE), static_cast<uint32_t>(scale),
                   &g_icon_maximize);
+    gui_load_uoic("/usr/share/wm/close.uoic", static_cast<uint32_t>(BTN_SIZE), static_cast<uint32_t>(scale),
+                  &g_icon_close_disabled);
+    gui_load_uoic("/usr/share/wm/minimize.uoic", static_cast<uint32_t>(BTN_SIZE), static_cast<uint32_t>(scale),
+                  &g_icon_minimize_disabled);
+    gui_load_uoic("/usr/share/wm/maximize.uoic", static_cast<uint32_t>(BTN_SIZE), static_cast<uint32_t>(scale),
+                  &g_icon_maximize_disabled);
 
     scale_surface_alpha(&g_icon_close, 166);
     scale_surface_alpha(&g_icon_minimize, 166);
     scale_surface_alpha(&g_icon_maximize, 166);
+    scale_surface_alpha(&g_icon_close_disabled, 56);
+    scale_surface_alpha(&g_icon_minimize_disabled, 56);
+    scale_surface_alpha(&g_icon_maximize_disabled, 56);
 
     g_icons_scale = scale;
 }
@@ -374,9 +392,11 @@ static void draw_window_decoration_buttons_to(Surface *dst, const Window &w, int
     int button_size = wm_button_size();
     int r = button_size / 2;
 
-    Surface *icons[3] = {&g_icon_close, &g_icon_minimize, &g_icon_maximize};
+    Surface *icons[WM_TRAFFIC_COUNT] = {&g_icon_close, &g_icon_minimize, &g_icon_maximize};
+    Surface *disabled_icons[WM_TRAFFIC_COUNT] = {&g_icon_close_disabled, &g_icon_minimize_disabled,
+                                                 &g_icon_maximize_disabled};
 
-    for (int i = 0; i < 3; i++) {
+    for (int i = 0; i < WM_TRAFFIC_COUNT; i++) {
         int cx = 0, cy = 0;
         window_button_center(w, i, &cx, &cy);
         if (clip &&
@@ -386,18 +406,21 @@ static void draw_window_decoration_buttons_to(Surface *dst, const Window &w, int
         cx -= origin_x;
         cy -= origin_y;
 
+        bool enabled = window_traffic_button_enabled(w, i);
         uint32_t button_fill = focused ? button_colors[i] : mix_rgb(button_colors[i], bar_color, 138);
-        if (hovered_button == i) {
+        if (!enabled)
+            button_fill = mix_rgb(button_colors[i], bar_color, 30);
+        else if (hovered_button == i)
             button_fill = 0xFF000000u | (mix_rgb(button_colors[i], 0xFFFFFFFFu, focused ? 22 : 16) & 0x00FFFFFFu);
-        }
 
         gui_fill_circle(dst, cx, cy, r, button_fill);
-        gui_draw_circle_stroke(dst, cx, cy, r, 1, button_outline);
+        gui_draw_circle_stroke(dst, cx, cy, r, 1, enabled ? button_outline : 0x1E000000u);
 
-        if (icons[i]->buffer) {
-            int ix = cx - static_cast<int>(icons[i]->width) / 2;
-            int iy = cy - static_cast<int>(icons[i]->height) / 2;
-            gui_blit_alpha(dst, icons[i], ix, iy);
+        Surface *icon = enabled ? icons[i] : disabled_icons[i];
+        if (icon->buffer) {
+            int ix = cx - static_cast<int>(icon->width) / 2;
+            int iy = cy - static_cast<int>(icon->height) / 2;
+            gui_blit_alpha(dst, icon, ix, iy);
         }
     }
 }

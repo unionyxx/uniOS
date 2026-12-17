@@ -182,6 +182,7 @@ static Rect menubar_focus_dirty_rect(uint32_t screen_w)
 struct FocusedWindowInfo
 {
     int slot;
+    uint32_t flags;
     uint32_t state;
     char title[64];
     bool valid;
@@ -276,6 +277,7 @@ static bool snapshot_focused_window(Registry *reg, FocusedWindowInfo *out)
         return false;
 
     out->slot = slot;
+    out->flags = entry->flags;
     out->state = entry->state;
     strncpy(out->title, entry->title, sizeof(out->title) - 1);
     out->title[sizeof(out->title) - 1] = '\0';
@@ -308,9 +310,9 @@ static SystemMenuModel build_system_menu_model(Registry *reg)
 
     push("Settings", true, false);
     push(nullptr, false, true);
-    push(model.close_item, focus.valid, false);
-    push(model.mini_item, focus.valid, false);
-    push(model.max_item, focus.valid, false);
+    push(model.close_item, focus.valid && gui_window_can_close(focus.flags), false);
+    push(model.mini_item, focus.valid && gui_window_can_minimize(focus.flags), false);
+    push(model.max_item, focus.valid && (focus.state == WIN_MAXIMIZED || gui_window_can_maximize(focus.flags)), false);
     push(nullptr, false, true);
     push("Restart", true, false);
     push("Shut Down", true, false);
@@ -326,15 +328,22 @@ static void request_window_action(Registry *reg, int slot, int action)
     if (!entry)
         return;
 
-    if (action == 0)
+    if (action == 0) {
+        if (!gui_window_can_close(entry->flags))
+            return;
         entry->request_close = true;
-    else if (action == 1)
+    } else if (action == 1) {
+        if (!gui_window_can_minimize(entry->flags))
+            return;
         entry->request_minimize = true;
-    else if (action == 2) {
-        if (entry->state == WIN_MAXIMIZED)
+    } else if (action == 2) {
+        if (entry->state == WIN_MAXIMIZED) {
             entry->request_restore = true;
-        else
+        } else {
+            if (!gui_window_can_maximize(entry->flags))
+                return;
             entry->request_maximize = true;
+        }
     }
     asm volatile("sfence" ::: "memory");
 }
@@ -519,10 +528,13 @@ static ComposedAppMenus &compose_app_menus(Registry *reg)
     snapshot_focused_window(reg, &focus);
     strncpy(g_composed.names[g_composed.count], "Window", sizeof(g_composed.names[0]) - 1);
     AppMenuDropdown &d = g_composed.menus[g_composed.count];
-    dropdown_push_item(d, "Minimize", MENUBAR_WINOP_MINIMIZE, focus.valid, false, nullptr);
-    dropdown_push_item(d, focus.state == WIN_MAXIMIZED ? "Restore" : "Maximize", MENUBAR_WINOP_MAXRESTORE, focus.valid,
+    dropdown_push_item(d, "Minimize", MENUBAR_WINOP_MINIMIZE, focus.valid && gui_window_can_minimize(focus.flags),
                        false, nullptr);
-    dropdown_push_item(d, "Close", MENUBAR_WINOP_CLOSE, focus.valid, false, nullptr);
+    dropdown_push_item(d, focus.state == WIN_MAXIMIZED ? "Restore" : "Maximize", MENUBAR_WINOP_MAXRESTORE,
+                       focus.valid && (focus.state == WIN_MAXIMIZED || gui_window_can_maximize(focus.flags)), false,
+                       nullptr);
+    dropdown_push_item(d, "Close", MENUBAR_WINOP_CLOSE, focus.valid && gui_window_can_close(focus.flags), false,
+                       nullptr);
     dropdown_push_item(d, nullptr, 0, false, false, nullptr);
     uint32_t win_count = reg->window_count;
     if (win_count > MAX_WINDOWS)

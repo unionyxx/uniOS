@@ -64,6 +64,7 @@ DirtyRect window_opaque_bounds(const Window &w);
 void get_window_opaque_cover_rects(const Window &w, DirtyRect *out_rects, int *out_count);
 bool is_window_visible(const Window &w);
 bool is_user_window(const Window &w);
+bool window_traffic_button_enabled(const Window &w, int button_index);
 int find_top_visible_user_window();
 int find_registry_focused_user_window(const Registry *registry);
 int find_window_by_shm(int shm_id);

@@ -42,6 +42,27 @@ extern "C" {
 #define WIN_FLAG_TRANSPARENT 0x1u
 #define WIN_FLAG_SYSTEM 0x2u
 #define WIN_FLAG_RESIZABLE 0x4u
+// Optional user-action opt-outs. Internal lifecycle cleanup can still close
+// any window, and restore remains available from a maximized/minimized state.
+#define WIN_FLAG_NO_CLOSE 0x8u
+#define WIN_FLAG_NO_MINIMIZE 0x10u
+#define WIN_FLAG_NO_MAXIMIZE 0x20u
+
+static inline bool gui_window_can_close(uint32_t flags)
+{
+    return (flags & WIN_FLAG_NO_CLOSE) == 0;
+}
+
+static inline bool gui_window_can_minimize(uint32_t flags)
+{
+    return (flags & WIN_FLAG_NO_MINIMIZE) == 0;
+}
+
+static inline bool gui_window_can_maximize(uint32_t flags)
+{
+    return (flags & WIN_FLAG_RESIZABLE) != 0 && (flags & WIN_FLAG_NO_MAXIMIZE) == 0;
+}
+
 #define REGISTRY_MAGIC 0x52454749u
 #define WIN_SHM_INVALID (-1)
 #define WIN_SHM_RESERVED (-2)

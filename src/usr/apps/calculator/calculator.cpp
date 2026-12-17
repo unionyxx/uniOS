@@ -912,7 +912,8 @@ extern "C" int main()
     AppConfig config = {};
     config.title = "Calculator";
     // A fixed compact keypad: not resizable, so the layout only varies with
-    // the UI scale.
+    // the UI scale. Keep the maximize traffic light visible but inactive.
+    config.flags = WIN_FLAG_NO_MAXIMIZE;
     config.width = gui_scaled_metric(260);
     config.height = gui_scaled_metric(452);
     config.idle_ms = 16;

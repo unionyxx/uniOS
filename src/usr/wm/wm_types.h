@@ -61,6 +61,14 @@ static constexpr uint32_t GUI_ROUNDED_EDGE_ALL = GUI_ROUNDED_EDGE_TOP | GUI_ROUN
 
 // Key codes (KEY_UP_ARROW, ...) come from uapi/event.h.
 
+enum WindowTrafficButton
+{
+    WM_TRAFFIC_CLOSE = 0,
+    WM_TRAFFIC_MINIMIZE = 1,
+    WM_TRAFFIC_MAXIMIZE = 2,
+    WM_TRAFFIC_COUNT = 3,
+};
+
 enum ResizeEdge
 {
     RESIZE_NONE = 0,

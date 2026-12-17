@@ -1,7 +1,7 @@
-#include <kernel/ktest.h>
-#include <wm/interaction_policy.h>
 #include <drivers/class/hid/ps2_mouse.h>
+#include <kernel/ktest.h>
 #include <uapi/gui.h>
+#include <wm/interaction_policy.h>
 
 KTEST(wm_policy_submit_when_queue_has_capacity)
 {
@@ -240,6 +240,24 @@ KTEST(gui_damage_overflow_counts_each_dropped_update)
     KTEST_EXPECT(!damage_push(&damage, 100, 0, 1, 1));
     KTEST_EXPECT(!damage_push(&damage, 101, 0, 1, 1));
     KTEST_EXPECT_EQ(damage_take_dropped_updates(&damage), 2u);
+}
+
+KTEST(gui_window_action_capabilities)
+{
+    KTEST_EXPECT(gui_window_can_close(0));
+    KTEST_EXPECT(gui_window_can_minimize(0));
+    KTEST_EXPECT(!gui_window_can_maximize(0));
+    KTEST_EXPECT(gui_window_can_maximize(WIN_FLAG_RESIZABLE));
+
+    KTEST_EXPECT(!gui_window_can_close(WIN_FLAG_NO_CLOSE));
+    KTEST_EXPECT(!gui_window_can_minimize(WIN_FLAG_NO_MINIMIZE));
+    KTEST_EXPECT(!gui_window_can_maximize(WIN_FLAG_RESIZABLE | WIN_FLAG_NO_MAXIMIZE));
+    KTEST_EXPECT(!gui_window_can_maximize(WIN_FLAG_NO_MAXIMIZE));
+
+    uint32_t flags = WIN_FLAG_RESIZABLE | WIN_FLAG_NO_CLOSE | WIN_FLAG_NO_MINIMIZE | WIN_FLAG_NO_MAXIMIZE;
+    KTEST_EXPECT(!gui_window_can_close(flags));
+    KTEST_EXPECT(!gui_window_can_minimize(flags));
+    KTEST_EXPECT(!gui_window_can_maximize(flags));
 }
 
 KTEST(ps2_mouse_thread_safety)

@@ -250,7 +250,8 @@ void restore_window(int index, bool raise)
 
 void maximize_window(int index)
 {
-    if (index < WM_FIRST_USER_WINDOW || index >= g_window_count || !g_windows[index].entry)
+    if (index < WM_FIRST_USER_WINDOW || index >= g_window_count || !g_windows[index].entry ||
+        !window_traffic_button_enabled(g_windows[index], WM_TRAFFIC_MAXIMIZE))
         return;
     Window &w = g_windows[index];
     if (w.entry->state != WIN_MAXIMIZED) {
@@ -288,7 +289,8 @@ void toggle_maximize_window(int index)
 
 void minimize_window(int index)
 {
-    if (index < WM_FIRST_USER_WINDOW || index >= g_window_count || !g_windows[index].entry)
+    if (index < WM_FIRST_USER_WINDOW || index >= g_window_count || !g_windows[index].entry ||
+        !window_traffic_button_enabled(g_windows[index], WM_TRAFFIC_MINIMIZE))
         return;
     const Window &w = g_windows[index];
     if (w.entry->state == WIN_NORMAL) {

@@ -109,7 +109,7 @@ bool point_in_outer(const Window &w, int px, int py)
 
 bool point_in_button(const Window &w, int px, int py, int idx)
 {
-    return point_in_rect(window_button_bounds(w, idx), px, py);
+    return window_traffic_button_enabled(w, idx) && point_in_rect(window_button_bounds(w, idx), px, py);
 }
 
 bool point_in_header_input(const Window &w, int px, int py)

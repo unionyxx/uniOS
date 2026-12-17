@@ -127,3 +127,20 @@ bool is_user_window(const Window &w)
 {
     return w.entry && (w.entry->flags & WIN_FLAG_SYSTEM) == 0;
 }
+
+bool window_traffic_button_enabled(const Window &w, int button_index)
+{
+    if (!w.entry || w.transparent)
+        return false;
+    switch (button_index) {
+        case WM_TRAFFIC_CLOSE:
+            return gui_window_can_close(w.entry->flags);
+        case WM_TRAFFIC_MINIMIZE:
+            return gui_window_can_minimize(w.entry->flags);
+        case WM_TRAFFIC_MAXIMIZE:
+            // A capability change must not strand an already-maximized window.
+            return w.entry->state == WIN_MAXIMIZED || gui_window_can_maximize(w.entry->flags);
+        default:
+            return false;
+    }
+}
