@@ -664,8 +664,8 @@ static inline int gui_inset_radius(int outer_radius, int inset)
 
 static inline int gui_icon_radius(int size)
 {
-    // Continuous icon masks use 22.37% of the square edge.
-    int preferred = static_cast<int>((static_cast<int64_t>(size) * 2237 + 5000) / 10000);
+    // Icon masks use a near-maximal 48% continuous corner.
+    int preferred = static_cast<int>((static_cast<int64_t>(size) * 4800 + 5000) / 10000);
     return gui_corner_radius(size, size, preferred);
 }
 
