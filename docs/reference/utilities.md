@@ -1,6 +1,6 @@
 # Core Utilities
 
-The core utilities are uniOS's own Unix-style userland, written in-tree (`src/usr/coreutils/`). They exist so that shells and scripts can `exec` real programs by their conventional names: `dash`, and any script or build tool that follows, find `/bin/cat`, `/bin/wc` and the rest through `PATH`. The desktop shell keeps its own builtins; the utilities are separate programs with POSIX syntax and output.
+The core utilities are uniOS's own Unix-style userland, written in-tree (`src/usr/coreutils/`). `uosh`, scripts, the independent `dash` validation port, and future build tools execute these real programs by their conventional names through `PATH`. The production shell has no duplicate utility implementations; its builtins are limited to operations that require shell state or syntax.
 
 ## One Program, Many Names
 
@@ -27,6 +27,7 @@ Every command follows the same rules.
 | `cat` | `[-u] [file ...]` | Prints files in order; `-u` is accepted because output is never buffered. |
 | `chmod` | `[-Rf] mode file ...` | Applies octal or symbolic mode changes, recursively with `-R` and without most diagnostics with `-f`. |
 | `chown` | `[-Rh] owner[:group] file ...` | Confirms root ownership by name or ID; other owners are refused. |
+| `clear` | | Clears the terminal and homes the cursor. |
 | `cp` | `[-Rrpf] source ... target` | Copies regular files and recursive directory trees; `-p` preserves modes and times. |
 | `cut` | `-b list \| -c list \| -f list [-d delim] [-s] [file ...]` | Selects byte ranges or delimiter-separated fields from each line. |
 | `date` | `[-u] [+format]` | Prints the local date and time, or UTC with `-u`, using `strftime` formats. |
@@ -78,7 +79,7 @@ Details worth knowing:
 - `du` uses `st_blocks`, which VFS derives from logical file size in 512-byte units. It is apparent-size accounting, not physical FAT cluster allocation or UNIFS memory consumption.
 - `df` uses the real `statfs` syscall. FAT32 reports its cluster size, total data clusters and current free clusters; UNIFS and other pseudo filesystems report zero fixed capacity. Bare `df` enumerates mounted volumes, while operands resolve the owning mount.
 - `ln` uses the real link syscalls. Hard links share the underlying regular file and its identity; directories and symlink objects are not accepted as hard-link sources. `-s` stores the source operand unchanged as target text, including relative text and dangling targets. `-f` removes the destination before creating the link.
-- `ls` sorts entries by name by default, by descending size with `-S`, or by descending modification time with `-t`; `-r` reverses the selected order. Long listings include type and permission bits, link count, account names, size, timestamp and `total` VFS blocks.
+- `ls` sorts entries by name by default, by descending size with `-S`, or by descending modification time with `-t`; `-r` reverses the selected order. Long listings include type and permission bits, link count, account names, size, timestamp and `total` VFS blocks. `-a`/`-A` and `-S`/`-t` are last-option-wins. Long and classified operands use `lstat`, so a symlink to a directory is shown as a link rather than silently listing its target; ordinary directory operands still follow it. Link targets are terminated using the `readlink` byte count, not an assumed trailing NUL.
 - `uname` takes its commit and build type from the running kernel's `SystemProfile`. `id` reads the real or effective process IDs and resolves names through passwd/group lookup; the primary group is the only group currently available.
 - `date` uses UTC for `time(NULL)`, local zone conversion by default and UTC conversion with `-u`. Its default format is `%a %b %e %T %Z %Y`; a `+format` operand is passed to `strftime`.
 

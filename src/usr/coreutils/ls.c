@@ -42,6 +42,17 @@ typedef struct
 
 static LsOptions g_options;
 
+static void read_link_target(const char *path, char target[256])
+{
+    const ssize_t length = readlink(path, target, 255);
+    target[length > 0 ? length : 0] = '\0';
+}
+
+static int operand_stat(const char *path, struct stat *info)
+{
+    return (g_options.long_format || g_options.classify) ? lstat(path, info) : stat(path, info);
+}
+
 static char file_type(mode_t mode)
 {
     if (S_ISDIR(mode))
@@ -95,7 +106,7 @@ static void append_name(LsEntries *entries, const char *name, const char *full_p
     strlcpy(entry->name, name, sizeof(entry->name));
     entry->link_target[0] = '\0';
     if (S_ISLNK(info->st_mode))
-        readlink(full_path, entry->link_target, sizeof(entry->link_target));
+        read_link_target(full_path, entry->link_target);
     entry->info = *info;
 }
 
@@ -191,7 +202,7 @@ static bool list_file(const char *path, LsEntries *entries)
     strlcpy(entry.name, path, sizeof(entry.name));
     entry.link_target[0] = '\0';
     if (S_ISLNK(info.st_mode))
-        readlink(path, entry.link_target, sizeof(entry.link_target));
+        read_link_target(path, entry.link_target);
     entry.info = info;
     append_entry(entries, &entry);
     return true;
@@ -265,23 +276,28 @@ static bool list_directory(const char *path, LsEntries *entries)
 
 COREUTIL_COMMAND(ls)
 {
+    g_options = (LsOptions){0};
     int option;
     while ((option = cu_getopt(argc, argv, "aAdFlSrt", synopsis)) != -1) {
-        if (option == 'a')
+        if (option == 'a') {
             g_options.all = true;
-        else if (option == 'A')
+            g_options.almost_all = false;
+        } else if (option == 'A') {
             g_options.almost_all = true;
-        else if (option == 'd')
+            g_options.all = false;
+        } else if (option == 'd')
             g_options.directory_only = true;
         else if (option == 'F')
             g_options.classify = true;
         else if (option == 'l')
             g_options.long_format = true;
-        else if (option == 'S')
+        else if (option == 'S') {
             g_options.by_size = true;
-        else if (option == 't')
+            g_options.by_time = false;
+        } else if (option == 't') {
             g_options.by_time = true;
-        else
+            g_options.by_size = false;
+        } else
             g_options.reverse = true;
     }
     if (optind == argc) {
@@ -303,7 +319,7 @@ COREUTIL_COMMAND(ls)
     const int operands = argc - optind;
     for (int i = optind; i < argc; i++) {
         struct stat info;
-        if (stat(argv[i], &info) != 0) {
+        if (operand_stat(argv[i], &info) != 0) {
             cu_fail(argv[i]);
             status = 1;
             continue;
@@ -323,7 +339,7 @@ COREUTIL_COMMAND(ls)
     }
     for (int i = optind; i < argc; i++) {
         struct stat info;
-        if (stat(argv[i], &info) != 0 || !S_ISDIR(info.st_mode) || g_options.directory_only)
+        if (operand_stat(argv[i], &info) != 0 || !S_ISDIR(info.st_mode) || g_options.directory_only)
             continue;
         if (wrote && cu_write_all(STDOUT_FILENO, "\n", 1) != CU_COPY_OK) {
             cu_fail("stdout");

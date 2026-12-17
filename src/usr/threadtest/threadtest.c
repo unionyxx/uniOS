@@ -2277,6 +2277,11 @@ static bool scenario_coreutils(void)
                          "drwxr-xr-x 2 root root 0 Jan  1  2000 /cu-ls\n", "", NULL);
     ok &= coreutil_check("ls -S", CU_ARGS("/bin/ls", "-S", "/cu-ls"), 0, "b\na\nsub\n", "", NULL);
     ok &= coreutil_check("ls -tr", CU_ARGS("/bin/ls", "-tr", "/cu-ls"), 0, "a\nb\nsub\n", "", NULL);
+    ok &= utimensat(AT_FDCWD, "/cu-ls", ls_new_times, 0) == 0 &&
+          coreutil_check("ls -St", CU_ARGS("/bin/ls", "-St", "/cu-ls"), 0, "sub\nb\na\n", "", NULL) &&
+          coreutil_check("ls -tS", CU_ARGS("/bin/ls", "-tS", "/cu-ls"), 0, "b\na\nsub\n", "", NULL) &&
+          coreutil_check("ls -aA", CU_ARGS("/bin/ls", "-aA", "/cu-ls"), 0, ".hidden\na\nb\nsub\n", "", NULL) &&
+          coreutil_check("ls -Aa", CU_ARGS("/bin/ls", "-Aa", "/cu-ls"), 0, ".\n..\n.hidden\na\nb\nsub\n", "", NULL);
     {
         char output[4096];
         size_t output_len = 0;
@@ -2493,6 +2498,31 @@ static bool scenario_coreutils(void)
                          "/cu-links/dir\n", "", NULL) &&
           coreutil_check("pwd -P symlink", CU_ARGS("/bin/dash.elf", "-c", "cd /cu-links/dir; /bin/pwd -P"), 0,
                          "/cu-links\n", "", NULL);
+    {
+        char output[4096];
+        size_t output_len = 0;
+        char *args[] = {"/bin/ls", "-l", "/cu-links/dir", NULL};
+        ok &= run_captured("ls -l symlink directory", args[0], args, output, sizeof(output), &output_len) &&
+              output[0] == 'l' && strstr(output, " -> /cu-links\n") != NULL;
+        args[1] = (char *)"/cu-links/dir";
+        args[2] = NULL;
+        output_len = 0;
+        ok &= run_captured("ls follows directory operand", args[0], args, output, sizeof(output), &output_len) &&
+              strstr(output, "source\n") != NULL && strstr(output, " -> ") == NULL;
+    }
+    {
+        char target[256];
+        memset(target, 'x', 63);
+        target[63] = '\0';
+        ok &= coreutil_check("ln long target", CU_ARGS("/bin/ln", "-s", target, "/cu-links/long"), 0, "", "", NULL);
+        char output[4096];
+        size_t output_len = 0;
+        char *args[] = {"/bin/ls", "-l", "/cu-links/long", NULL};
+        char expected[320];
+        snprintf(expected, sizeof(expected), " -> %s\n", target);
+        ok &= run_captured("ls bounded link target", args[0], args, output, sizeof(output), &output_len) &&
+              strstr(output, expected) != NULL;
+    }
     ok &= coreutil_check("ln directory refused", CU_ARGS("/bin/ln", "/cu-links", "/cu-links/dir-link"), 1, "",
                          "ln: /cu-links/dir-link: Operation not permitted\n", NULL);
     ok &= coreutil_check("rm original link name", CU_ARGS("/bin/rm", "/cu-links/source"), 0, "", "", NULL) &&
