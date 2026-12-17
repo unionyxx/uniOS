@@ -13,16 +13,25 @@ static const char k_master[] = "coreutils";
 // Keep this table sorted by name: tools/coreutils_commands.py reads the names
 // from it to stage the program under each one.
 static const Coreutil k_commands[] = {
+    {"[", "[!] [operand ...]", "evaluate a conditional expression", coreutil_test},
+    {"base64", "[-d] [-D] [-w count] [file ...]", "encode and decode base64", coreutil_base64},
     {"basename", "string [suffix]", "strip the directory and an optional suffix from a file name", coreutil_basename},
     {"cat", "[-u] [file ...]", "print files in order", coreutil_cat},
+    {"cut", "-b list | -c list | -f list [-d delim] [-s] [file ...]", "print selected parts of each line",
+     coreutil_cut},
     {"dirname", "string ...", "strip the last component from a file name", coreutil_dirname},
     {"echo", "[-n] [string ...]", "print the arguments", coreutil_echo},
+    {"env", "[-i] [-u name] [name=value ...] [utility [argument ...]]", "run a program with a modified environment",
+     coreutil_env},
     {"false", "", "do nothing unsuccessfully", coreutil_false},
     {"head", "[-n lines | -c bytes] [file ...]", "print the first part of files", coreutil_head},
+    {"pwd", "[-L|-P]", "print the working directory", coreutil_pwd},
     {"seq", "[-w] [-s separator] [first [increment]] last", "print a sequence of numbers", coreutil_seq},
     {"sleep", "duration ...", "wait for the given time", coreutil_sleep},
     {"tail", "[-f] [-c bytes | -n lines] [file ...]", "print the last part of files", coreutil_tail},
     {"tee", "[-ai] [file ...]", "copy standard input to files and to standard output", coreutil_tee},
+    {"test", "[!] [operand ...]", "evaluate a conditional expression", coreutil_test},
+    {"tr", "[-c|-C] [-d] [-s] string1 [string2]", "translate, delete and squeeze characters", coreutil_tr},
     {"true", "", "do nothing successfully", coreutil_true},
     {"wc", "[-c | -m] [-lw] [file ...]", "count lines, words and bytes", coreutil_wc},
 };

@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 import sys
 
-TABLE = re.compile(r"\{\"([a-z0-9_-]+)\",\s*\"")
+TABLE = re.compile(r"\{\"([a-z0-9_\[\]-]+)\",\s*\"")
 
 
 def main() -> int:

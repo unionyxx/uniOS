@@ -745,6 +745,23 @@ int setenv(const char *name, const char *value, int overwrite)
     return 0;
 }
 
+// Drops every entry. Entries inherited from a parent are shared with it and
+// are not owned by this process, so only this process's view of the
+// environment is replaced, not the strings themselves.
+int clearenv(void)
+{
+    char **empty = malloc(sizeof(char *));
+    if (!empty) {
+        errno = ENOMEM;
+        return -1;
+    }
+    empty[0] = NULL;
+    environ = empty;
+    g_env_count = 0;
+    g_env_capacity = 0; // the next setenv owns a fresh array
+    return 0;
+}
+
 int unsetenv(const char *name)
 {
     if (!env_valid_name(name)) {

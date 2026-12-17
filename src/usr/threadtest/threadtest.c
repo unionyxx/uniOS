@@ -2081,6 +2081,126 @@ static bool scenario_coreutils(void)
     ok &= coreutil_check("dash chain", CU_ARGS("/bin/dash.elf", "-c", "basename /a/b/c; dirname x/y; seq -s ' ' 2 4"),
                          0, "c\nx\n2 3 4\n", "", NULL);
 
+    static char fields[] = "/cu-fields.txt";
+    static char plain[] = "/cu-plain.txt";
+    static char cut_lines[] = "/cu-cut-lines.txt";
+    static char small[] = "/cu-small.txt";
+    static char letters[] = "/cu-letters.txt";
+    static char space[] = "/cu-space.txt";
+    static char upper[] = "/cu-upper.txt";
+    static char digits[] = "/cu-digits.txt";
+    static char encoded[] = "/cu-encoded.txt";
+    static char encoded_one[] = "/cu-encoded-one.txt";
+    static char bad64[] = "/cu-bad64.txt";
+    ok &= coreutil_write_fixture(fields, "a:b:c\n") && coreutil_write_fixture(plain, "abc\n") &&
+          coreutil_write_fixture(cut_lines, "\nabc\na:b:c\n::\n") && coreutil_write_fixture(small, "aabbaa\n") &&
+          coreutil_write_fixture(letters, "a1") && coreutil_write_fixture(space, "a b\n") &&
+          coreutil_write_fixture(upper, "AbC\n") && coreutil_write_fixture(digits, "a1b2\n") &&
+          coreutil_write_fixture(encoded, "YWxwaGEKYmV0YQpnYW1tYQpkZWx0YQo=\n") &&
+          coreutil_write_fixture(encoded_one, "YWxwaGEK\n") && coreutil_write_fixture(bad64, "A!");
+
+    ok &= coreutil_check("env -i", CU_ARGS("/bin/env", "-i"), 0, "", "", NULL);
+    ok &= coreutil_check("env -i FOO=bar", CU_ARGS("/bin/env", "-i", "FOO=bar", "/bin/env"), 0, "FOO=bar\n", "", NULL);
+    ok &= coreutil_check("env -u USER", CU_ARGS("/bin/env", "-u", "USER", "-i"), 0, "", "", NULL);
+    ok &= coreutil_check("env runs utility", CU_ARGS("/bin/env", "-i", "/bin/echo", "hi"), 0, "hi\n", "", NULL);
+    ok &= coreutil_check("env not found", CU_ARGS("/bin/env", "/no/such/cu"), 127, "",
+                         "env: /no/such/cu: No such file or directory\n", NULL);
+
+    ok &= coreutil_check("pwd", CU_ARGS("/bin/pwd"), 0, "/\n", "", NULL);
+    ok &= coreutil_check("pwd -P", CU_ARGS("/bin/pwd", "-P"), 0, "/\n", "", NULL);
+    ok &= coreutil_check("pwd extra operand", CU_ARGS("/bin/pwd", "x"), 2, "", "usage: pwd [-L|-P]\n", NULL);
+
+    ok &= coreutil_check("test empty", CU_ARGS("/bin/test"), 1, "", "", NULL);
+    ok &= coreutil_check("test x", CU_ARGS("/bin/test", "x"), 0, "", "", NULL);
+    ok &= coreutil_check("test ! x", CU_ARGS("/bin/test", "!", "x"), 1, "", "", NULL);
+    ok &= coreutil_check("test -f", CU_ARGS("/bin/test", "-f", "/etc/passwd"), 0, "", "", NULL);
+    ok &= coreutil_check("test -d", CU_ARGS("/bin/test", "-d", "/etc/passwd"), 1, "", "", NULL);
+    ok &= coreutil_check("test -d /etc", CU_ARGS("/bin/test", "-d", "/etc"), 0, "", "", NULL);
+    ok &= coreutil_check("test -e missing", CU_ARGS("/bin/test", "-e", "/no/such/cu"), 1, "", "", NULL);
+    ok &= coreutil_check("test -n", CU_ARGS("/bin/test", "-n", "abc"), 0, "", "", NULL);
+    ok &= coreutil_check("test -z nonempty", CU_ARGS("/bin/test", "-z", "abc"), 1, "", "", NULL);
+    ok &= coreutil_check("test -z empty", CU_ARGS("/bin/test", "-z", ""), 0, "", "", NULL);
+    ok &= coreutil_check("test -x", CU_ARGS("/bin/test", "-x", "/etc/passwd"), 1, "", "", NULL);
+    ok &= coreutil_check("test -x program", CU_ARGS("/bin/test", "-x", "/bin/cat"), 0, "", "", NULL);
+    ok &= coreutil_check("test -h", CU_ARGS("/bin/test", "-h", "/etc/passwd"), 1, "", "", NULL);
+    ok &= coreutil_check("test eq", CU_ARGS("/bin/test", "1", "-eq", "1"), 0, "", "", NULL);
+    ok &= coreutil_check("test lt", CU_ARGS("/bin/test", "1", "-lt", "2"), 0, "", "", NULL);
+    ok &= coreutil_check("test signed lt", CU_ARGS("/bin/test", "-2", "-lt", "-1"), 0, "", "", NULL);
+    ok &= coreutil_check("test not lt", CU_ARGS("/bin/test", "2", "-lt", "1"), 1, "", "", NULL);
+    ok &= coreutil_check("test not integer", CU_ARGS("/bin/test", "abc", "-gt", "def"), 2, "", "", NULL);
+    ok &= coreutil_check("test missing binary operand", CU_ARGS("/bin/test", "1", "-eq"), 2, "", "", NULL);
+    ok &= coreutil_check("test =", CU_ARGS("/bin/test", "a", "=", "a"), 0, "", "", NULL);
+    ok &= coreutil_check("test !=", CU_ARGS("/bin/test", "a", "=", "b"), 1, "", "", NULL);
+    ok &= coreutil_check("test ! -f", CU_ARGS("/bin/test", "!", "-f", "/etc/passwd"), 1, "", "", NULL);
+    ok &= coreutil_check("test ( )", CU_ARGS("/bin/test", "(", "-f", "/etc/passwd", ")"), 0, "", "", NULL);
+    ok &= coreutil_check("test -a", CU_ARGS("/bin/test", "-f", "/etc/passwd", "-a", "-d", "/etc"), 0, "", "", NULL);
+    ok &=
+        coreutil_check("test -a false", CU_ARGS("/bin/test", "-f", "/no/such/cu", "-a", "-d", "/etc"), 1, "", "", NULL);
+    ok &= coreutil_check("test -o", CU_ARGS("/bin/test", "-f", "/no/such/cu", "-o", "-f", "/etc/passwd"), 0, "", "",
+                         NULL);
+    ok &= coreutil_check("test and or", CU_ARGS("/bin/test", "1", "-eq", "2", "-o", "1", "-eq", "1"), 0, "", "", NULL);
+    ok &= coreutil_check("test no unary operand", CU_ARGS("/bin/test", "-n"), 2, "",
+                         "test: unary operator expected: -n\n", NULL);
+
+    ok &= coreutil_check("bracket x", CU_ARGS("/bin/[", "x", "]"), 0, "", "", NULL);
+    ok &= coreutil_check("bracket ! x", CU_ARGS("/bin/[", "!", "x", "]"), 1, "", "", NULL);
+    ok &= coreutil_check("bracket -f", CU_ARGS("/bin/[", "-f", "/etc/passwd", "]"), 0, "", "", NULL);
+    ok &= coreutil_check("bracket missing", CU_ARGS("/bin/[", "x"), 2, "", "[: missing ']'\n", NULL);
+
+    ok &= coreutil_check("cut -b2-4", CU_ARGS("/bin/cut", "-b2-4", fixture), 0, "lph\neta\namm\nelt\n", "", NULL);
+    ok &= coreutil_check("cut -c3-", CU_ARGS("/bin/cut", "-c3-", fixture), 0, "pha\nta\nmma\nlta\n", "", NULL);
+    ok &= coreutil_check("cut fields", CU_ARGS("/bin/cut", "-f2", "-d:", "-"), 0, "b\n", "", fields);
+    ok &= coreutil_check("cut fields 1,3", CU_ARGS("/bin/cut", "-f1,3", "-d:", "-"), 0, "a:c\n", "", fields);
+    ok &= coreutil_check("cut no delimiter kept", CU_ARGS("/bin/cut", "-f1", "-d:", "-"), 0, "abc\n", "", plain);
+    ok &= coreutil_check("cut no delimiter suppressed", CU_ARGS("/bin/cut", "-s", "-f1", "-d:", "-"), 0, "", "", plain);
+    ok &= coreutil_check("cut empty lines", CU_ARGS("/bin/cut", "-b1", cut_lines), 0, "\na\na\n:\n", "", NULL);
+    ok &=
+        coreutil_check("cut missing fields", CU_ARGS("/bin/cut", "-f4", "-d:", cut_lines), 0, "\nabc\n\n\n", "", NULL);
+    ok &=
+        coreutil_check("cut selected empty field", CU_ARGS("/bin/cut", "-sf2", "-d:", cut_lines), 0, "b\n\n", "", NULL);
+    ok &= coreutil_check("cut unsorted bytes", CU_ARGS("/bin/cut", "-b3,1", plain), 0, "ac\n", "", NULL);
+    ok &= coreutil_check("cut repeated byte", CU_ARGS("/bin/cut", "-b1,1", plain), 0, "a\n", "", NULL);
+    ok &= coreutil_check("cut trailing comma", CU_ARGS("/bin/cut", "-b1,", plain), 2, "", "cut: invalid list: 1,\n",
+                         NULL);
+
+    ok &= coreutil_check("tr a b", CU_ARGS("/bin/tr", "a", "b"), 0, "blphb\nbetb\ngbmmb\ndeltb\n", "", fixture);
+    ok &= coreutil_check("tr -d a", CU_ARGS("/bin/tr", "-d", "a"), 0, "lph\nbet\ngmm\ndelt\n", "", fixture);
+    ok &= coreutil_check("tr A-Z a-z", CU_ARGS("/bin/tr", "A-Z", "a-z"), 0, "abc\n", "", upper);
+    ok &= coreutil_check("tr -c a-z x", CU_ARGS("/bin/tr", "-c", "a-z", "x"), 0, "ax", "", letters);
+    ok &= coreutil_check("tr -s a", CU_ARGS("/bin/tr", "-s", "a"), 0, "abba\n", "", small);
+    ok &= coreutil_check("tr -s ab", CU_ARGS("/bin/tr", "-s", "ab"), 0, "aba\n", "", small);
+    ok &= coreutil_check("tr translate then squeeze", CU_ARGS("/bin/tr", "-s", "a", "b"), 0, "b\n", "", small);
+    ok &= coreutil_check("tr delete and squeeze", CU_ARGS("/bin/tr", "-ds", "a", "b"), 0, "b\n", "", small);
+    ok &= coreutil_check("tr -d digits", CU_ARGS("/bin/tr", "-d", "[:digit:]"), 0, "ab\n", "", digits);
+    ok &= coreutil_check("tr complement positions", CU_ARGS("/bin/tr", "-c", "\\000-\\057\\072-\\377", "abcdefghij"), 0,
+                         "abbc\n", "", digits);
+    ok &= coreutil_check("tr complement squeeze identity", CU_ARGS("/bin/tr", "-cs", "a"), 0, "aabaa\n", "", small);
+    ok &= coreutil_check("tr padded set", CU_ARGS("/bin/tr", "abc", "[x*]"), 0, "xxx\n", "", plain);
+    ok &= coreutil_check("tr trailing escape", CU_ARGS("/bin/tr", "\\", "x"), 2, "", "tr: invalid set: \\\n", NULL);
+    ok &= coreutil_check("tr delete extra set", CU_ARGS("/bin/tr", "-d", "a", "b"), 2, "",
+                         "usage: tr [-c|-C] [-d] [-s] string1 [string2]\n", NULL);
+    ok &= coreutil_check("tr space tab", CU_ARGS("/bin/tr", " ", "\t"), 0, "a\tb\n", "", space);
+
+    ok &= coreutil_check("base64", CU_ARGS("/bin/base64", fixture), 0, "YWxwaGEKYmV0YQpnYW1tYQpkZWx0YQo=\n", "", NULL);
+    ok &= coreutil_check("base64 -w8", CU_ARGS("/bin/base64", "-w", "8", fixture), 0,
+                         "YWxwaGEK\nYmV0YQpn\nYW1tYQpk\nZWx0YQo=\n", "", NULL);
+    ok &= coreutil_check("base64 -w5", CU_ARGS("/bin/base64", "-w5", plain), 0, "YWJjC\ng==\n", "", NULL);
+    ok &= coreutil_check("base64 -w0", CU_ARGS("/bin/base64", "-w0", plain), 0, "YWJjCg==", "", NULL);
+    ok &= coreutil_check("base64 -d one", CU_ARGS("/bin/base64", "-d", "-"), 0, "alpha\n", "", encoded_one);
+    ok &= coreutil_check("base64 -d whole", CU_ARGS("/bin/base64", "-d", "-"), 0, content, "", encoded);
+    ok &= coreutil_check("base64 bad", CU_ARGS("/bin/base64", "-d", "-"), 1, "", "base64: invalid input\n", bad64);
+
+    unlink(fields);
+    unlink(plain);
+    unlink(cut_lines);
+    unlink(small);
+    unlink(letters);
+    unlink(space);
+    unlink(upper);
+    unlink(digits);
+    unlink(encoded);
+    unlink(encoded_one);
+    unlink(bad64);
     unlink(fixture);
     unlink(utf8);
     unlink(tee_path);

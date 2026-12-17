@@ -21,16 +21,23 @@ Every command follows the same rules.
 
 | Command | Synopsis | Behavior |
 | --- | --- | --- |
+| `[` | `[!] [operand ...]` | Evaluates a conditional expression like `test`, and requires a final `]`. |
+| `base64` | `[-d] [-D] [-w count] [file ...]` | Encodes or decodes base64. `-w` sets the exact output width, and zero disables wrapping. |
 | `basename` | `string [suffix]` | Prints the final component of a path, with an optional suffix removed when it is shorter than that component. |
 | `cat` | `[-u] [file ...]` | Prints files in order; `-u` is accepted because output is never buffered. |
+| `cut` | `-b list \| -c list \| -f list [-d delim] [-s] [file ...]` | Selects byte ranges or delimiter-separated fields from each line. |
 | `dirname` | `string ...` | Prints the directory part of each path; a name without a slash lives in `.`. |
 | `echo` | `[-n] [string ...]` | Prints the arguments separated by spaces; `-n` omits the newline. |
+| `env` | `[-i] [-u name] [name=value ...] [utility [argument ...]]` | Prints or modifies the environment, then runs a utility when one is given. |
 | `false` | | Does nothing and exits 1. |
 | `head` | `[-n lines \| -c bytes] [file ...]` | Prints the first lines or bytes. `-20` is the old spelling of `-n 20`. |
+| `pwd` | `[-L\|-P]` | Prints the working directory. |
 | `seq` | `[-w] [-s separator] [first [increment]] last` | Prints a sequence of numbers; `-w` pads to equal width and `-s` sets the separator. |
 | `sleep` | `duration ...` | Waits for the sum of the durations; `s`, `m`, `h` and `d` suffixes are accepted. |
 | `tail` | `[-f] [-c bytes \| -n lines] [file ...]` | Prints the last lines or bytes, or from the N-th with `+N`; `-f` keeps watching. |
 | `tee` | `[-ai] [file ...]` | Copies standard input to standard output and to each file; `-a` appends and `-i` ignores `SIGINT`. |
+| `test` | `[!] [operand ...]` | Evaluates string, integer and file predicates, negation, `-a`, `-o`, and parentheses. |
+| `tr` | `[-c\|-C] [-d] [-s] string1 [string2]` | Translates, deletes and squeezes bytes, with ranges, escapes, character classes and complements. |
 | `true` | | Does nothing and exits 0. |
 | `wc` | `[-c \| -m] [-lw] [file ...]` | Counts lines, words and bytes, or characters with `-m`; several files add a `total` line. |
 
@@ -41,6 +48,10 @@ Details worth knowing:
 - `tail` reads a regular file through its mapping and scans backwards from the end, so the cost follows the lines printed rather than the file. A stream is buffered, and the buffer is trimmed to the wanted lines as it grows, so memory follows those lines rather than the input. `-f` checks for growth every 250 ms and prints a header when output moves to another file.
 - `seq` computes each term as `first + i * increment` instead of adding the step repeatedly, which keeps terms such as `0 0.5 1` exact at the precision of their operands. A step that points away from the last operand prints nothing.
 - `wc -m` counts UTF-8 code points by skipping continuation bytes, which is exact for valid UTF-8.
+- `cut` accepts `N`, `N-M`, `N-` and `-M` ranges. Byte output is ordered and deduplicated even when the list is not. Empty selected fields and empty lines retain their newlines; only `-s` suppresses an undelimited line. A list can contain at most 64 ranges.
+- `test` returns 0 for true, 1 for false and 2 for an invalid expression. It supports the file predicates in `test.c`, string and signed-integer comparisons, `-nt`, `-ot`, `-ef`, and compound expressions.
+- `tr` applies translation before squeezing. With `-d -s` and two sets, it deletes the first set and squeezes the second. Omitting the second set with `-d` or `-s` performs no translation; `[x*]` pads the second set to the effective length of the first.
+- `env` uses the libc environment operations, including `clearenv` for `-i`. It returns 127 when the utility cannot be found, 126 when it cannot be executed, and 125 when `env` itself cannot start or wait for it.
 
 ## Reading Files Efficiently
 
@@ -48,7 +59,7 @@ Details worth knowing:
 
 ## The Boot Image
 
-The root filesystem is a UNIFS image loaded into memory at boot. `tools/mkunifs.py` hashes every file it packs and stores identical contents once, with each directory entry pointing at the same offset and size, so thirteen names cost one 114 KiB program. `python3 tools/mkunifs.py --self-test` checks the sharing and is registered as the `mkunifs` test (`meson test -C build/debug --suite tools`).
+The root filesystem is a UNIFS image loaded into memory at boot. `tools/mkunifs.py` hashes every file it packs and stores identical contents once, with each directory entry pointing at the same offset and size, so all command names share one copy of the program in the image. `python3 tools/mkunifs.py --self-test` checks the sharing and is registered as the `mkunifs` test (`meson test -C build/debug --suite tools`).
 
 ## Testing
 
@@ -63,4 +74,4 @@ Debug boots run the threadtest `coreutils` scenario, which:
 
 ## Boundaries
 
-This is the first tranche, not a complete Unix userland. There is no pattern matching yet, so `grep`, `sed` and `expr` are absent; `sort`, `uniq`, `cut`, `tr` and the file utilities (`ls`, `cp`, `mv`, `rm`, `mkdir`) come next. `head` does not accept negative counts, and `echo` does not interpret escapes. The [POSIX compatibility baseline](compatibility.md) makes no claim about these utilities beyond the scenario above.
+This is not a complete Unix userland. There is no pattern matching yet, so `grep`, `sed` and `expr` are absent; `sort`, `uniq` and the file utilities (`ls`, `cp`, `mv`, `rm`, `mkdir`) come next. `cut -c` and `tr` operate on bytes, not locale-specific multibyte characters. Until symbolic links exist, `test -h` and `test -L` are false and `pwd -L` is the same as `pwd -P`. The base64 decoder ignores newlines but no other non-alphabet bytes. `head` does not accept negative counts, and `echo` does not interpret escapes. The [POSIX compatibility baseline](compatibility.md) makes no claim about these utilities beyond the scenario above.
