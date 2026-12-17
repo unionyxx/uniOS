@@ -407,6 +407,9 @@ dash_port = custom_target(
 )
 alias_target('ports', zlib_port, dash_port)
 
+# The image packer stores identical contents once.
+test('mkunifs', py, args: [mkunifs, '--self-test'], suite: 'tools')
+
 libgui = static_library(
   'uni_libgui',
   [
