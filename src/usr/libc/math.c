@@ -1,5 +1,8 @@
 #include "math.h"
 
+#include <errno.h>
+#include <float.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <string.h>
 
@@ -20,8 +23,14 @@ float fabsf(float x)
 
 double fmod(double x, double y)
 {
-    if (y == 0.0)
-        return 0.0;
+    if (x != x || y != y)
+        return __builtin_nan("");
+    if (y == 0.0 || !__builtin_isfinite(x)) {
+        errno = EDOM;
+        return __builtin_nan("");
+    }
+    if (!__builtin_isfinite(y))
+        return x;
     double ax = x < 0.0 ? -x : x;
     double ay = y < 0.0 ? -y : y;
     // Reduce by subtracting the largest power-of-two multiple of |y| that fits,
@@ -43,38 +52,54 @@ float fmodf(float x, float y)
 
 double sqrt(double x)
 {
-    if (x <= 0.0)
-        return 0.0;
+    if (x != x)
+        return x;
+    if (x < 0.0) {
+        errno = EDOM;
+        return __builtin_nan("");
+    }
+    if (x == 0.0 || __builtin_isinf(x))
+        return x;
 
-    // Seed with a bit-manipulation estimate (halved exponent + bias and
-    // mantissa correction), then refine with Newton iterations.
+    // Subnormals need a normal exponent for the bit-level seed. Scaling by
+    // 2^54 and the answer by 2^-27 preserves the square-root relationship.
+    const bool subnormal = x < DBL_MIN;
+    const double scaled = subnormal ? x * 18014398509481984.0 : x;
     double guess;
     uint64_t bits;
-    memcpy(&bits, &x, sizeof(bits));
+    memcpy(&bits, &scaled, sizeof(bits));
     bits = (bits >> 1) + 0x1FF78265F0FD5D00ull;
     memcpy(&guess, &bits, sizeof(guess));
     if (!(guess > 0.0))
-        guess = x;
+        guess = scaled;
 
-    for (int i = 0; i < 6; i++)
-        guess = 0.5 * (guess + x / guess);
-    return guess;
+    for (int i = 0; i < (subnormal ? 12 : 6); i++)
+        guess = 0.5 * (guess + scaled / guess);
+    return subnormal ? guess * 7.450580596923828125e-9 : guess;
 }
 
 float sqrtf(float x)
 {
-    if (x <= 0.0f)
-        return 0.0f;
+    if (x != x)
+        return x;
+    if (x < 0.0f) {
+        errno = EDOM;
+        return __builtin_nanf("");
+    }
+    if (x == 0.0f || __builtin_isinf(x))
+        return x;
+    const bool subnormal = x < FLT_MIN;
+    const float scaled = subnormal ? x * 67108864.0f : x;
     float guess;
     uint32_t bits;
-    memcpy(&bits, &x, sizeof(bits));
+    memcpy(&bits, &scaled, sizeof(bits));
     bits = (bits >> 1) + 0x1FBC132Fu;
     memcpy(&guess, &bits, sizeof(guess));
     if (!(guess > 0.0f))
-        guess = x;
-    for (int i = 0; i < 4; i++)
-        guess = 0.5f * (guess + x / guess);
-    return guess;
+        guess = scaled;
+    for (int i = 0; i < (subnormal ? 10 : 4); i++)
+        guess = 0.5f * (guess + scaled / guess);
+    return subnormal ? guess * 0.0001220703125f : guess;
 }
 
 static const double k_pi = 3.14159265358979323846;
@@ -96,7 +121,7 @@ static double sin_reduced(double x)
 double sin(double x)
 {
     if (x != x)
-        return 0.0; // NaN guard
+        return x;
     x = fmod(x, k_two_pi);
     if (x > k_pi)
         x -= k_two_pi;
