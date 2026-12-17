@@ -1220,7 +1220,7 @@ static void draw_preferences(App *app, Surface *win)
             widget_button_draw(win, &st->renew, "Renew DHCP Lease", true, false);
         }
         y += 7 * control_row + gap;
-        gui_draw_string(win, content_x, y, "DHCP is the only address source; the shell `dhcp` command renews too.",
+        gui_draw_string(win, content_x, y, "DHCP is the only address source; renew the lease with the button above.",
                         g_gui_style.text_muted, 0);
         gui_draw_string(win, content_x, y + gui_line_height(), state->status, g_gui_style.text_muted, 0);
     } else if (state->section == PREF_SECTION_DATETIME) {
