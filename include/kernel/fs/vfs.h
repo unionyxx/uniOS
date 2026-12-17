@@ -3,6 +3,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <uapi/fs.h>
+#include <uapi/statfs.h>
 
 struct VNode;
 struct FileDescriptor;
@@ -132,6 +133,8 @@ void vfs_resolve_relative_path(const char *cwd, const char *path, char *out);
 
 // Fill a POSIX stat record from a vnode.
 void vfs_fill_stat(const VNode *node, struct stat *out);
+// Fill capacity information for the filesystem that owns a path.
+int vfs_statfs(const char *path, struct statfs *out);
 
 // ---- Open file descriptions and descriptors ------------------------------
 //

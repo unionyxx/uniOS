@@ -2445,6 +2445,23 @@ VNode *fat32_get_root(FAT32Filesystem *fs)
     return vfs_create_vnode(fs->root_dir_cluster, 0, true, &fat32_dir_ops, node_data);
 }
 
+int fat32_statfs(VNode *root, struct statfs *out)
+{
+    if (!root || !out || !root->fs_data)
+        return -EINVAL;
+    const auto *data = static_cast<const FAT32Node *>(root->fs_data);
+    FAT32Filesystem *fs = data->fs;
+    if (!fs)
+        return -ENODEV;
+
+    const uint64_t flags = spinlock_acquire_irqsave(&fs->lock);
+    out->f_bsize = out->f_frsize = fs->bytes_per_sector * fs->sectors_per_cluster;
+    out->f_blocks = fs->cluster_count;
+    out->f_bfree = out->f_bavail = fs->free_cluster_count;
+    spinlock_release_irqrestore(&fs->lock, flags);
+    return 0;
+}
+
 bool fat32_vnodes_same_file(const VNode *a, const VNode *b)
 {
     if (a == b)

@@ -38,6 +38,8 @@
 #define SYS_FCHOWN 311
 #define SYS_UTIMENSAT 312
 #define SYS_FUTIMENS 313
+/* Filesystem capacity: path, struct statfs output. */
+#define SYS_STATFS 314
 
 /* Sockets: Linux x86-64 numbers. A socket is a file descriptor. */
 #define SYS_SOCKET 41

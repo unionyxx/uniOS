@@ -2044,6 +2044,36 @@ int vfs_stat(const char *path, struct stat *out)
     return 0;
 }
 
+int vfs_statfs(const char *path, struct statfs *out)
+{
+    if (!path || !out)
+        return -EFAULT;
+    char resolved[512];
+    vfs_resolve(path, resolved);
+    int err = 0;
+    VNode *target = vfs_lookup_vnode_ex(resolved, &err);
+    if (!target)
+        return -err;
+    vfs_close_vnode(target);
+
+    const uint64_t flags = spinlock_acquire_irqsave(&g_mount_lock);
+    const Mount *mount = vfs_find_best_mount_locked(string_view(resolved));
+    spinlock_release_irqrestore(&g_mount_lock, flags);
+    if (!mount)
+        return -ENODEV;
+
+    kstring::zero_memory(out, sizeof(*out));
+    out->f_bsize = out->f_frsize = 4096;
+    out->f_namelen = 255;
+    if (mount->root->ops == &fat32_dir_ops) {
+        out->f_type = STATFS_FAT_MAGIC;
+        return fat32_statfs(mount->root, out);
+    }
+    if (mount->root->ops == &unifs_dir_ops)
+        out->f_type = STATFS_UNIFS_MAGIC;
+    return 0;
+}
+
 int vfs_mkdir(const char *path, mode_t mode)
 {
     char resolved[512];

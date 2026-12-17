@@ -3497,6 +3497,23 @@ extern "C" uint64_t syscall_handler(uint64_t syscall_num, uint64_t arg1, uint64_
             }
             return static_cast<uint64_t>(res);
         }
+        case SYS_STATFS: {
+            char k_path[512];
+            if (!copy_string_from_user(reinterpret_cast<const char *>(arg1), k_path, sizeof(k_path) - 1))
+                return static_cast<uint64_t>(-EFAULT);
+            if (!validate_user_ptr(reinterpret_cast<void *>(arg2), sizeof(struct statfs), true))
+                return static_cast<uint64_t>(-EFAULT);
+            struct statfs stats = {};
+            const int res = vfs_statfs(k_path, &stats);
+            if (res == 0) {
+                STAC();
+                const bool copied = safe_copy_to_user(reinterpret_cast<void *>(arg2), &stats, sizeof(stats));
+                CLAC();
+                if (!copied)
+                    return static_cast<uint64_t>(-EFAULT);
+            }
+            return static_cast<uint64_t>(res);
+        }
         case SYS_MKDIR: {
             char k_path[512];
             if (!copy_string_from_user(reinterpret_cast<const char *>(arg1), k_path, 511))

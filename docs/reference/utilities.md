@@ -27,13 +27,17 @@ Every command follows the same rules.
 | `cat` | `[-u] [file ...]` | Prints files in order; `-u` is accepted because output is never buffered. |
 | `cp` | `[-Rrpf] source ... target` | Copies regular files and recursive directory trees; `-p` preserves modes and times. |
 | `cut` | `-b list \| -c list \| -f list [-d delim] [-s] [file ...]` | Selects byte ranges or delimiter-separated fields from each line. |
+| `date` | `[-u] [+format]` | Prints the local date and time, or UTC with `-u`, using `strftime` formats. |
 | `dd` | `[if=file] [of=file] [ibs=n] [obs=n] [bs=n] [count=n] [skip=n] [seek=n] [conv=notrunc] [status=none]` | Copies and reblocks bytes between files or standard streams. |
+| `df` | `[-kP] [file ...]` | Reports real total, used and available filesystem capacity in 1024-byte blocks. |
 | `dirname` | `string ...` | Prints the directory part of each path; a name without a slash lives in `.`. |
 | `du` | `[-a] [-s] [-k] [-c] [file ...]` | Reports 512-byte VFS block counts, 1 KiB counts with `-k`, per-file output with `-a`, and totals with `-c`. |
 | `echo` | `[-n] [string ...]` | Prints the arguments separated by spaces; `-n` omits the newline. |
 | `env` | `[-i] [-u name] [name=value ...] [utility [argument ...]]` | Prints or modifies the environment, then runs a utility when one is given. |
 | `false` | | Does nothing and exits 1. |
 | `head` | `[-n lines \| -c bytes] [file ...]` | Prints the first lines or bytes. `-20` is the old spelling of `-n 20`. |
+| `id` | `[-u\|-g\|-G] [-r] [-n] [user]` | Prints real or effective user and group identity with numeric IDs or names. |
+| `ls` | `[-aAdFlSrt] [file ...]` | Lists files and directories with sorting, classification and long-format details. |
 | `mkdir` | `[-p] [-m mode] directory ...` | Creates directories, including missing parents with `-p`; the final mode is octal. |
 | `mv` | `[-f] source ... target` | Renames when possible and otherwise moves by recursive copy and removal. |
 | `pwd` | `[-L\|-P]` | Prints the working directory. |
@@ -46,6 +50,7 @@ Every command follows the same rules.
 | `test` | `[!] [operand ...]` | Evaluates string, integer and file predicates, negation, `-a`, `-o`, and parentheses. |
 | `tr` | `[-c\|-C] [-d] [-s] string1 [string2]` | Translates, deletes and squeezes bytes, with ranges, escapes, character classes and complements. |
 | `true` | | Does nothing and exits 0. |
+| `uname` | `[-asnrvm]` | Prints the system name, node, kernel commit, build type and architecture selected by short flags. |
 | `wc` | `[-c \| -m] [-lw] [file ...]` | Counts lines, words and bytes, or characters with `-m`; several files add a `total` line. |
 
 With more than one file, `head` and `tail` separate the files with `==> name <==` headers.
@@ -65,6 +70,10 @@ Details worth knowing:
 - `cp -p` and cross-volume `mv` preserve modes and timestamps when the destination filesystem can represent them. An unsupported mode is an error and the source is not removed. FAT32 accepts only `0555` and `0755` after creation; UNIFS regular-file modes remain content-derived.
 - `dd` accepts decimal values with `b`, `k`, `m` or `g` suffixes and an `x` product. It reports full and partial input and output records unless `status=none` is given. `skip` reads through a non-seekable input, while `seek` requires a seekable output.
 - `du` uses `st_blocks`, which VFS derives from logical file size in 512-byte units. It is apparent-size accounting, not physical FAT cluster allocation or UNIFS memory consumption.
+- `df` uses the real `statfs` syscall. FAT32 reports its cluster size, total data clusters and current free clusters; UNIFS and other pseudo filesystems report zero fixed capacity. Bare `df` enumerates mounted volumes, while operands resolve the owning mount.
+- `ls` sorts entries by name by default, by descending size with `-S`, or by descending modification time with `-t`; `-r` reverses the selected order. Long listings include type and permission bits, link count, account names, size, timestamp and `total` VFS blocks.
+- `uname` takes its commit and build type from the running kernel's `SystemProfile`. `id` reads the real or effective process IDs and resolves names through passwd/group lookup; the primary group is the only group currently available.
+- `date` uses UTC for `time(NULL)`, local zone conversion by default and UTC conversion with `-u`. Its default format is `%a %b %e %T %Z %Y`; a `+format` operand is passed to `strftime`.
 
 ## Reading Files Efficiently
 
@@ -87,4 +96,4 @@ Debug boots run the threadtest `coreutils` scenario, which:
 
 ## Boundaries
 
-This is not a complete Unix userland. There is no pattern matching yet, so `grep`, `sed` and `expr` are absent; `uniq`, `ls`, `touch`, `chmod`, `chown`, `ln`, `df`, `date`, `uname` and `id` come next. `sort` uses byte order and ASCII case folding, with no locale collation or `-k` field keys. `cut -c` and `tr` operate on bytes, not locale-specific multibyte characters. Until symbolic links exist, `test -h` and `test -L` are false and `pwd -L` is the same as `pwd -P`. The base64 decoder ignores newlines but no other non-alphabet bytes. `head` does not accept negative counts, and `echo` does not interpret escapes. `dd` works on files and standard streams; there are no `/dev/zero`, `/dev/null`, `/dev/urandom` or raw block-device nodes, and no per-file `fsync` conversion. The [POSIX compatibility baseline](compatibility.md) makes no claim about these utilities beyond the scenario above.
+This is not a complete Unix userland. There is no pattern matching yet, so `grep`, `sed` and `expr` are absent; `uniq`, `touch`, `chmod`, `chown` and `ln` come next. `ls` has no recursive mode, color or column layout, and `df` has no human-readable mode. `sort` uses byte order and ASCII case folding, with no locale collation or `-k` field keys. `cut -c` and `tr` operate on bytes, not locale-specific multibyte characters. Until symbolic links exist, `test -h` and `test -L` are false and `pwd -L` is the same as `pwd -P`. The base64 decoder ignores newlines but no other non-alphabet bytes. `head` does not accept negative counts, and `echo` does not interpret escapes. `dd` works on files and standard streams; there are no `/dev/zero`, `/dev/null`, `/dev/urandom` or raw block-device nodes, and no per-file `fsync` conversion. The [POSIX compatibility baseline](compatibility.md) makes no claim about these utilities beyond the scenario above.

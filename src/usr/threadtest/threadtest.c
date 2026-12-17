@@ -31,6 +31,7 @@
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
+#include <sys/statfs.h>
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <sys/times.h>
@@ -1972,9 +1973,10 @@ static bool scenario_coreutils(void)
     bool ok = coreutil_write_fixture(fixture, content) && coreutil_write_fixture(utf8, wide);
 
     // Every command is its own program, and all of them are one program.
-    static const char *const names[] = {"[",     "base64", "basename", "cat",  "cp",    "cut",  "dd",  "dirname", "du",
-                                        "echo",  "env",    "false",    "head", "mkdir", "mv",   "pwd", "rm",      "seq",
-                                        "sleep", "sort",   "tail",     "tee",  "test", "tr",    "true", "wc"};
+    static const char *const names[] = {"[",     "base64", "basename", "cat",  "cp",    "cut",  "date", "dd",
+                                        "df",    "dirname", "du",      "echo", "env",   "false", "head", "id",
+                                        "ls",    "mkdir",  "mv",       "pwd",  "rm",    "seq",  "sleep", "sort",
+                                        "tail",  "tee",    "test",     "tr",   "true",  "uname", "wc"};
     struct stat first;
     bool sized = false;
     for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
@@ -2220,6 +2222,116 @@ static bool scenario_coreutils(void)
     ok &= coreutil_check("base64 -d one", CU_ARGS("/bin/base64", "-d", "-"), 0, "alpha\n", "", encoded_one);
     ok &= coreutil_check("base64 -d whole", CU_ARGS("/bin/base64", "-d", "-"), 0, content, "", encoded);
     ok &= coreutil_check("base64 bad", CU_ARGS("/bin/base64", "-d", "-"), 1, "", "base64: invalid input\n", bad64);
+
+    coreutil_cleanup_tree("/cu-ls", 0);
+    if (mkdir("/cu-ls", 0755) != 0 || mkdir("/cu-ls/sub", 0755) != 0 || !coreutil_write_fixture("/cu-ls/a", "abc\n") ||
+        !coreutil_write_fixture("/cu-ls/b", "0123456789") || !coreutil_write_fixture("/cu-ls/.hidden", "")) {
+        LOG_ERROR(LOG_SCOPE, "%s", "scenario coreutils: could not create ls fixtures");
+        ok = false;
+    }
+    const struct timespec ls_times[2] = {{946684800, 0}, {946684800, 0}};
+    const struct timespec ls_new_times[2] = {{946684800, 0}, {946771200, 0}};
+    ok &= utimensat(AT_FDCWD, "/cu-ls", ls_times, 0) == 0 && utimensat(AT_FDCWD, "/cu-ls/a", ls_times, 0) == 0 &&
+          utimensat(AT_FDCWD, "/cu-ls/b", ls_new_times, 0) == 0;
+    ok &= coreutil_check("ls help", CU_ARGS("/bin/ls", "--help"), 0,
+                         "usage: ls [-aAdFlSrt] [file ...]\n\nlist directory contents\n", "", NULL);
+    ok &= coreutil_check("ls -a", CU_ARGS("/bin/ls", "-a", "/cu-ls"), 0, ".\n..\n.hidden\na\nb\nsub\n", "", NULL);
+    ok &= coreutil_check("ls -A", CU_ARGS("/bin/ls", "-A", "/cu-ls"), 0, ".hidden\na\nb\nsub\n", "", NULL);
+    ok &= coreutil_check("ls -F", CU_ARGS("/bin/ls", "-F", "/cu-ls"), 0, "a\nb\nsub/\n", "", NULL);
+    ok &= coreutil_check("ls -l", CU_ARGS("/bin/ls", "-l", "/cu-ls/a"), 0,
+                         "-rw-r--r-- 1 root root 4 Jan  1  2000 /cu-ls/a\n", "", NULL);
+    ok &= coreutil_check("ls -ld", CU_ARGS("/bin/ls", "-ld", "/cu-ls"), 0,
+                         "drwxr-xr-x 2 root root 0 Jan  1  2000 /cu-ls\n", "", NULL);
+    ok &= coreutil_check("ls -S", CU_ARGS("/bin/ls", "-S", "/cu-ls"), 0, "b\na\nsub\n", "", NULL);
+    ok &= coreutil_check("ls -tr", CU_ARGS("/bin/ls", "-tr", "/cu-ls"), 0, "a\nb\nsub\n", "", NULL);
+    {
+        char output[4096];
+        size_t output_len = 0;
+        char *args[] = {"/bin/ls", "-la", "/cu-ls", NULL};
+        ok &= run_captured("ls -la", args[0], args, output, sizeof(output), &output_len) &&
+              strncmp(output, "total 2\n", 8) == 0 && strstr(output, ".hidden") != NULL;
+    }
+    ok &= coreutil_check("ls missing", CU_ARGS("/bin/ls", "/cu-no-such-file"), 1, "",
+                         "ls: /cu-no-such-file: No such file or directory\n", NULL);
+    coreutil_cleanup_tree("/cu-ls", 0);
+
+    struct SystemProfile uname_profile;
+    if (get_sysinfo(&uname_profile) == 0) {
+        char expected[512];
+        snprintf(expected, sizeof(expected), "%s\n", uname_profile.kernel_commit);
+        ok &= coreutil_check("uname -r", CU_ARGS("/bin/uname", "-r"), 0, expected, "", NULL);
+        snprintf(expected, sizeof(expected), "uniOS unios %s %s x86_64 x86_64 uniOS\n", uname_profile.kernel_commit,
+                 uname_profile.kernel_build_debug ? "debug" : "release");
+        ok &= coreutil_check("uname -a", CU_ARGS("/bin/uname", "-a"), 0, expected, "", NULL);
+    } else {
+        ok = false;
+    }
+    ok &= coreutil_check("uname -m", CU_ARGS("/bin/uname", "-m"), 0, "x86_64\n", "", NULL);
+
+    ok &= coreutil_check("id", CU_ARGS("/bin/id"), 0, "uid=0(root) gid=0(root) groups=0(root)\n", "", NULL);
+    ok &=
+        coreutil_check("id root", CU_ARGS("/bin/id", "root"), 0, "uid=0(root) gid=0(root) groups=0(root)\n", "", NULL);
+    ok &= coreutil_check("id -u", CU_ARGS("/bin/id", "-u"), 0, "0\n", "", NULL);
+    ok &= coreutil_check("id -un", CU_ARGS("/bin/id", "-un"), 0, "root\n", "", NULL);
+    ok &= coreutil_check("id -g", CU_ARGS("/bin/id", "-g"), 0, "0\n", "", NULL);
+    ok &= coreutil_check("id -gn", CU_ARGS("/bin/id", "-gn"), 0, "root\n", "", NULL);
+    ok &= coreutil_check("id -G", CU_ARGS("/bin/id", "-G"), 0, "0\n", "", NULL);
+    ok &= coreutil_check("id -Gn", CU_ARGS("/bin/id", "-Gn"), 0, "root\n", "", NULL);
+    ok &= coreutil_check("id unknown", CU_ARGS("/bin/id", "cu-no-user"), 1, "", "id: cu-no-user: no such user\n", NULL);
+
+    struct statfs root_capacity;
+    if (statfs("/", &root_capacity) != 0 || root_capacity.f_bsize <= 0 || root_capacity.f_blocks != 0) {
+        LOG_ERROR(LOG_SCOPE, "%s", "scenario coreutils: UNIFS statfs capacity is wrong");
+        ok = false;
+    }
+    {
+        char output[4096];
+        size_t output_len = 0;
+        char *args[] = {"/bin/df", "/", NULL};
+        ok &= run_captured("df root", args[0], args, output, sizeof(output), &output_len) &&
+              strstr(output, "unifs") != NULL && strstr(output, "0% /") != NULL;
+    }
+    struct stat root_df;
+    struct stat data_df;
+    if (stat("/", &root_df) == 0 && stat("/data", &data_df) == 0 && root_df.st_dev != data_df.st_dev) {
+        struct statfs data_capacity;
+        char output[4096];
+        size_t output_len = 0;
+        char *args[] = {"/bin/df", "/data", NULL};
+        ok &= statfs("/data", &data_capacity) == 0 && data_capacity.f_bsize > 0 && data_capacity.f_blocks > 0 &&
+              data_capacity.f_bavail <= data_capacity.f_blocks &&
+              run_captured("df data", args[0], args, output, sizeof(output), &output_len) &&
+              strstr(output, "/data") != NULL;
+    }
+
+    ok &= coreutil_check("date literal", CU_ARGS("/bin/date", "-u", "+literal"), 0, "literal\n", "", NULL);
+    ok &= coreutil_check("date empty format", CU_ARGS("/bin/date", "-u", "+"), 0, "\n", "", NULL);
+    {
+        const time_t now = time(NULL);
+        struct tm broken;
+        char expected[16];
+        gmtime_r(&now, &broken);
+        const size_t length = strftime(expected, sizeof(expected), "%Y", &broken);
+        expected[length] = '\n';
+        expected[length + 1] = '\0';
+        ok &= coreutil_check("date year", CU_ARGS("/bin/date", "-u", "+%Y"), 0, expected, "", NULL);
+
+        char output[4096];
+        size_t output_len = 0;
+        char *epoch_args[] = {"/bin/date", "-u", "+%s", NULL};
+        const time_t before = time(NULL);
+        const bool ran = run_captured("date epoch", epoch_args[0], epoch_args, output, sizeof(output), &output_len);
+        const time_t after = time(NULL);
+        char *end = NULL;
+        const long long epoch = strtoll(output, &end, 10);
+        ok &= ran && epoch >= (long long)before && epoch <= (long long)after && end && strcmp(end, "\n") == 0;
+
+        char *utc_args[] = {"/bin/date", "-u", NULL};
+        output_len = 0;
+        ok &= run_captured("date UTC", utc_args[0], utc_args, output, sizeof(output), &output_len) &&
+              strstr(output, " UTC ") != NULL;
+    }
+    ok &= coreutil_check("date operand", CU_ARGS("/bin/date", "tomorrow"), 2, "", "usage: date [-u] [+format]\n", NULL);
 
     static char sort_text[] = "/cu-sort-text.txt";
     static char sort_numeric[] = "/cu-sort-numeric.txt";

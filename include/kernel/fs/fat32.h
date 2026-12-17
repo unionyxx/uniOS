@@ -2,6 +2,7 @@
 #include <kernel/fs/block_dev.h>
 #include <kernel/sync/spinlock.h>
 #include <stdint.h>
+#include <uapi/statfs.h>
 
 struct FAT32Filesystem
 {
@@ -44,6 +45,8 @@ bool fat32_init(BlockDevice *dev, FAT32Filesystem *fs_out);
 void fat32_cache_invalidate(FAT32Filesystem *fs);
 
 VNode *fat32_get_root(FAT32Filesystem *fs);
+// Snapshot total and free data clusters as statfs capacity.
+int fat32_statfs(VNode *root, struct statfs *out);
 
 // FAT directory coordinates keep file identity stable when a zero-length file
 // acquires its first cluster, and distinguish different zero-length files.

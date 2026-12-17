@@ -20,8 +20,10 @@ static const Coreutil k_commands[] = {
     {"cp", "[-Rrpf] source ... target", "copy files and directory trees", coreutil_cp},
     {"cut", "-b list | -c list | -f list [-d delim] [-s] [file ...]", "print selected parts of each line",
      coreutil_cut},
+    {"date", "[-u] [+format]", "print the current date and time", coreutil_date},
     {"dd", "[if=file] [of=file] [ibs=n] [obs=n] [bs=n] [count=n] [skip=n] [seek=n] [conv=notrunc] [status=none]",
      "copy blocks between files", coreutil_dd},
+    {"df", "[-kP] [file ...]", "report filesystem space", coreutil_df},
     {"dirname", "string ...", "strip the last component from a file name", coreutil_dirname},
     {"du", "[-a] [-s] [-k] [-c] [file ...]", "estimate file space usage", coreutil_du},
     {"echo", "[-n] [string ...]", "print the arguments", coreutil_echo},
@@ -29,6 +31,8 @@ static const Coreutil k_commands[] = {
      coreutil_env},
     {"false", "", "do nothing unsuccessfully", coreutil_false},
     {"head", "[-n lines | -c bytes] [file ...]", "print the first part of files", coreutil_head},
+    {"id", "[-u|-g|-G] [-r] [-n] [user]", "print user and group identity", coreutil_id},
+    {"ls", "[-aAdFlSrt] [file ...]", "list directory contents", coreutil_ls},
     {"mkdir", "[-p] [-m mode] directory ...", "create directories", coreutil_mkdir},
     {"mv", "[-f] source ... target", "move or rename files and directories", coreutil_mv},
     {"pwd", "[-L|-P]", "print the working directory", coreutil_pwd},
@@ -41,6 +45,7 @@ static const Coreutil k_commands[] = {
     {"test", "[!] [operand ...]", "evaluate a conditional expression", coreutil_test},
     {"tr", "[-c|-C] [-d] [-s] string1 [string2]", "translate, delete and squeeze characters", coreutil_tr},
     {"true", "", "do nothing successfully", coreutil_true},
+    {"uname", "[-asnrvm]", "print system information", coreutil_uname},
     {"wc", "[-c | -m] [-lw] [file ...]", "count lines, words and bytes", coreutil_wc},
 };
 
