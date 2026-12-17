@@ -409,7 +409,8 @@ static void draw_window_decoration_buttons_to(Surface *dst, const Window &w, int
         bool enabled = window_traffic_button_enabled(w, i);
         uint32_t button_fill = focused ? button_colors[i] : mix_rgb(button_colors[i], bar_color, 138);
         if (!enabled)
-            button_fill = mix_rgb(button_colors[i], bar_color, 30);
+            // Keep only a faint hue in the circle itself, not just the glyph.
+            button_fill = mix_rgb(button_colors[i], bar_color, 204);
         else if (hovered_button == i)
             button_fill = 0xFF000000u | (mix_rgb(button_colors[i], 0xFFFFFFFFu, focused ? 22 : 16) & 0x00FFFFFFu);
 
