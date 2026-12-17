@@ -135,10 +135,12 @@ struct Process
     uint64_t stack_phys;
     uint64_t *page_table;
     ProcessState state;
-    int32_t exit_status; // wait status: (code << 8) for exit(), signum for a signal death
-    uint32_t job_status; // pending WUNTRACED/WCONTINUED status (job_change != 0)
-    uint8_t job_change;  // 0 = none, CLD_STOPPED or CLD_CONTINUED
-    uint64_t exit_value; // the 64-bit value a thread passed to SYS_THREAD_EXIT
+    int32_t exit_status;       // wait status: (code << 8) for exit(), signum for a signal death
+    uint32_t job_status;       // pending WUNTRACED/WCONTINUED status (job_change != 0)
+    uint8_t job_change;        // 0 = none, CLD_STOPPED or CLD_CONTINUED
+    bool group_stop_pending;   // stop requested, waiting for every member to leave its CPU
+    uint8_t group_stop_signal; // stop signal to report once the whole group is parked
+    uint64_t exit_value;       // the 64-bit value a thread passed to SYS_THREAD_EXIT
     uint64_t wait_for_pid;
     uint64_t wake_time;
     bool fpu_initialized;

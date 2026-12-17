@@ -42,6 +42,9 @@ static void set_current_proc(Process *p)
 {
     cpu_get_local()->current = p;
 }
+
+static void report_group_stop_if_parked_locked(Process *member);
+
 static Process *g_proc_list = nullptr;
 static Process *g_proc_tail = nullptr;
 static uint64_t g_next_pid = 1;
@@ -909,6 +912,9 @@ void scheduler_wake_stopped_group_locked(Process *p)
 {
     if (!p)
         return;
+    Process *leader = process_find_by_pid_locked(p->leader_pid);
+    if (leader)
+        leader->group_stop_pending = false;
     Process *scan = g_proc_list;
     if (scan) {
         do {
@@ -1032,6 +1038,12 @@ static void scheduler_schedule_internal(uint32_t elapsed_jiffies = 0, bool inter
     if (prev->state == ProcessState_Running)
         prev->state = ProcessState_Ready;
     prev->on_cpu = false;
+    if (prev->state == ProcessState_Stopped)
+        report_group_stop_if_parked_locked(prev);
+#ifdef DEBUG
+    // A stale queue entry must never put one Process on two CPUs at once.
+    ASSERT(next == cur || !next->on_cpu);
+#endif
 
     set_current_proc(next);
     next->on_cpu = true;
@@ -2711,12 +2723,37 @@ static void report_job_change_locked(Process *leader, int stop_sig, bool continu
         signal_notify_child_change(parent, leader, stop_sig, continued);
 }
 
+static void report_group_stop_if_parked_locked(Process *member)
+{
+    if (!member)
+        return;
+    Process *leader = process_find_by_pid_locked(member->leader_pid);
+    if (!leader || !leader->group_stop_pending)
+        return;
+
+    Process *scan = g_proc_list;
+    if (scan) {
+        do {
+            if (scan->leader_pid == leader->leader_pid && scan->state != ProcessState_Zombie &&
+                (scan->state != ProcessState_Stopped || scan->on_cpu))
+                return;
+            scan = scan->next;
+        } while (scan != g_proc_list);
+    }
+
+    leader->group_stop_pending = false;
+    report_job_change_locked(leader, leader->group_stop_signal, false);
+}
+
 void process_continue_group_locked(Process *p)
 {
     if (!p)
         return;
     Process *leader = process_find_by_pid_locked(p->leader_pid);
-    const bool was_stopped = leader && leader->state == ProcessState_Stopped;
+    const bool stop_pending = leader && leader->group_stop_pending;
+    if (leader)
+        leader->group_stop_pending = false;
+    const bool was_stopped = leader && leader->state == ProcessState_Stopped && !stop_pending;
     constexpr uint64_t stop_mask = (1ULL << SIGSTOP) | (1ULL << SIGTSTP) | (1ULL << SIGTTIN) | (1ULL << SIGTTOU);
 
     Process *scan = g_proc_list;
@@ -2747,6 +2784,10 @@ void process_stop_current_group(int stop_sig, bool allow_schedule)
     spinlock_acquire(&g_sched_lock);
     Process *leader = process_find_by_pid_locked(self->leader_pid);
     const bool notify = leader && leader->state != ProcessState_Stopped && leader->state != ProcessState_Zombie;
+    if (notify) {
+        leader->group_stop_pending = true;
+        leader->group_stop_signal = static_cast<uint8_t>(stop_sig);
+    }
 
     Process *scan = g_proc_list;
     if (scan) {
@@ -2757,7 +2798,9 @@ void process_stop_current_group(int stop_sig, bool allow_schedule)
                     wait_queue_remove(scan->waiting_queue, scan);
                 scheduler_remove_sleep_locked(scan);
                 scan->state = ProcessState_Stopped;
-                scan->on_cpu = false;
+                // A remote member is still running until its own scheduler
+                // selects somebody else. Keeping on_cpu set prevents a fast
+                // SIGCONT/SIGKILL from queueing that live task on another CPU.
                 __sync_fetch_and_and(&scan->signals.pending, ~(1ULL << SIGCONT));
             }
             scan = scan->next;
@@ -2765,7 +2808,7 @@ void process_stop_current_group(int stop_sig, bool allow_schedule)
     }
 
     if (notify)
-        report_job_change_locked(leader, stop_sig, false);
+        report_group_stop_if_parked_locked(leader);
     // A stopped member running on another core must reach the scheduler and
     // select somebody else. Page faults use a per-CPU IST: never switch away
     // from that stack, because another task would reuse it and overwrite the
