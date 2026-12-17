@@ -27,9 +27,9 @@ struct Cell
     uint32_t bg;
 };
 
-// The terminal uses the same near-black neutral as its app icon in both UI
-// themes. Text and selection colors stay aligned with the dark system palette.
-static constexpr uint32_t TERM_DARK_BG = 0xFF121413u;
+// The terminal keeps one neutral near-black canvas in both UI themes. Text and
+// selection colors stay aligned with the dark system palette.
+static constexpr uint32_t TERM_DARK_BG = 0xFF131313u;
 static constexpr uint32_t TERM_DARK_FG = 0xFFFFFFFFu;
 static constexpr uint32_t TERM_DARK_CURSOR = 0xFF3584E4u;
 static constexpr uint32_t TERM_DARK_CHROME_BG_ALT = 0xFF2F2F36u;
