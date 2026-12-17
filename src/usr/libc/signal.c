@@ -11,6 +11,8 @@
 
 extern void __sigret(void);
 
+_Static_assert(NSIG <= sizeof(sigset_t) * 8 + 1, "signal numbers must fit in sigset_t");
+
 sighandler_t signal(int signum, sighandler_t handler)
 {
     struct sigaction action = {0};
@@ -27,6 +29,11 @@ int raise(int signum)
 {
     return ret_int(
         (int64_t)syscall3(SYS_TGKILL, (uint64_t)(int64_t)getpid(), (uint64_t)(int64_t)gettid(), (uint64_t)signum));
+}
+
+int killpg(pid_t pgrp, int sig)
+{
+    return kill(-pgrp, sig);
 }
 
 char *strsignal(int signum)
@@ -126,12 +133,20 @@ int sigaltstack(const stack_t *ss, stack_t *old_ss)
 
 int sigemptyset(sigset_t *set)
 {
+    if (!set) {
+        errno = EINVAL;
+        return -1;
+    }
     *set = 0;
     return 0;
 }
 
 int sigfillset(sigset_t *set)
 {
+    if (!set) {
+        errno = EINVAL;
+        return -1;
+    }
     *set = ~(sigset_t)0;
     return 0;
 }
@@ -148,7 +163,7 @@ static sigset_t signal_bit(int signum)
 
 int sigaddset(sigset_t *set, int signum)
 {
-    if (!valid_signal(signum)) {
+    if (!set || !valid_signal(signum)) {
         errno = EINVAL;
         return -1;
     }
@@ -158,7 +173,7 @@ int sigaddset(sigset_t *set, int signum)
 
 int sigdelset(sigset_t *set, int signum)
 {
-    if (!valid_signal(signum)) {
+    if (!set || !valid_signal(signum)) {
         errno = EINVAL;
         return -1;
     }
@@ -168,7 +183,7 @@ int sigdelset(sigset_t *set, int signum)
 
 int sigismember(const sigset_t *set, int signum)
 {
-    if (!valid_signal(signum)) {
+    if (!set || !valid_signal(signum)) {
         errno = EINVAL;
         return -1;
     }
