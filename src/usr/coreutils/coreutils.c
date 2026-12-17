@@ -19,6 +19,7 @@ static const Coreutil k_commands[] = {
     {"cat", "[-u] [file ...]", "print files in order", coreutil_cat},
     {"chmod", "[-Rf] mode file ...", "change file modes", coreutil_chmod},
     {"chown", "[-Rh] owner[:group] file ...", "confirm file ownership", coreutil_chown},
+    {"clear", "", "clear the terminal screen", coreutil_clear},
     {"cp", "[-Rrpf] source ... target", "copy files and directory trees", coreutil_cp},
     {"cut", "-b list | -c list | -f list [-d delim] [-s] [file ...]", "print selected parts of each line",
      coreutil_cut},
