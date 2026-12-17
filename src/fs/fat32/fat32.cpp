@@ -160,6 +160,24 @@ static inline bool fat_cluster_valid(const FAT32Filesystem *fs, uint32_t cluster
     return cluster >= 2 && cluster < fs->cluster_count + 2;
 }
 
+static bool fat32_cache_load(FAT32Filesystem *fs, uint64_t sector)
+{
+    if (fs->fat_cache_valid && fs->fat_cache_sector == sector)
+        return true;
+    if (!fs->fat_cache_data) {
+        fs->fat_cache_data = static_cast<uint8_t *>(malloc(fs->bytes_per_sector));
+        if (!fs->fat_cache_data)
+            return false;
+    }
+    if (fs->dev->read_blocks(fs->dev, sector, 1, fs->fat_cache_data) != 1) {
+        fs->fat_cache_valid = false;
+        return false;
+    }
+    fs->fat_cache_sector = sector;
+    fs->fat_cache_valid = true;
+    return true;
+}
+
 static int fat32_read_entry(FAT32Filesystem *fs, uint32_t cluster, uint32_t *value)
 {
     if (!fs || !fs->dev || !value || !fat_cluster_valid(fs, cluster))
@@ -168,19 +186,10 @@ static int fat32_read_entry(FAT32Filesystem *fs, uint32_t cluster, uint32_t *val
     const uint32_t fat_offset = cluster * 4;
     const uint64_t fat_sector = fs->reserved_sectors + (fat_offset / fs->bytes_per_sector);
     const uint32_t entry_offset = fat_offset % fs->bytes_per_sector;
-
-    uint8_t *sector_buf = static_cast<uint8_t *>(malloc(fs->bytes_per_sector));
-    if (!sector_buf)
-        return -ENOMEM;
-
-    int result = 0;
-    if (fs->dev->read_blocks(fs->dev, fat_sector, 1, sector_buf) != 1) {
-        result = -EIO;
-    } else {
-        *value = (*reinterpret_cast<uint32_t *>(sector_buf + entry_offset)) & 0x0FFFFFFF;
-    }
-    free(sector_buf);
-    return result;
+    if (!fat32_cache_load(fs, fat_sector))
+        return -EIO;
+    *value = (*reinterpret_cast<uint32_t *>(fs->fat_cache_data + entry_offset)) & 0x0FFFFFFF;
+    return 0;
 }
 
 static uint32_t fat_next_cluster(FAT32Filesystem *fs, uint32_t cluster)
@@ -264,21 +273,38 @@ static int fat32_write_entry_checked(FAT32Filesystem *fs, uint32_t cluster, uint
         return -EIO;
 
     const uint32_t fat_offset = cluster * 4;
-    const uint32_t sector_offset = fat_offset % fs->bytes_per_sector;
-    uint8_t *sector_buf = static_cast<uint8_t *>(malloc(fs->bytes_per_sector));
-    if (!sector_buf)
-        return -ENOMEM;
+    const uint64_t first_sector = fs->reserved_sectors + (fat_offset / fs->bytes_per_sector);
+    const uint32_t entry_offset = fat_offset % fs->bytes_per_sector;
+    if (!fat32_cache_load(fs, first_sector))
+        return -EIO;
+    uint32_t *cached_entry = reinterpret_cast<uint32_t *>(fs->fat_cache_data + entry_offset);
+    *cached_entry = (*cached_entry & 0xF0000000) | (value & 0x0FFFFFFF);
 
+    uint8_t *sector_buf = nullptr;
     int result = 0;
     for (uint32_t fat_num = 0; fat_num < fs->fat_count; fat_num++) {
         const uint64_t sector =
             fs->reserved_sectors + (fat_num * fs->sectors_per_fat) + (fat_offset / fs->bytes_per_sector);
+        if (fat_num == 0) {
+            if (fs->dev->write_blocks(fs->dev, sector, 1, fs->fat_cache_data) != 1) {
+                result = -EIO;
+                break;
+            }
+            continue;
+        }
+        if (!sector_buf) {
+            sector_buf = static_cast<uint8_t *>(malloc(fs->bytes_per_sector));
+            if (!sector_buf) {
+                result = -ENOMEM;
+                break;
+            }
+        }
         if (fs->dev->read_blocks(fs->dev, sector, 1, sector_buf) != 1) {
             result = -EIO;
             break;
         }
-        const uint32_t existing = *reinterpret_cast<uint32_t *>(sector_buf + sector_offset);
-        *reinterpret_cast<uint32_t *>(sector_buf + sector_offset) = (existing & 0xF0000000) | (value & 0x0FFFFFFF);
+        const uint32_t existing = *reinterpret_cast<uint32_t *>(sector_buf + entry_offset);
+        *reinterpret_cast<uint32_t *>(sector_buf + entry_offset) = (existing & 0xF0000000) | (value & 0x0FFFFFFF);
         if (fs->dev->write_blocks(fs->dev, sector, 1, sector_buf) != 1) {
             result = -EIO;
             break;
@@ -286,6 +312,8 @@ static int fat32_write_entry_checked(FAT32Filesystem *fs, uint32_t cluster, uint
     }
 
     free(sector_buf);
+    if (result != 0)
+        fs->fat_cache_valid = false;
     return result;
 }
 
@@ -1501,7 +1529,6 @@ static int64_t fat32_vfs_write(VNode *node, const void *buf, uint64_t size, uint
     FAT32Filesystem *fs = node_data->fs;
     if (!fs || size == 0)
         return 0;
-
     spinlock_acquire(&fs->lock);
     node_data->read_cluster_index = UINT64_MAX;
     node_data->read_cluster = 0;
@@ -1658,6 +1685,12 @@ static int fat32_vfs_unlink(VNode *dir, const char *name);
 static int fat32_vfs_rename(VNode *old_dir, const char *old_name, VNode *new_dir, const char *new_name);
 
 } // namespace
+
+void fat32_cache_invalidate(FAT32Filesystem *fs)
+{
+    if (fs)
+        fs->fat_cache_valid = false;
+}
 
 VNodeOps fat32_file_ops = {.read = fat32_vfs_read,
                            .write = fat32_vfs_write,

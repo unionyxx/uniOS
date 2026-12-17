@@ -21,6 +21,12 @@ struct FAT32Filesystem
     // sector; the sector is rewritten lazily on sync instead of on every
     // cluster allocation/free.
     bool fsinfo_dirty;
+    // One write-through FAT sector, avoiding a device read for every entry in
+    // a sequential allocation or cluster-chain walk. Any failed write forces
+    // the next lookup to reload from disk.
+    uint64_t fat_cache_sector;
+    uint8_t *fat_cache_data;
+    bool fat_cache_valid;
     // Serializes every FAT/directory mutation (and the read-modify-write
     // walks behind them). Zero-initialized mounts are valid: {0} ==
     // SPINLOCK_INIT.
@@ -34,6 +40,8 @@ bool fat32_parse_boot_sector(const uint8_t *boot_sector, FAT32Filesystem *fs_out
 bool fat32_name_requires_lfn(const char *name);
 void fat32_format_short_name(const char *name, uint32_t suffix, uint8_t out[11]);
 bool fat32_init(BlockDevice *dev, FAT32Filesystem *fs_out);
+// Test/debug hook for corruption injected directly through the block device.
+void fat32_cache_invalidate(FAT32Filesystem *fs);
 
 VNode *fat32_get_root(FAT32Filesystem *fs);
 

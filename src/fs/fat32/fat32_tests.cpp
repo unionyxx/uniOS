@@ -584,6 +584,7 @@ KTEST(fat32_truncate_grow_failures_roll_back)
         for (uint32_t cluster = 5; cluster <= 28; cluster++)
             set_fat_entry(disk, copy, cluster, 0x0FFFFFFF);
     }
+    fat32_cache_invalidate(&fs);
     KTEST_EXPECT_EQ(file->ops->truncate(file, 3 * 4096), -ENOSPC);
     KTEST_EXPECT_EQ(file->size, 1u);
     KTEST_EXPECT_EQ(file->inode_id, 3u);
@@ -721,22 +722,26 @@ KTEST(fat32_truncate_rejects_corrupt_chains_without_mutation)
 
     for (uint32_t copy = 0; copy < 2; copy++)
         set_fat_entry(disk, copy, 3, 3); // self-cycle
+    fat32_cache_invalidate(&fs);
     KTEST_EXPECT_EQ(file->ops->truncate(file, 4096), -EIO);
     KTEST_EXPECT_EQ(file->size, 8192u);
 
     for (uint32_t copy = 0; copy < 2; copy++)
         set_fat_entry(disk, copy, 3, 0); // free link in the middle of a file
+    fat32_cache_invalidate(&fs);
     KTEST_EXPECT_EQ(file->ops->truncate(file, 0), -EIO);
     KTEST_EXPECT_EQ(file->size, 8192u);
 
     for (uint32_t copy = 0; copy < 2; copy++)
         set_fat_entry(disk, copy, 3, 0x0FFFFFFF); // EOF before the old size
+    fat32_cache_invalidate(&fs);
     KTEST_EXPECT_EQ(file->ops->truncate(file, 4096), -EIO);
     KTEST_EXPECT_EQ(file->size, 8192u);
     KTEST_EXPECT(fat_entry(disk, 0, 4) >= 0x0FFFFFF8u); // not freed on rejection
 
     for (uint32_t copy = 0; copy < 2; copy++)
         set_fat_entry(disk, copy, 3, 4);
+    fat32_cache_invalidate(&fs);
     KTEST_EXPECT_EQ(file->ops->truncate(file, 0), 0);
     KTEST_EXPECT_EQ(file->size, 0u);
 
@@ -834,9 +839,9 @@ KTEST(fat32_sequential_reads_reuse_cluster_cursor)
     KTEST_EXPECT_EQ(file->ops->read(file, readback, 4096, 0, nullptr), 4096);
     KTEST_EXPECT(kstring::memcmp(readback, pattern, 4096) == 0);
 
-    // The second page needs one FAT-link read plus its data cluster. On the
-    // third page the old path walks two links from the first cluster, while
-    // the cursor still needs only the next link.
+    // The first link lookup loads its FAT sector and the data block. Later
+    // links in the same sector are cache hits and need only the data block.
+    fat32_cache_invalidate(&fs);
     uint64_t reads_before = disk->reads;
     KTEST_EXPECT_EQ(file->ops->read(file, readback, 4096, 4096, nullptr), 4096);
     KTEST_EXPECT_EQ(disk->reads, reads_before + 9);
@@ -844,7 +849,7 @@ KTEST(fat32_sequential_reads_reuse_cluster_cursor)
 
     reads_before = disk->reads;
     KTEST_EXPECT_EQ(file->ops->read(file, readback, 4096, 8192, nullptr), 4096);
-    KTEST_EXPECT_EQ(disk->reads, reads_before + 9);
+    KTEST_EXPECT_EQ(disk->reads, reads_before + 8);
     KTEST_EXPECT(kstring::memcmp(readback, pattern + 8192, 4096) == 0);
 
     // A backward seek resets the cursor without changing the data contract.
