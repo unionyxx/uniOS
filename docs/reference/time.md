@@ -15,6 +15,14 @@ local = UTC + tz_offset      (display zone, SYS_SET_TIMEZONE)
 
 `nanosleep` rounds each remaining interval up to the scheduler's millisecond sleep. A deliverable signal that arrives before the requested duration returns `EINTR` and fills `rem` from the monotonic clock; `nanosleep` and `pause` are never restarted by `SA_RESTART`. `pause` sleeps in bounded slices until a deliverable signal is pending and otherwise has no timeout.
 
+## Broken-down time in libc
+
+libc converts between `time_t` and calendar fields: `time`, `gmtime_r`, `localtime_r`, `mktime`, `timegm`, `asctime`, `ctime`, `difftime` and `strftime` (`src/usr/libc/time_tm.c`). The arithmetic is the civil-time code shared with the kernel in `uapi/timeutil.h`. Out-of-range fields normalize, and `mktime` resolves a local time through the zone's standard and daylight offsets, using the caller's `tm_isdst` to choose inside the overlapping hour.
+
+`tzset` chooses the zone. With `TZ` set it parses the POSIX form: a standard name and optional offset, an optional daylight name, and optional transition rules in the `Mmonth.week.weekday`, `Jn` or `n` forms with an optional `/time`. A daylight name without rules means the US rules, a bare name means UTC, and anything invalid falls back to UTC. Offsets follow POSIX and are the time added to local time to get UTC, so `EST5` is five hours west. Without `TZ` the zone comes from the system's `tz_rule`, `tz_std_offset` and `tz_city` settings (see [Runtime configuration](config.md)), the same settings that drive the kernel's display zone. `timezone`, `daylight` and `tzname` describe the chosen zone.
+
+The zone is process-wide state that `tzset` re-reads. Names are English, `struct tm` carries `tm_gmtoff` and `tm_zone`, and the functions without `_r` share one buffer.
+
 ## NTP sync
 
 The SNTP client lives in libc (`src/usr/libc/ntp.c`): resolve the server, send a 48-byte mode-3 request to UDP/123, validate the reply (server mode, stratum 1-15, originate timestamp echoes a per-attempt nonce so stale packets in the single-slot UDP receive buffer cannot pass), and take the server's transmit timestamp plus half the measured round-trip time. Three attempts, two seconds each. `ntp_sync` feeds the result to `SYS_SET_TIME`, which accepts epochs in 2000..2100 only.

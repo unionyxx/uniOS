@@ -322,6 +322,7 @@ libc = static_library(
     'src/usr/libc/pthread.c',
     'src/usr/libc/time.c',
     'src/usr/libc/time_posix.c',
+    'src/usr/libc/time_tm.c',
     'src/usr/libc/ntp.c',
   ],
   include_directories : user_inc,

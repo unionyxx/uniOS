@@ -3394,6 +3394,209 @@ static bool scenario_process_times(void)
     return true;
 }
 
+// Broken-down time, the local zone and strftime, against known instants.
+static bool scenario_civil_time(void)
+{
+    bool ok = true;
+    struct tm tm;
+    time_t when = 0;
+    gmtime_r(&when, &tm);
+    if (tm.tm_year != 70 || tm.tm_mon != 0 || tm.tm_mday != 1 || tm.tm_hour != 0 || tm.tm_min != 0 || tm.tm_sec != 0 ||
+        tm.tm_wday != 4 || tm.tm_yday != 0 || tm.tm_isdst != 0 || tm.tm_gmtoff != 0 || strcmp(tm.tm_zone, "UTC") != 0) {
+        LOG_ERROR(LOG_SCOPE, "scenario time: gmtime of the epoch is %d-%d-%d %d:%d:%d wday %d yday %d %s", tm.tm_year,
+                  tm.tm_mon, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec, tm.tm_wday, tm.tm_yday, tm.tm_zone);
+        ok = false;
+    }
+
+    // The leap day of 2000, a Tuesday.
+    when = 951782400;
+    gmtime_r(&when, &tm);
+    if (tm.tm_year != 100 || tm.tm_mon != 1 || tm.tm_mday != 29 || tm.tm_wday != 2 || tm.tm_yday != 59) {
+        LOG_ERROR(LOG_SCOPE, "scenario time: 2000-02-29 came out as %d-%d-%d wday %d yday %d", tm.tm_year, tm.tm_mon,
+                  tm.tm_mday, tm.tm_wday, tm.tm_yday);
+        ok = false;
+    }
+
+    // Formatting, with a zone offset of one hour.
+    tm.tm_hour = 1;
+    tm.tm_min = 2;
+    tm.tm_sec = 3;
+    tm.tm_gmtoff = 3600;
+    tm.tm_zone = "CET";
+    static const struct
+    {
+        const char *format;
+        const char *want;
+    } formats[] = {
+        {"%Y-%m-%d %H:%M:%S", "2000-02-29 01:02:03"},
+        {"%A %B %e", "Tuesday February 29"},
+        {"%a %b %d %C %y %j %u %w", "Tue Feb 29 20 00 060 2 2"},
+        {"%s", "951782523"},
+        {"%D|%F|%T|%R|%r|%I:%M %p", "02/29/00|2000-02-29|01:02:03|01:02|01:02:03 AM|01:02 AM"},
+        {"%V %G %g %U %W", "09 2000 00 09 09"},
+        {"%z %Z %% %n%t %Q", "+0100 CET % \n\t %Q"},
+    };
+    for (size_t i = 0; i < sizeof(formats) / sizeof(formats[0]); i++) {
+        char text[64];
+        const size_t length = strftime(text, sizeof(text), formats[i].format, &tm);
+        if (length != strlen(formats[i].want) || strcmp(text, formats[i].want) != 0) {
+            LOG_ERROR(LOG_SCOPE, "scenario time: strftime %s gave [%s] not [%s]", formats[i].format, text,
+                      formats[i].want);
+            ok = false;
+        }
+    }
+
+    // ISO week years turn over around New Year: Friday 2021-01-01 is week 53
+    // of 2020 and Monday 2019-12-30 is week 1 of 2020.
+    memset(&tm, 0, sizeof(tm));
+    tm.tm_year = 121;
+    tm.tm_mday = 1;
+    tm.tm_yday = 0;
+    tm.tm_wday = 5;
+    char text[64];
+    strftime(text, sizeof(text), "%G-W%V-%u", &tm);
+    if (strcmp(text, "2020-W53-5") != 0) {
+        LOG_ERROR(LOG_SCOPE, "scenario time: 2021-01-01 is ISO %s", text);
+        ok = false;
+    }
+    tm.tm_year = 119;
+    tm.tm_mon = 11;
+    tm.tm_mday = 30;
+    tm.tm_yday = 363;
+    tm.tm_wday = 1;
+    strftime(text, sizeof(text), "%G-W%V-%u", &tm);
+    when = timegm(&tm);
+    if (strcmp(text, "2020-W01-1") != 0 || strftime(text, 4, "%Y", &tm) != 0 ||
+        strcmp(asctime(gmtime(&when)), "Mon Dec 30 00:00:00 2019\n") != 0 || difftime(5, 2) != 3.0) {
+        LOG_ERROR(LOG_SCOPE, "scenario time: 2019-12-30 is ISO %s and asctime [%s]", text, asctime(gmtime(&when)));
+        ok = false;
+    }
+
+    // Out-of-range fields normalize.
+    memset(&tm, 0, sizeof(tm));
+    tm.tm_year = 99;
+    tm.tm_mon = 11;
+    tm.tm_mday = 31;
+    tm.tm_hour = 23;
+    tm.tm_min = 59;
+    tm.tm_sec = 70;
+    when = timegm(&tm);
+    // 23:59:70 on the last day of 1999 is ten seconds into 2000, a Saturday.
+    if (when != 946684810 || tm.tm_year != 100 || tm.tm_mon != 0 || tm.tm_mday != 1 || tm.tm_hour != 0 ||
+        tm.tm_min != 0 || tm.tm_sec != 10 || tm.tm_wday != 6) {
+        LOG_ERROR(LOG_SCOPE, "scenario time: normalization gave %lld and %d-%d-%d %d:%d:%d wday %d", (long long)when,
+                  tm.tm_year, tm.tm_mon, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec, tm.tm_wday);
+        ok = false;
+    }
+
+    // Zones from TZ: the local hour at noon UTC on 1 July and on 15 January,
+    // the offset in January, and the standard offset behind `timezone`.
+    struct tm noon;
+    memset(&noon, 0, sizeof(noon));
+    noon.tm_year = 126;
+    noon.tm_mon = 6;
+    noon.tm_mday = 1;
+    noon.tm_hour = 12;
+    const time_t july_noon = timegm(&noon);
+    noon.tm_mon = 0;
+    noon.tm_mday = 15;
+    const time_t january_noon = timegm(&noon);
+    static const struct
+    {
+        const char *tz;
+        int july_hour;
+        int january_hour;
+        int january_offset; // seconds east of UTC
+        int std_offset;     // seconds east of UTC
+    } zones[] = {
+        {"", 12, 12, 0, 0},
+        {"UTC", 12, 12, 0, 0},
+        {"X", 12, 12, 0, 0},
+        {"EST5", 7, 7, -18000, -18000},
+        {"JST-9", 21, 21, 32400, 32400},
+        {"CET-1:00", 13, 13, 3600, 3600},
+        {"<+0530>-5:30", 17, 17, 19800, 19800},
+        {"EST5EDT,M3.2.0,M11.1.0", 8, 7, -18000, -18000},
+        {"EST5EDT", 8, 7, -18000, -18000},
+        {"AEST-10AEDT,M10.1.0,M4.1.0/3", 22, 23, 39600, 36000},
+    };
+    for (size_t i = 0; i < sizeof(zones) / sizeof(zones[0]); i++) {
+        setenv("TZ", zones[i].tz, 1);
+        tzset();
+        struct tm july;
+        struct tm january;
+        localtime_r(&july_noon, &july);
+        localtime_r(&january_noon, &january);
+        if (july.tm_hour != zones[i].july_hour || january.tm_hour != zones[i].january_hour ||
+            january.tm_gmtoff != zones[i].january_offset || timezone != -zones[i].std_offset) {
+            LOG_ERROR(LOG_SCOPE, "scenario time: TZ=%s gave July %02d:%02d (%ld) January %02d:%02d (%ld), timezone %ld",
+                      zones[i].tz, july.tm_hour, july.tm_min, july.tm_gmtoff, january.tm_hour, january.tm_min,
+                      january.tm_gmtoff, timezone);
+            ok = false;
+        }
+        // mktime is the inverse, whichever way tm_isdst leans.
+        july.tm_isdst = -1;
+        january.tm_isdst = -1;
+        const time_t july_back = mktime(&july);
+        const time_t january_back = mktime(&january);
+        if (july_back != july_noon || january_back != january_noon) {
+            LOG_ERROR(LOG_SCOPE, "scenario time: mktime under TZ=%s gave %lld and %lld for %lld and %lld", zones[i].tz,
+                      (long long)july_back, (long long)january_back, (long long)july_noon, (long long)january_noon);
+            ok = false;
+        }
+    }
+
+    // The US transition itself: 02:00 standard time jumps to 03:00.
+    setenv("TZ", "EST5EDT,M3.2.0,M11.1.0", 1);
+    tzset();
+    memset(&tm, 0, sizeof(tm));
+    tm.tm_year = 126;
+    tm.tm_mon = 2;
+    tm.tm_mday = 8;
+    tm.tm_hour = 6;
+    tm.tm_min = 59;
+    tm.tm_sec = 59;
+    when = timegm(&tm);
+    struct tm before;
+    struct tm after;
+    localtime_r(&when, &before);
+    when += 1;
+    localtime_r(&when, &after);
+    if (before.tm_hour != 1 || before.tm_isdst != 0 || strcmp(before.tm_zone, "EST") != 0 || after.tm_hour != 3 ||
+        after.tm_isdst != 1 || strcmp(after.tm_zone, "EDT") != 0 || after.tm_gmtoff - before.tm_gmtoff != 3600) {
+        LOG_ERROR(LOG_SCOPE, "scenario time: the spring transition gave %02d %s and %02d %s", before.tm_hour,
+                  before.tm_zone, after.tm_hour, after.tm_zone);
+        ok = false;
+    }
+    // A wrong daylight hint still finds the real instant.
+    memset(&tm, 0, sizeof(tm));
+    tm.tm_year = 126;
+    tm.tm_mon = 0;
+    tm.tm_mday = 15;
+    tm.tm_hour = 7;
+    tm.tm_isdst = 1;
+    when = mktime(&tm);
+    if (when != january_noon || tm.tm_isdst != 0) {
+        LOG_ERROR(LOG_SCOPE, "scenario time: mktime with a wrong hint gave %lld isdst %d", (long long)when,
+                  tm.tm_isdst);
+        ok = false;
+    }
+
+    // Without TZ the settings choose the zone. Whatever they are, the
+    // abbreviations exist and standard time is a whole number of minutes.
+    unsetenv("TZ");
+    tzset();
+    localtime_r(&january_noon, &tm);
+    const long standard = tm.tm_gmtoff - (tm.tm_isdst ? 3600 : 0);
+    if (tzname[0][0] == '\0' || tzname[1][0] == '\0' || standard % 60 != 0 || standard != -timezone ||
+        (daylight == 0) != (tzname[0] == tzname[1])) {
+        LOG_ERROR(LOG_SCOPE, "scenario time: the system zone is %s/%s offset %ld daylight %d", tzname[0], tzname[1],
+                  tm.tm_gmtoff, daylight);
+        ok = false;
+    }
+    return ok;
+}
+
 static bool scenario_time(void)
 {
     if (!scenario_process_times())
@@ -3483,7 +3686,7 @@ static bool scenario_time(void)
                   g_time_signal_count);
         return false;
     }
-    return scenario_itimer();
+    return scenario_itimer() && scenario_civil_time();
 }
 
 /* ---- pty: master/slave streams and the line discipline. ----------------- */
