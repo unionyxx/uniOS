@@ -31,7 +31,7 @@ extern "C" void fork_ret();
 extern uint64_t gui_get_wm_pid();
 extern uint64_t gui_get_focus_pid();
 
-static Spinlock g_sched_lock = SPINLOCK_INIT;
+Spinlock g_sched_lock = SPINLOCK_INIT;
 // Current task is per-core state, reached through this core's PerCpu block.
 static Process *current_proc()
 {
@@ -3043,6 +3043,11 @@ void scheduler_sleep(uint64_t ticks)
     if (!scheduler_signal_pending(current_proc())) {
         sleep_queue_push(current_proc(), ticks);
         scheduler_schedule_internal();
+    } else {
+        // The scheduled path releases g_sched_lock after the context switch.
+        // A signal that was already pending skips that path, so it must drop
+        // the lock explicitly or fatal-signal exit will recursively wait on it.
+        spinlock_release(&g_sched_lock);
     }
     interrupts_restore(flags);
 }

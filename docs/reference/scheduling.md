@@ -8,7 +8,7 @@ The scheduler (`src/kernel/sched/scheduler.cpp`) is a preemptive, priority-based
 - Time slices: priority 0 gets 5 ticks, priority 1 gets 20, priority 2 gets 50 (tick = 1 ms at the 1000 Hz timer).
 - A task that exhausts its slice is demoted one level (max 2) and its slice resets. Waking from sleep boosts priority one level.
 - Interactive boost: the window manager and the focused window's process are held at priority 0.
-- Big lock: `g_sched_lock` guards runqueues, the sleep queue, wait queues, and the process list. It is always taken with interrupts disabled. Leaf locks (PMM, heap, VMA, fd, pipe, futex, epoll) may nest under it but may only re-enter the scheduler through `scheduler_wait(queue, &leaf)`, which releases the leaf lock before switching. After a context switch, the scheduler lock is released on the target task's behalf.
+- Big lock: `g_sched_lock` guards runqueues, the sleep queue, wait queues, and the process list. It is always taken with interrupts disabled. Leaf locks (PMM, heap, VMA, fd, pipe, futex, epoll) may nest under it but may only re-enter the scheduler through `scheduler_wait(queue, &leaf)`, which releases the leaf lock before switching. After a context switch, the scheduler lock is released on the target task's behalf. `scheduler_sleep()` also releases it explicitly when an already-pending signal skips the context-switch path.
 
 ## Preemption and Ticks
 

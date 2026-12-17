@@ -2,11 +2,44 @@
 #include <kernel/ktest.h>
 #include <kernel/process.h>
 #include <kernel/scheduler.h>
+#include <kernel/sync/spinlock.h>
 #include <kernel/time/timer.h>
+
+extern Spinlock g_sched_lock;
 
 KTEST(sched_ready_queue_state_guards)
 {
     KTEST_EXPECT(scheduler_ready_queue_self_test());
+}
+
+KTEST(sched_sleep_with_pending_signal_releases_big_lock)
+{
+    Process *current = process_get_current();
+    KTEST_EXPECT(current != nullptr);
+    if (!current)
+        return;
+
+    const uint64_t saved_pending = __atomic_load_n(&current->signals.pending, __ATOMIC_ACQUIRE);
+    const uint64_t saved_blocked = __atomic_load_n(&current->signals.blocked, __ATOMIC_ACQUIRE);
+    const uint32_t saved_preempt = current->preempt_count;
+    const uint64_t sigusr1 = 1ULL << SIGUSR1;
+    __atomic_and_fetch(&current->signals.blocked, ~sigusr1, __ATOMIC_RELEASE);
+    __atomic_or_fetch(&current->signals.pending, sigusr1, __ATOMIC_RELEASE);
+
+    scheduler_sleep(1);
+
+    // Ktests run before SMP bring-up, so a held lock here can only be the one
+    // this thread just acquired. Release it after recording the failure to
+    // keep the rest of the suite from cascading into a deadlock.
+    const bool lock_held = spinlock_is_locked(&g_sched_lock);
+    const uint32_t after_preempt = current->preempt_count;
+    if (lock_held)
+        spinlock_release(&g_sched_lock);
+    __atomic_store_n(&current->signals.pending, saved_pending, __ATOMIC_RELEASE);
+    __atomic_store_n(&current->signals.blocked, saved_blocked, __ATOMIC_RELEASE);
+
+    KTEST_EXPECT(!lock_held);
+    KTEST_EXPECT_EQ(after_preempt, saved_preempt);
 }
 
 namespace {
