@@ -16,7 +16,7 @@ You can also use `source` to run a script within the current shell context:
 source diagnostics.sh
 ```
 
-Lines starting with `#` are treated as comments. External programs are launched by name (resolved to `/bin/<name>.elf`) or by path; there is no separate `exec` builtin. There is no command substitution — command output cannot be captured into variables.
+Lines starting with `#` are treated as comments. External programs are launched through `execvp` by `PATH` or by explicit path; there is no separate `exec` builtin. There is no command substitution — command output cannot be captured into variables.
 
 ## Variables
 
@@ -91,7 +91,7 @@ expr 2 + 3
 
 ## Pipes
 
-Pipeable commands can be chained with `|` (4 KiB pipe buffers):
+Pipeable commands can be chained with `|` (64 KiB pipe buffers):
 
 ```sh
 cat /etc/shell.rc | grep set | wc
@@ -120,4 +120,4 @@ The shell includes built-in support for:
 - **Loop Iterations**: Safety cap at 10,000 iterations per script run.
 - **Nesting**: Max 16 levels of nested blocks.
 - **History**: Last 32 commands.
-- **Pipe Buffers**: 4 KiB per pipe stage; pipelines up to 10 stages.
+- **Pipe Buffers**: 64 KiB per pipe stage; pipelines up to 10 stages.

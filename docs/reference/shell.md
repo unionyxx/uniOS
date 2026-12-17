@@ -4,7 +4,7 @@ The shell (`/bin/shell.elf`, `src/usr/shell/`) is a line-oriented command interp
 
 ## Starting Programs
 
-External programs are resolved as `/bin/<name>.elf` (falling back to `/bin/<name>`) or run by path. There is no separate `exec` builtin. See [Shell scripting](scripting.md) for variables, conditionals, and loops.
+External programs run through libc `execvp`, using `PATH` (default `/bin:/usr/bin`) or an explicit path. Every public app is staged under both `/bin/<name>.elf` and `/bin/<name>`; the image deduplicates their contents. There is no separate `exec` builtin. See [Shell scripting](scripting.md) for variables, conditionals, and loops.
 
 ## Builtins
 
@@ -20,7 +20,7 @@ External programs are resolved as `/bin/<name>.elf` (falling back to `/bin/<name
 
 ## Pipelines and Redirection
 
-- Pipelines: up to 10 stages joined with `|`, each junction a real kernel pipe (4 KiB). Stages run as forked children with `dup2`'d ends in one process group; external stages exec directly in that child, and the parent waits through the process-group selector.
+- Pipelines: up to 10 stages joined with `|`, each junction a real kernel pipe (64 KiB). Stages run as forked children with `dup2`'d ends in one process group; external stages exec directly in that child, and the parent waits through the process-group selector.
 - Pipeable builtins include `cat`, `wc`, `head`, `tail`, `grep`, `sort`, `uniq`, `rev`, `tac`, `nl`, `tr`.
 - Redirection: `<`, `>`, `>>` via `dup2` with backup descriptors.
 - Exit codes: builtin failure 1, unknown command 127, failed external launch 126, otherwise the child's status. `$?` exposes the last status and the prompt marker reflects it.
@@ -53,5 +53,5 @@ fg %1
 
 - Environment: init supplies `HOME=/Users/root`, `USER=root`, and `SHELL=/bin/shell.elf`; this changes the session identity strings, not the process UID.
 - Prompt: `$USER@unios <cwd> $`, normally `root@unios <cwd> $` (or `!` when the last command failed).
-- Initial cwd: `$HOME`; bare `cd` also changes to `$HOME`.
+- Initial cwd: `$HOME`, established with `chdir`. Every successful `cd` updates the kernel cwd, the prompt, and `$PWD`; builtin `pwd` and native `/bin/pwd` therefore agree.
 - Startup: sources `/etc/shell.rc`, falling back to `/data/shell.rc`.

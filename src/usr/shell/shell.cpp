@@ -232,27 +232,12 @@ static bool try_exec_external(const char *trimmed_cmd, bool background)
         return false;
     const char *name = argv[0];
 
-    char resolved[256];
-    if (strchr(name, '/')) {
-        shell_resolve_path(name, resolved);
-    } else {
-        // Programs ship as /bin/<name>.elf; a plain /bin/<name> is also found.
-        snprintf(resolved, sizeof(resolved), "/bin/%s.elf", name);
-        if (!shell_path_exists(resolved, nullptr)) {
-            snprintf(resolved, sizeof(resolved), "/bin/%s", name);
-        }
-    }
-
-    bool is_dir = false;
-    if (!shell_path_exists(resolved, &is_dir) || is_dir)
-        return false;
-
     // Pipeline stages are already children in the job's process group. Exec
     // directly instead of creating a second child with a different group.
     if (g_pipeline_child) {
         shell_restore_job_signals();
-        execv(resolved, argv);
-        printf("%s: %s\n", resolved, strerror(errno));
+        execvp(name, argv);
+        printf("%s: %s\n", name, strerror(errno));
         exit(errno == ENOENT ? 127 : 126);
     }
 
@@ -260,8 +245,8 @@ static bool try_exec_external(const char *trimmed_cmd, bool background)
     if (pid == 0) {
         (void)setpgid(0, 0);
         shell_restore_job_signals();
-        execv(resolved, argv);
-        printf("%s: %s\n", resolved, strerror(errno));
+        execvp(name, argv);
+        printf("%s: %s\n", name, strerror(errno));
         exit(errno == ENOENT ? 127 : 126);
     }
     if (pid < 0) {
@@ -997,6 +982,15 @@ extern "C" int main(int argc, char **argv)
     (void)argc;
     (void)argv;
     shell_init_state(&g_shell_state);
+    const char *home = getenv("HOME");
+    if (home && home[0] && chdir(home) != 0 && chdir("/Users/root") != 0)
+        (void)chdir("/");
+    if (!getcwd(g_shell_state.cwd, sizeof(g_shell_state.cwd))) {
+        (void)chdir("/");
+        strncpy(g_shell_state.cwd, "/", sizeof(g_shell_state.cwd) - 1);
+        g_shell_state.cwd[sizeof(g_shell_state.cwd) - 1] = '\0';
+    }
+    (void)setenv("PWD", g_shell_state.cwd, 1);
     textedit_init(&cmd_edit, cmd_buffer, sizeof(cmd_buffer));
 
     struct sigaction ignore = {};

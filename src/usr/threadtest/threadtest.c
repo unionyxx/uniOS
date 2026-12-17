@@ -4443,8 +4443,8 @@ static bool pty_write_exact(int fd, const void *data, size_t size)
     return true;
 }
 
-static bool pty_send_line(int fd, const char *line, uint32_t settle_ms, char *transcript, size_t *transcript_len,
-                          bool *output)
+static bool pty_send_line(int fd, const char *line, uint32_t settle_ms, char *transcript, size_t transcript_capacity,
+                          size_t *transcript_len, bool *output)
 {
     const size_t length = strlen(line);
     if (!pty_write_exact(fd, line, length)) {
@@ -4457,7 +4457,7 @@ static bool pty_send_line(int fd, const char *line, uint32_t settle_ms, char *tr
         const int got = read(fd, buf, sizeof(buf));
         if (got > 0) {
             *output = true;
-            if (*transcript_len + (size_t)got < 262144) {
+            if (*transcript_len + (size_t)got < transcript_capacity) {
                 memcpy(transcript + *transcript_len, buf, (size_t)got);
                 *transcript_len += (size_t)got;
             }
@@ -4506,7 +4506,8 @@ static bool scenario_dash_job_control(void)
     }
     close(slave);
     slave = -1;
-#define SEND_DASH_LINE(line, delay) pty_send_line(master, line, delay, transcript, &transcript_len, &output)
+#define SEND_DASH_LINE(line, delay)                                                                                    \
+    pty_send_line(master, line, delay, transcript, sizeof(transcript), &transcript_len, &output)
     if (!SEND_DASH_LINE("/bin/jobtest.elf stop 0 &\n", 150) || !SEND_DASH_LINE("jobs\n", 50) ||
         !SEND_DASH_LINE("bg %1\n", 150) || !SEND_DASH_LINE("/bin/jobtest.elf sleep 300 &\n", 75) ||
         !SEND_DASH_LINE("jobs\n", 50) || !SEND_DASH_LINE("fg %2\n", 500) || !SEND_DASH_LINE("jobs\n", 50) ||
@@ -6419,10 +6420,13 @@ static bool scenario_terminal(void)
     }
     close(slave);
     slave = -1;
-#define SEND_LINE(line, delay) pty_send_line(master, line, delay, transcript, &transcript_len, &output)
-    if (!SEND_LINE("/bin/jobtest.elf sleep 500 &\n", 50) || !SEND_LINE("/bin/jobtest.elf stop 0 &\n", 50) ||
-        !SEND_LINE("jobs\n", 20) || !SEND_LINE("bg %2\n", 50) || !SEND_LINE("/bin/jobtest.elf stop 0 &\n", 50) ||
-        !SEND_LINE("jobs\n", 20) || !SEND_LINE("fg %3\n", 100) ||
+#define SEND_LINE(line, delay)                                                                                         \
+    pty_send_line(master, line, delay, transcript, sizeof(transcript), &transcript_len, &output)
+    if (!SEND_LINE("cd /tmp\n", 20) || !SEND_LINE("pwd\n", 20) || !SEND_LINE("/bin/pwd\n", 20) ||
+        !SEND_LINE("dash -c 'echo path-ok'\n", 50) || !SEND_LINE("cd /\n", 20) ||
+        !SEND_LINE("/bin/jobtest.elf sleep 500 &\n", 50) || !SEND_LINE("/bin/jobtest.elf stop 0 &\n", 50) ||
+        !SEND_LINE("jobs\n", 20) || !SEND_LINE("bg %4\n", 50) || !SEND_LINE("/bin/jobtest.elf stop 0 &\n", 50) ||
+        !SEND_LINE("jobs\n", 20) || !SEND_LINE("fg %5\n", 100) ||
         !SEND_LINE("/bin/jobtest.elf sleep 50 | cat &\n", 50) || !SEND_LINE("sleep 700\n", 750) ||
         !SEND_LINE("jobs\n", 50) || !SEND_LINE("exit\n", 0))
         goto out;
@@ -6467,7 +6471,8 @@ static bool scenario_terminal(void)
     const bool jobs_ok = strstr(transcript, "Running") != NULL && strstr(transcript, "Stopped") != NULL &&
                          strstr(transcript, "Done(0) /bin/jobtest.elf sleep 500") != NULL &&
                          strstr(transcript, "Done(0) /bin/jobtest.elf sleep 50 | cat") != NULL &&
-                         strstr(transcript, "Done(126)") == NULL;
+                         strstr(transcript, "Done(126)") == NULL && strstr(transcript, "\n/tmp\r\n") != NULL &&
+                         strstr(transcript, "\npath-ok\r\n") != NULL;
     ok = hung_up && output && jobs_ok && reaped && WIFEXITED(status) && WEXITSTATUS(status) == 0;
 
 out:
@@ -6482,8 +6487,27 @@ out:
     if (!ok) {
         LOG_ERROR(LOG_SCOPE, "scenario terminal: output=%d hangup=%d reaped=%d status=%x read_error=%d bytes=%u",
                   output, hung_up, reaped, status, terminal_read_error, (unsigned int)transcript_len);
-        const char *tail = transcript_len > 1500 ? transcript + transcript_len - 1500 : transcript;
-        LOG_ERROR(LOG_SCOPE, "scenario terminal transcript tail: %s", tail);
+        static char plain[8192];
+        size_t plain_len = 0;
+        for (size_t i = 0; i < transcript_len && plain_len + 1 < sizeof(plain);) {
+            if (transcript[i] == '\r') {
+                while (i < transcript_len && transcript[i] != '\n')
+                    i++;
+                continue;
+            }
+            if (transcript[i] == '\x1b') {
+                i++;
+                while (i < transcript_len && !((transcript[i] >= 'A' && transcript[i] <= 'Z') ||
+                                               (transcript[i] >= 'a' && transcript[i] <= 'z')))
+                    i++;
+                if (i < transcript_len)
+                    i++;
+                continue;
+            }
+            plain[plain_len++] = transcript[i++];
+        }
+        plain[plain_len] = '\0';
+        LOG_ERROR(LOG_SCOPE, "scenario terminal results: %s", plain);
     }
 
     int recycle_master = -1, recycle_slave = -1;

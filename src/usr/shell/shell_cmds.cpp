@@ -206,17 +206,17 @@ void cmd_cd(const char *path)
         if (!path || !path[0])
             path = "/Users/root";
     }
-    char resolved[256];
-    shell_resolve_path(path, resolved);
-
-    struct stat st;
-    if (stat(resolved, &st) < 0 || !S_ISDIR(st.st_mode)) {
-        printf("cd: no such directory: %s\n", path);
+    if (chdir(path) != 0) {
+        printf("cd: %s: %s\n", path, strerror(errno));
+        g_current_shell->last_exit_status = 1;
         return;
     }
-
-    strncpy(g_current_shell->cwd, resolved, 255);
-    g_current_shell->cwd[255] = '\0';
+    if (!getcwd(g_current_shell->cwd, sizeof(g_current_shell->cwd))) {
+        printf("cd: getcwd: %s\n", strerror(errno));
+        g_current_shell->last_exit_status = 1;
+        return;
+    }
+    (void)setenv("PWD", g_current_shell->cwd, 1);
 }
 
 void cmd_pwd()

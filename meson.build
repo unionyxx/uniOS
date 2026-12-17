@@ -590,6 +590,9 @@ stage_overlays = []
 
 foreach app_name, app_target : user_apps
   stage_overlays += ['--overlay', 'bin/@0@.elf'.format(app_name), app_target]
+  # PATH executables also have a conventional extensionless name. UNIFS
+  # deduplicates the contents, so both spellings cost one program in the image.
+  stage_overlays += ['--overlay', 'bin/@0@'.format(app_name), app_target]
 endforeach
 
 stage_overlays += [
@@ -599,6 +602,7 @@ stage_overlays += [
   '--overlay', 'usr/share/zlib/host-fixture.expected', zlib_port[4],
   '--overlay', 'usr/share/licenses/zlib/LICENSE', zlib_port[5],
   '--overlay', 'bin/dash.elf', dash_port[0],
+  '--overlay', 'bin/dash', dash_port[0],
   '--overlay', 'usr/share/licenses/dash/COPYING', dash_port[1],
   '--overlay', 'usr/share/dash/runtime.sh', dash_runtime_script,
   '--overlay', 'bin/coreutils', coreutils_program,

@@ -42,7 +42,7 @@ For real hardware, write `boot.img` to a USB drive as a raw disk image. The kern
 - Up to 256 entries of 80 bytes: NUL-terminated path (max 63 bytes), absolute data offset, size. Directories are entries whose path ends in `/`.
 - Entries are sorted for deterministic images; file data follows the table.
 
-The staged rootfs is the authored `rootfs/` plus build overlays: every app ELF as `/bin/<name>.elf` and the generated `/usr/share/wallpapers/default.uowp`. The image is mounted read-only at `/`; writes are shadowed into a volatile RAM overlay. See [Filesystems](filesystems.md).
+The staged rootfs is the authored `rootfs/` plus build overlays: every app ELF as `/bin/<name>.elf` and `/bin/<name>`, and the generated `/usr/share/wallpapers/default.uowp`. Both spellings share one content payload. The image is mounted read-only at `/`; writes are shadowed into a volatile RAM overlay. See [Filesystems](filesystems.md).
 
 ## ESP Boot Alone
 
