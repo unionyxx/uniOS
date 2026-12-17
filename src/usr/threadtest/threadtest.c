@@ -3044,18 +3044,37 @@ __attribute__((noinline)) static void burn_cpu_for_times(void)
         __asm__ volatile("");
 }
 
+static bool burn_cpu_until_times_advance(struct tms *initial, struct tms *after, clock_t *start, clock_t *after_tick)
+{
+    *start = times(initial);
+    if (*start < 0)
+        return false;
+    const clock_t initial_self = initial->tms_utime + initial->tms_stime;
+    do {
+        burn_cpu_for_times();
+        *after_tick = times(after);
+        if (*after_tick < *start)
+            return false;
+        const clock_t later_self = after->tms_utime + after->tms_stime;
+        if (later_self > initial_self)
+            return true;
+        // CPU accounting is timer-sampled. Allow ample samples without
+        // turning a broken clock into an unbounded test loop.
+    } while (*after_tick - *start < 250);
+    return false;
+}
+
 static bool scenario_process_times(void)
 {
     // This scenario owns another child lifecycle, independently of the job
     // tests' fixed-size SIGCHLD transcript.
     g_sigchld_count = 0;
     struct tms initial = {0}, after_self = {0}, after_child = {0};
-    const clock_t start = times(&initial);
-    burn_cpu_for_times();
-    const clock_t after = times(&after_self);
+    clock_t start = 0, after = 0;
+    const bool advanced = burn_cpu_until_times_advance(&initial, &after_self, &start, &after);
     const clock_t initial_self = initial.tms_utime + initial.tms_stime;
     const clock_t later_self = after_self.tms_utime + after_self.tms_stime;
-    if (start < 0 || after < start || later_self <= initial_self) {
+    if (!advanced) {
         LOG_ERROR(LOG_SCOPE, "scenario time: process CPU counters did not advance: %lld -> %lld",
                   (long long)initial_self, (long long)later_self);
         return false;
@@ -3063,8 +3082,9 @@ static bool scenario_process_times(void)
 
     const pid_t child = fork();
     if (child == 0) {
-        burn_cpu_for_times();
-        _exit(0);
+        struct tms child_initial = {0}, child_after = {0};
+        clock_t child_start = 0, child_after_tick = 0;
+        _exit(burn_cpu_until_times_advance(&child_initial, &child_after, &child_start, &child_after_tick) ? 0 : 1);
     }
     if (child < 0)
         return false;
