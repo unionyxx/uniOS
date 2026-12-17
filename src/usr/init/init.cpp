@@ -1,5 +1,9 @@
 #include <errno.h>
+#include <stddef.h>
 #include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 #include <uapi/gui.h>
 #include <uapi/syscalls.h>
@@ -22,6 +26,28 @@ struct RecoveryBackoff
 static RecoveryBackoff g_desktop_recovery;
 static RecoveryBackoff g_menubar_recovery;
 static RecoveryBackoff g_dock_recovery;
+
+static int acquire_init_singleton()
+{
+    const int fd = socket(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    if (fd < 0)
+        return -1;
+
+    // An abstract name exists only while its owner holds the socket. Unlike a
+    // pathname lock, it cannot go stale when init exits or is killed.
+    static constexpr char name[] = "unios.init";
+    sockaddr_un address = {};
+    address.sun_family = AF_UNIX;
+    memcpy(address.sun_path + 1, name, sizeof(name) - 1);
+    const socklen_t address_len = offsetof(sockaddr_un, sun_path) + 1 + sizeof(name) - 1;
+    if (bind(fd, reinterpret_cast<const sockaddr *>(&address), address_len) == 0)
+        return fd;
+
+    const int error = errno;
+    close(fd);
+    errno = error;
+    return -1;
+}
 
 static void recovery_note_attempt(RecoveryBackoff &recovery)
 {
@@ -134,6 +160,16 @@ extern "C" int main(int argc, char **argv)
     (void)argc;
     (void)argv;
 
+    const int singleton_fd = acquire_init_singleton();
+    if (singleton_fd < 0) {
+        if (errno == EADDRINUSE)
+            LOG_ERROR("init", "already running: %s", strerror(errno));
+        else
+            LOG_ERROR("init", "singleton socket failed: %s", strerror(errno));
+        return 1;
+    }
+    (void)singleton_fd;
+
     LOG_INFO("init", "starting userspace");
 
     // The environment every desktop process inherits. Anything the kernel
@@ -141,7 +177,7 @@ extern "C" int main(int argc, char **argv)
     setenv("PATH", "/bin:/usr/bin", 0);
     setenv("HOME", "/Users/root", 0);
     setenv("USER", "root", 0);
-    setenv("SHELL", "/bin/shell.elf", 0);
+    setenv("SHELL", "/bin/uosh", 0);
     setenv("TERM", "unios", 0);
 
     int wm_pid = -1;
