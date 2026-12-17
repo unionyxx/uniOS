@@ -5395,7 +5395,7 @@ static bool scenario_file_attributes(void)
     errno = 0;
     if (utimensat(AT_FDCWD, "/etc/passwd", NULL, 0) != -1 || errno != EROFS || chmod("/etc/passwd", 0644) != -1 ||
         errno != EROFS || utimensat(AT_FDCWD, ram_path, NULL, 0x4000) != -1 || errno != EINVAL ||
-        utimensat(5, ram_path, NULL, 0) != -1 || errno != ENOTSUP) {
+        utimensat(5, "attr-ram-test", NULL, 0) != -1 || errno != ENOTSUP) {
         LOG_ERROR(LOG_SCOPE, "scenario fattr: an image file or a bad argument was accepted (errno %d)", errno);
         ok = false;
     }

@@ -40,9 +40,10 @@ int lchown(const char *path, uid_t owner, gid_t group)
 
 int utimensat(int dirfd, const char *path, const struct timespec times[2], int flags)
 {
-    // Paths are always resolved from the working directory, and there are no
-    // symbolic links for AT_SYMLINK_NOFOLLOW to matter.
-    if (dirfd != AT_FDCWD) {
+    // Relative non-AT_FDCWD resolution is not implemented. An absolute path
+    // ignores dirfd as required, including when the caller passes an invalid
+    // descriptor for it.
+    if (dirfd != AT_FDCWD && (!path || path[0] != '/')) {
         errno = ENOTSUP;
         return -1;
     }
