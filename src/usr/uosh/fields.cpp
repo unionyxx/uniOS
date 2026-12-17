@@ -37,8 +37,11 @@ bool append_data(Builder &builder, const char *text, size_t length, bool start)
         builder.started = true;
     if (!reserve(builder, length))
         return false;
-    if (length)
+    if (length) {
+        if (!builder.data)
+            return false;
         memcpy(builder.data + builder.length, text, length);
+    }
     builder.length += length;
     builder.data[builder.length] = '\0';
     return true;
