@@ -7,6 +7,7 @@ extern "C" {
 #endif
 
 size_t strlen(const char *s);
+size_t strnlen(const char *s, size_t maxlen);
 char *strerror(int errnum);
 char *strcpy(char *dest, const char *src);
 char *strcat(char *dest, const char *src);

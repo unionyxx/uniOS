@@ -509,7 +509,8 @@ int vsnprintf(char *str, size_t size, const char *format, va_list ap)
             const char *text = va_arg(args, const char *);
             if (!text)
                 text = "(null)";
-            format_padded(&out, text, strlen(text), flags, width, precision);
+            const size_t text_length = precision >= 0 ? strnlen(text, (size_t)precision) : strlen(text);
+            format_padded(&out, text, text_length, flags, width, precision);
             continue;
         }
         if (specifier == 'c') {
@@ -532,6 +533,43 @@ int vsnprintf(char *str, size_t size, const char *format, va_list ap)
         if (specifier == 'p') {
             format_integer(&out, specifier, (uintptr_t)va_arg(args, void *), false, flags | FORMAT_ALT, width,
                            precision, false);
+            continue;
+        }
+        if (specifier == 'n') {
+            void *destination = va_arg(args, void *);
+            if (!destination) {
+                va_end(args);
+                return format_fail(&out, EINVAL);
+            }
+            switch (length) {
+                case LENGTH_HH:
+                    *(signed char *)destination = (signed char)out.written;
+                    break;
+                case LENGTH_H:
+                    *(short *)destination = (short)out.written;
+                    break;
+                case LENGTH_DEFAULT:
+                    *(int *)destination = (int)out.written;
+                    break;
+                case LENGTH_L:
+                    *(long *)destination = (long)out.written;
+                    break;
+                case LENGTH_LL:
+                    *(long long *)destination = (long long)out.written;
+                    break;
+                case LENGTH_J:
+                    *(intmax_t *)destination = (intmax_t)out.written;
+                    break;
+                case LENGTH_Z:
+                    *(size_t *)destination = out.written;
+                    break;
+                case LENGTH_T:
+                    *(ptrdiff_t *)destination = (ptrdiff_t)out.written;
+                    break;
+                default:
+                    va_end(args);
+                    return format_fail(&out, EINVAL);
+            }
             continue;
         }
         if (specifier == 'f' || specifier == 'F' || specifier == 'e' || specifier == 'E' || specifier == 'g' ||

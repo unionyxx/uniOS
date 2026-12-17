@@ -48,6 +48,7 @@ FILE *stdin = &g_stdin;
 FILE *stdout = &g_stdout;
 FILE *stderr = &g_stderr;
 static FILE *g_files = &g_stdin;
+static bool g_stdout_mode_initialized;
 
 static bool file_valid(FILE *file)
 {
@@ -120,6 +121,8 @@ static int file_flush_output(FILE *file)
 
 static int file_prepare_read(FILE *file)
 {
+    if (file == &g_stdin && (file->flags & (FILE_UNBUFFERED | FILE_LINE_BUFFERED)) == 0 && isatty(file->fd))
+        file->flags |= FILE_LINE_BUFFERED;
     if (!file_valid(file) || (file->flags & FILE_READ) == 0) {
         errno = EBADF;
         return -1;
@@ -132,17 +135,25 @@ static int file_prepare_read(FILE *file)
     }
     file->flags &= ~FILE_LAST_WRITE;
     file->flags |= FILE_LAST_READ;
+    if ((file->flags & (FILE_UNBUFFERED | FILE_LINE_BUFFERED)) != 0 && fflush(NULL) != 0)
+        return -1;
     return 0;
 }
 
 static int file_prepare_write(FILE *file)
 {
+    if (file == &g_stdout && !g_stdout_mode_initialized) {
+        g_stdout_mode_initialized = true;
+        file->flags &= ~FILE_UNBUFFERED;
+        if (isatty(file->fd))
+            file->flags |= FILE_LINE_BUFFERED;
+    }
     if (!file_valid(file) || (file->flags & FILE_WRITE) == 0) {
         errno = EBADF;
         return -1;
     }
     if ((file->flags & FILE_LAST_READ) != 0) {
-        if (lseek(file->fd, file->position, SEEK_SET) < 0) {
+        if (lseek(file->fd, file->position, SEEK_SET) < 0 && errno != ESPIPE) {
             file->error = 1;
             return -1;
         }
@@ -699,6 +710,8 @@ int setvbuf(FILE *file, char *buffer, int mode, size_t size)
     }
     if (size == 0)
         mode = _IONBF;
+    if (file == &g_stdout)
+        g_stdout_mode_initialized = true;
     if ((file->flags & FILE_BUFFER_OWNED) != 0)
         free(file->buffer);
     file->buffer = (uint8_t *)buffer;
