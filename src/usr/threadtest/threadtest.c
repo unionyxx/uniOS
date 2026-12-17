@@ -188,6 +188,19 @@ static const uint64_t g_cond_deadline_ms[COND_CYCLES] = {100, 100, 2000, 100, 20
 static const uint64_t g_cond_delay_ms[COND_CYCLES] = {300, 300, 0, 300, 0, 300};
 static const bool g_cond_expect_timeout[COND_CYCLES] = {true, true, false, true, false, true};
 
+static struct timespec deadline_after_ms(uint64_t milliseconds)
+{
+    struct timespec deadline = {0};
+    (void)clock_gettime(CLOCK_REALTIME, &deadline);
+    deadline.tv_sec += (time_t)(milliseconds / 1000);
+    deadline.tv_nsec += (long)(milliseconds % 1000) * 1000000L;
+    if (deadline.tv_nsec >= 1000000000L) {
+        deadline.tv_sec++;
+        deadline.tv_nsec -= 1000000000L;
+    }
+    return deadline;
+}
+
 static volatile int g_wait_cycle = -1;
 static volatile uint32_t g_cond_items;
 static int g_cond_timeouts[COND_CYCLES];
@@ -201,7 +214,8 @@ static void *cond_consumer(void *arg)
         pthread_mutex_lock(&g_cond_mutex);
         g_wait_cycle = i;
         while (g_cond_items == 0) {
-            int err = pthread_cond_timedwait(&g_cond, &g_cond_mutex, g_cond_deadline_ms[i]);
+            const struct timespec deadline = deadline_after_ms(g_cond_deadline_ms[i]);
+            int err = pthread_cond_timedwait(&g_cond, &g_cond_mutex, &deadline);
             if (err == ETIMEDOUT)
                 g_cond_timeouts[i]++;
             else if (err == 0)
@@ -568,7 +582,8 @@ static bool scenario_tls(void)
 
     pthread_mutex_lock(&g_tls_mutex);
     while (g_tls_completed < TLS_THREADS) {
-        int err = pthread_cond_timedwait(&g_tls_cond, &g_tls_mutex, HANDSHAKE_TIMEOUT_MS);
+        const struct timespec deadline = deadline_after_ms(HANDSHAKE_TIMEOUT_MS);
+        int err = pthread_cond_timedwait(&g_tls_cond, &g_tls_mutex, &deadline);
         if (err == ETIMEDOUT)
             break; /* a full handshake deadline passed with no completion */
     }
