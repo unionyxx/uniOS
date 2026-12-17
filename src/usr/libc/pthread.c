@@ -3,6 +3,7 @@
 #include <errno.h>
 #include <stdint.h>
 #include <sys/mman.h>
+#include <time.h>
 #include <uapi/syscalls.h>
 #include <uapi/syscalls_ext.h>
 #include <uapi/tcb.h>
@@ -155,6 +156,11 @@ pthread_t pthread_self(void)
     return (pthread_t)((UniTcb *)tcb)->tid;
 }
 
+int pthread_equal(pthread_t t1, pthread_t t2)
+{
+    return t1 == t2;
+}
+
 int pthread_sigmask(int how, const sigset_t *set, sigset_t *oldset)
 {
     const int64_t r =
@@ -192,8 +198,15 @@ int pthread_mutex_init(pthread_mutex_t *mutex, const void *attr)
     return 0;
 }
 
+int pthread_mutex_destroy(pthread_mutex_t *mutex)
+{
+    return mutex ? 0 : EINVAL;
+}
+
 int pthread_mutex_lock(pthread_mutex_t *mutex)
 {
+    if (!mutex)
+        return EINVAL;
     /* Fast path: 0 -> 1, locked with no waiters. */
     if (__sync_val_compare_and_swap(&mutex->state, 0u, 1u) == 0u)
         return 0;
@@ -218,6 +231,8 @@ int pthread_mutex_lock(pthread_mutex_t *mutex)
 
 int pthread_mutex_unlock(pthread_mutex_t *mutex)
 {
+    if (!mutex)
+        return EINVAL;
     /* 1 -> 0 uncontended; 2 -> 0 hands off: one woken waiter re-acquires
      * via CAS(0 -> 2), which re-arms the wake for the next unlock. The
      * exchange is a full barrier publishing the critical section's writes;
@@ -235,6 +250,8 @@ int pthread_mutex_unlock(pthread_mutex_t *mutex)
 
 int pthread_mutex_trylock(pthread_mutex_t *mutex)
 {
+    if (!mutex)
+        return EINVAL;
     if (__sync_val_compare_and_swap(&mutex->state, 0u, 1u) == 0u)
         return 0;
     return EBUSY;
@@ -249,8 +266,15 @@ int pthread_cond_init(pthread_cond_t *cond, const void *attr)
     return 0;
 }
 
+int pthread_cond_destroy(pthread_cond_t *cond)
+{
+    return cond ? 0 : EINVAL;
+}
+
 int pthread_cond_wait(pthread_cond_t *cond, pthread_mutex_t *mutex)
 {
+    if (!cond || !mutex)
+        return EINVAL;
     uint32_t seq = cond->seq;
     pthread_mutex_unlock(mutex);
     /* Any return is a valid outcome: a real wake, EAGAIN (a signal bumped
@@ -260,11 +284,32 @@ int pthread_cond_wait(pthread_cond_t *cond, pthread_mutex_t *mutex)
     return pthread_mutex_lock(mutex);
 }
 
-int pthread_cond_timedwait(pthread_cond_t *cond, pthread_mutex_t *mutex, uint64_t timeout_ms)
+int pthread_cond_timedwait(pthread_cond_t *cond, pthread_mutex_t *mutex, const struct timespec *abstime)
 {
+    if (!cond || !mutex || !abstime || abstime->tv_nsec < 0 || abstime->tv_nsec >= 1000000000L)
+        return EINVAL;
+    struct timespec now;
+    if (clock_gettime(CLOCK_REALTIME, &now) != 0)
+        return errno;
+    const bool expired =
+        abstime->tv_sec < now.tv_sec || (abstime->tv_sec == now.tv_sec && abstime->tv_nsec <= now.tv_nsec);
+    uint64_t timeout_ms = 0;
+    if (!expired) {
+        uint64_t seconds = (uint64_t)(abstime->tv_sec - now.tv_sec);
+        long nanoseconds = abstime->tv_nsec - now.tv_nsec;
+        if (nanoseconds < 0) {
+            seconds--;
+            nanoseconds += 1000000000L;
+        }
+        if (seconds > (UINT64_MAX - 999u) / 1000u)
+            timeout_ms = UINT64_MAX;
+        else
+            timeout_ms = seconds * 1000u + ((uint64_t)nanoseconds + 999999u) / 1000000u;
+    }
+
     uint32_t seq = cond->seq;
     pthread_mutex_unlock(mutex);
-    int err = futex_wait_timeout(&cond->seq, seq, timeout_ms);
+    const int err = expired ? -ETIMEDOUT : futex_wait_timeout(&cond->seq, seq, timeout_ms);
     const int lock_err = pthread_mutex_lock(mutex);
     if (lock_err != 0)
         return lock_err;
@@ -283,6 +328,8 @@ int pthread_cond_timedwait(pthread_cond_t *cond, pthread_mutex_t *mutex, uint64_
 
 int pthread_cond_signal(pthread_cond_t *cond)
 {
+    if (!cond)
+        return EINVAL;
     /* Bump before waking: the bump invalidates every recorded wait value,
      * so an in-flight waiter that has not parked yet returns EAGAIN rather
      * than sleeping through this signal. */
@@ -293,6 +340,8 @@ int pthread_cond_signal(pthread_cond_t *cond)
 
 int pthread_cond_broadcast(pthread_cond_t *cond)
 {
+    if (!cond)
+        return EINVAL;
     __sync_fetch_and_add(&cond->seq, 1u);
     /* The kernel futex implements WAIT/WAKE only - no requeue - so wake
      * every waiter here and let each re-acquire the mutex through its own
@@ -350,8 +399,15 @@ int pthread_rwlock_init(pthread_rwlock_t *rwlock, const void *attr)
     return 0;
 }
 
+int pthread_rwlock_destroy(pthread_rwlock_t *rwlock)
+{
+    return rwlock ? 0 : EINVAL;
+}
+
 int pthread_rwlock_rdlock(pthread_rwlock_t *rwlock)
 {
+    if (!rwlock)
+        return EINVAL;
     for (;;) {
         uint32_t state = rwlock->state;
         if ((state & (RWLOCK_WRITER | RWLOCK_WWAIT)) == 0u) {
@@ -365,6 +421,8 @@ int pthread_rwlock_rdlock(pthread_rwlock_t *rwlock)
 
 int pthread_rwlock_wrlock(pthread_rwlock_t *rwlock)
 {
+    if (!rwlock)
+        return EINVAL;
     for (;;) {
         uint32_t state = rwlock->state;
         if ((state & (RWLOCK_RD_MASK | RWLOCK_WRITER)) == 0u) {
@@ -384,6 +442,8 @@ int pthread_rwlock_wrlock(pthread_rwlock_t *rwlock)
 
 int pthread_rwlock_tryrdlock(pthread_rwlock_t *rwlock)
 {
+    if (!rwlock)
+        return EINVAL;
     for (;;) {
         uint32_t state = rwlock->state;
         if (state & (RWLOCK_WRITER | RWLOCK_WWAIT))
@@ -395,6 +455,8 @@ int pthread_rwlock_tryrdlock(pthread_rwlock_t *rwlock)
 
 int pthread_rwlock_trywrlock(pthread_rwlock_t *rwlock)
 {
+    if (!rwlock)
+        return EINVAL;
     for (;;) {
         uint32_t state = rwlock->state;
         if (state & (RWLOCK_RD_MASK | RWLOCK_WRITER))
@@ -406,6 +468,8 @@ int pthread_rwlock_trywrlock(pthread_rwlock_t *rwlock)
 
 int pthread_rwlock_unlock(pthread_rwlock_t *rwlock)
 {
+    if (!rwlock)
+        return EINVAL;
     uint32_t state = rwlock->state;
     if (state & RWLOCK_WRITER) {
         /* Drop the writer bit, keep the wanting-writer hint (other writers
