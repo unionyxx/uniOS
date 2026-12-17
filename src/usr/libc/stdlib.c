@@ -638,9 +638,10 @@ int rand(void)
 
 // ---- Environment ---------------------------------------------------------------
 
-// environ starts out pointing into the initial stack, where the kernel
-// placed it, which cannot grow or shrink. The first modifying call copies
-// the pointer array onto the heap and appends there.
+// environ starts out pointing into the initial stack, where the kernel placed
+// borrowed strings. The first modifying call deep-copies the array and its
+// entries. Once g_env_capacity is nonzero, every string in the array is owned
+// by this process and can be released on replacement or removal.
 static size_t g_env_count;
 static size_t g_env_capacity; // entries the owned array holds, terminator included
 
@@ -671,8 +672,17 @@ static int env_own(void)
     char **owned = malloc((count + 16) * sizeof(char *));
     if (!owned)
         return -1;
-    for (size_t i = 0; i < count; i++)
-        owned[i] = environ[i];
+    for (size_t i = 0; i < count; i++) {
+        const size_t length = strlen(environ[i]) + 1;
+        owned[i] = malloc(length);
+        if (!owned[i]) {
+            for (size_t j = 0; j < i; j++)
+                free(owned[j]);
+            free(owned);
+            return -1;
+        }
+        memcpy(owned[i], environ[i], length);
+    }
     owned[count] = NULL;
     g_env_count = count;
     g_env_capacity = count + 16;
@@ -705,7 +715,14 @@ int setenv(const char *name, const char *value, int overwrite)
         return -1;
     }
 
-    // An existing entry is replaced in place, in whichever array holds it.
+    if (!overwrite && getenv(name))
+        return 0;
+    if (env_own() != 0) {
+        errno = ENOMEM;
+        return -1;
+    }
+
+    // Replace an owned entry without retaining the old allocation.
     const size_t name_len = strlen(name);
     for (size_t i = 0; environ && environ[i]; i++) {
         if (!env_names(environ[i], name, name_len))
@@ -717,15 +734,12 @@ int setenv(const char *name, const char *value, int overwrite)
             errno = ENOMEM;
             return -1;
         }
+        free(environ[i]);
         environ[i] = entry;
         return 0;
     }
 
     // A new entry needs room in the owned array.
-    if (env_own() != 0) {
-        errno = ENOMEM;
-        return -1;
-    }
     if (g_env_count + 1 >= g_env_capacity) {
         char **grown = realloc(environ, g_env_capacity * 2 * sizeof(char *));
         if (!grown) {
@@ -745,9 +759,6 @@ int setenv(const char *name, const char *value, int overwrite)
     return 0;
 }
 
-// Drops every entry. Entries inherited from a parent are shared with it and
-// are not owned by this process, so only this process's view of the
-// environment is replaced, not the strings themselves.
 int clearenv(void)
 {
     char **empty = malloc(sizeof(char *));
@@ -756,9 +767,14 @@ int clearenv(void)
         return -1;
     }
     empty[0] = NULL;
+    if (g_env_capacity) {
+        for (size_t i = 0; i < g_env_count; i++)
+            free(environ[i]);
+        free(environ);
+    }
     environ = empty;
     g_env_count = 0;
-    g_env_capacity = 0; // the next setenv owns a fresh array
+    g_env_capacity = 1;
     return 0;
 }
 
@@ -776,6 +792,7 @@ int unsetenv(const char *name)
             errno = ENOMEM;
             return -1;
         }
+        free(environ[i]);
         // The entries after it, terminator included, move down one slot.
         for (size_t j = i; j < g_env_count; j++)
             environ[j] = environ[j + 1];
