@@ -15,6 +15,7 @@
 #include <fcntl.h>
 #include <grp.h>
 #include <limits.h>
+#include <math.h>
 #include <path.h>
 #include <poll.h>
 #include <pty.h>
@@ -1393,7 +1394,7 @@ static int exec_image_check(int argc, char **argv)
     if (pgrp <= 0 || pgrp != parent || getpgid(0) != pgrp || getpgid(parent) != pgrp || getsid(0) != pgrp)
         return 16;
     errno = 0;
-    if (kill(0, 0) != 0 || kill(-pgrp, 0) != 0 || kill(parent, 0) != 0)
+    if (kill(0, 0) != 0 || killpg(pgrp, 0) != 0 || kill(parent, 0) != 0)
         return 17;
     errno = 0;
     if (kill(-999999, 0) != -1 || errno != ESRCH || kill(999999, 0) != -1 || errno != ESRCH)
@@ -5489,6 +5490,144 @@ static bool scenario_file_attributes(void)
     return ok;
 }
 
+static void *libc_alloc_stress(void *arg)
+{
+    const uintptr_t id = (uintptr_t)arg;
+    for (uintptr_t i = 0; i < 500; i++) {
+        const size_t size = 16 + ((i * 37 + id * 19) % 256);
+        unsigned char *block = malloc(size);
+        if (!block)
+            return (void *)1;
+        memset(block, (int)(i & 0xFF), size);
+        unsigned char *grown = realloc(block, size + 64);
+        if (!grown || grown[0] != (unsigned char)(i & 0xFF))
+            return (void *)1;
+        free(grown);
+    }
+    return NULL;
+}
+
+static bool scenario_libc_portability(void)
+{
+    char direct[256];
+    if (!getcwd(direct, sizeof(direct)))
+        return false;
+    char *allocated = getcwd(NULL, 0);
+    if (!allocated || strcmp(allocated, direct) != 0) {
+        free(allocated);
+        return false;
+    }
+    free(allocated);
+    errno = 0;
+    if (getcwd(NULL, 1) != NULL || errno != ERANGE)
+        return false;
+
+    if (sleep(0) != 0 || usleep(1000) != 0)
+        return false;
+    errno = 0;
+    if (usleep(1000000) != -1 || errno != EINVAL)
+        return false;
+    struct timespec resolution;
+    if (clock_getres(CLOCK_MONOTONIC, &resolution) != 0 || resolution.tv_sec != 0 || resolution.tv_nsec <= 0)
+        return false;
+    const struct timespec past = {0, 0};
+    if (clock_nanosleep(CLOCK_REALTIME, TIMER_ABSTIME, &past, NULL) != 0)
+        return false;
+
+    if (sigemptyset(NULL) != -1 || sigfillset(NULL) != -1 || sigaddset(NULL, SIGINT) != -1 ||
+        sigdelset(NULL, SIGINT) != -1 || sigismember(NULL, SIGINT) != -1 || errno != EINVAL ||
+        killpg(getpgrp(), 0) != 0)
+        return false;
+
+    pthread_mutex_t mutex;
+    pthread_cond_t cond;
+    pthread_rwlock_t rwlock;
+    if (pthread_mutex_init(&mutex, NULL) != 0 || pthread_cond_init(&cond, NULL) != 0 ||
+        pthread_rwlock_init(&rwlock, NULL) != 0 || !pthread_equal(pthread_self(), pthread_self()) ||
+        pthread_equal(pthread_self(), pthread_self() + 1) ||
+        pthread_cond_timedwait(&cond, &mutex, &past) != ETIMEDOUT || pthread_mutex_destroy(&mutex) != 0 ||
+        pthread_cond_destroy(&cond) != 0 || pthread_rwlock_destroy(&rwlock) != 0 ||
+        pthread_mutex_lock(NULL) != EINVAL || pthread_mutex_unlock(NULL) != EINVAL ||
+        pthread_mutex_trylock(NULL) != EINVAL || pthread_cond_wait(NULL, NULL) != EINVAL ||
+        pthread_cond_signal(NULL) != EINVAL || pthread_cond_broadcast(NULL) != EINVAL ||
+        pthread_rwlock_rdlock(NULL) != EINVAL || pthread_rwlock_wrlock(NULL) != EINVAL ||
+        pthread_rwlock_unlock(NULL) != EINVAL)
+        return false;
+
+    struct in_addr address;
+    const unsigned char expected_address[] = {192, 168, 1, 1};
+    if (inet_pton(AF_INET, "192.168.1.1", &address) != 1 || memcmp(&address, expected_address, 4) != 0 ||
+        inet_pton(AF_INET, "192.168.01.1", &address) != 0 || inet_pton(AF_INET, "192.168.00.1", &address) != 0 ||
+        inet_pton(AF_INET, "192.168.0.1", &address) != 1)
+        return false;
+
+    if (!coreutil_write_fixture("/libc-absolute-time", "x"))
+        return false;
+    const struct timespec timestamps[2] = {{100, 0}, {100, 0}};
+    struct stat timestamp_stat;
+    const bool timestamps_ok = utimensat(999, "/libc-absolute-time", timestamps, 0) == 0 &&
+                               stat("/libc-absolute-time", &timestamp_stat) == 0 && timestamp_stat.st_mtime == 100;
+    unlink("/libc-absolute-time");
+    if (!timestamps_ok)
+        return false;
+
+    errno = 0;
+    if (setenv("UNIOS-invalid-env", NULL, 1) != -1 || errno != EINVAL)
+        return false;
+    errno = 0;
+    if (malloc(SIZE_MAX) != NULL || errno != ENOMEM)
+        return false;
+    errno = 0;
+    if (calloc(SIZE_MAX, 2) != NULL || errno != ENOMEM)
+        return false;
+    errno = 0;
+    if (realloc(NULL, SIZE_MAX) != NULL || errno != ENOMEM)
+        return false;
+
+    pthread_t workers[4];
+    for (uintptr_t i = 0; i < 4; i++) {
+        if (pthread_create(&workers[i], NULL, libc_alloc_stress, (void *)i) != 0)
+            return false;
+    }
+    for (size_t i = 0; i < 4; i++) {
+        void *result = NULL;
+        if (pthread_join(workers[i], &result) != 0 || result != NULL)
+            return false;
+    }
+
+    const char bounded[] = {'a', 'b', 'c', 'd'};
+    char output[32];
+    int count = -1;
+    signed char tiny_count = -1;
+    long long wide_count = -1;
+    if (strnlen(bounded, 2) != 2 || strnlen(bounded, 4) != 4 ||
+        snprintf(output, sizeof(output), "%.2s", bounded) != 2 || strcmp(output, "ab") != 0 ||
+        snprintf(output, sizeof(output), "ab%n%hhn%lln", &count, &tiny_count, &wide_count) != 2 ||
+        strcmp(output, "ab") != 0 || count != 2 || tiny_count != 2 || wide_count != 2)
+        return false;
+
+    errno = 0;
+    const double infinite_remainder = fmod(__builtin_inf(), 1.0);
+    if (!__builtin_isnan(infinite_remainder) || errno != EDOM)
+        return false;
+    errno = 0;
+    const double zero_remainder = fmod(1.0, 0.0);
+    if (!__builtin_isnan(zero_remainder) || errno != EDOM || fmod(2.0, __builtin_inf()) != 2.0 ||
+        !__builtin_isnan(fmod(__builtin_nan(""), 1.0)))
+        return false;
+    errno = 0;
+    const double negative_root = sqrt(-1.0);
+    if (!__builtin_isnan(negative_root) || errno != EDOM || !__builtin_signbit(sqrt(-0.0)) ||
+        !__builtin_isinf(sqrt(__builtin_inf())) || !__builtin_isnan(sin(__builtin_nan(""))))
+        return false;
+    const double subnormal_root = sqrt(1e-310);
+    const float subnormal_root_f = sqrtf(1e-40f);
+    if (!(subnormal_root > 0.0) || fabs(subnormal_root * subnormal_root - 1e-310) > 1e-310 * 1e-5 ||
+        !(subnormal_root_f > 0.0f) || fabsf(subnormal_root_f * subnormal_root_f - 1e-40f) > 1e-40f * 1e-4)
+        return false;
+    return true;
+}
+
 static bool scenario_libc(void)
 {
     errno = 0;
@@ -5499,6 +5638,8 @@ static bool scenario_libc(void)
     if (!scenario_accounts())
         return false;
     if (!scenario_file_attributes())
+        return false;
+    if (!scenario_libc_portability())
         return false;
 
     static const unsigned char bytes[] = {0x00, 0x7f, 0x80, 0xff};
@@ -5521,6 +5662,19 @@ static bool scenario_libc(void)
     if (!duplicate || strcmp(duplicate, "duplicate") != 0)
         return false;
     free(duplicate);
+
+    if (setenv("UNIOS-libc-env", "initial", 1) != 0 || setenv("UNIOS-libc-env", "ignored", 0) != 0 ||
+        strcmp(getenv("UNIOS-libc-env"), "initial") != 0)
+        return false;
+    for (int i = 0; i < 512; i++) {
+        char value[16];
+        snprintf(value, sizeof(value), "%d", i);
+        if (setenv("UNIOS-libc-env", value, 1) != 0 || strcmp(getenv("UNIOS-libc-env"), value) != 0)
+            return false;
+    }
+    if (unsetenv("UNIOS-libc-env") != 0 || getenv("UNIOS-libc-env") != NULL)
+        return false;
+
     if (strspn("aaab", "a") != 3 || strcspn("abc:def", ":") != 3 || strcmp(strpbrk("abcdef", "dz"), "def") != 0 ||
         strcasecmp("InterRUPT", "interrupt") != 0)
         return false;
@@ -6292,8 +6446,12 @@ static bool scenario_unix_pathname(void)
     restore_cwd = false;
     if (connect_rc != 0 || send(client, "abc", 3, 0) != 3)
         goto out;
-    accepted = accept(server, NULL, NULL);
-    if (accepted < 0 || unlink(stream_path) != 0 || recv(accepted, data, 3, 0) != 3 || memcmp(data, "abc", 3) != 0)
+    accepted = accept4(server, NULL, NULL, SOCK_CLOEXEC | SOCK_NONBLOCK);
+    const int accepted_status = accepted >= 0 ? fcntl(accepted, F_GETFL) : -1;
+    const int accepted_descriptor = accepted >= 0 ? fcntl(accepted, F_GETFD) : 0;
+    if (accepted < 0 || accepted_status < 0 || (accepted_status & O_ACCMODE) != O_RDWR ||
+        (accepted_status & O_NONBLOCK) == 0 || (accepted_descriptor & FD_CLOEXEC) == 0 || unlink(stream_path) != 0 ||
+        recv(accepted, data, 3, 0) != 3 || memcmp(data, "abc", 3) != 0)
         goto out;
     errno = 0;
     if (connect(probe, (struct sockaddr *)&address, address_len) != -1 || errno != ENOENT)
@@ -6307,10 +6465,19 @@ static bool scenario_unix_pathname(void)
     server = -1;
     if (send(accepted, "z", 1, 0) != 1 || recv(client, data, 1, 0) != 1 || data[0] != 'z')
         goto out;
+
+    FILE *socket_file = fdopen(client, "r+");
+    if (!socket_file)
+        goto out;
+    client = -1;
+    const bool socket_io_ok = send(accepted, "q", 1, 0) == 1 && fgetc(socket_file) == 'q' &&
+                              fputc('r', socket_file) == 'r' && fflush(socket_file) == 0 &&
+                              recv(accepted, data, 1, 0) == 1 && data[0] == 'r';
+    const int socket_close = fclose(socket_file);
+    if (!socket_io_ok || socket_close != 0)
+        goto out;
     close(accepted);
     accepted = -1;
-    close(client);
-    client = -1;
 
     /* Closing the new bound socket leaves a stale pathname until unlink. */
     close(rebind);
