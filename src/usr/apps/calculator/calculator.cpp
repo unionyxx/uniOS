@@ -1,3 +1,4 @@
+#include <math.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -9,12 +10,24 @@
 #include "../../libc/unistd.h"
 #include "../../libgui/gui_canvas_utils.h"
 
-static constexpr uint32_t CALC_OPERATOR_BG = 0xFFFFA14Du;
+// The calculator keeps one fixed look in both themes: the dark theme's canvas
+// color, gray keys, and orange operators. Nothing here reads the palette.
+static constexpr uint32_t CALC_BG = 0xFF1E1E22u;
+static constexpr uint32_t CALC_KEY_NUMBER = 0xFF333333u;
+static constexpr uint32_t CALC_KEY_UTILITY = 0xFF636366u;
+static constexpr uint32_t CALC_KEY_OPERATOR = 0xFFFF9F0Au;
+static constexpr uint32_t CALC_TEXT = 0xFFFFFFFFu;
+static constexpr uint32_t CALC_TEXT_MUTED = 0xFF8E8E93u;
 
 static constexpr int COLS = 4;
 static constexpr int ROWS = 5;
 static constexpr int MAX_DECIMAL_PLACES = 15;
 static constexpr int64_t MAX_TYPED_INTEGER = 999999999999999LL; // 15 digits
+
+// The result steps down through these sizes so long values stay whole for as
+// long as they fit.
+static constexpr int RESULT_FONT_SIZES[] = {32, 28, 24, 20};
+static constexpr int EXPRESSION_FONT_SIZE = 22;
 
 // Menubar command IDs (dispatched through WindowEntry.menu_command_id).
 enum
@@ -43,16 +56,24 @@ enum class BtnAction : uint8_t
     ClearAll,
     Decimal,
     Percent,
-    ToggleSign
+    ToggleSign,
+    Backspace
+};
+
+enum class KeyKind : uint8_t
+{
+    Number,
+    Utility,
+    Operator
 };
 
 struct CalcState
 {
     double accumulator;
+    // Value on the result line. For a typed entry it mirrors the entry digits.
     double current;
     CalcOp pending;
-    bool fresh;
-    bool has_decimal;
+    bool fresh; // the next digit starts a new entry instead of appending
     bool error;
     // A typed entry is an exact decimal: `entry` holds its digits and
     // `decimal_places` says how many of them are fraction digits. Results of
@@ -60,47 +81,52 @@ struct CalcState
     bool typed;
     int64_t entry;
     uint8_t decimal_places;
+    bool has_decimal;
     // Sign of the typed entry, or of the next entry when none is being typed
     // (5, +, +/-, 3 enters -3), matching standard calculator behavior.
     bool negative;
     char display[32];
+    char expression[96]; // the line above the result, e.g. "38,670÷50,000"
 };
 
 struct ButtonDef
 {
     const char *label;
-    bool primary;
+    KeyKind kind;
     BtnAction action;
     uint8_t value; // Holds either digit (0-9) or CalcOp
 };
 
+// UTF-8 labels: \xC3\xB7 is ÷, \xC3\x97 is ×, \xE2\x88\x92 is a minus sign and
+// \xC2\xB1 is ±.
 static constexpr ButtonDef k_buttons[ROWS][COLS] = {
-    {{"AC", false, BtnAction::ClearAll, 0},
-     {"+/-", false, BtnAction::ToggleSign, 0},
-     {"%", false, BtnAction::Percent, 0},
-     {"/", false, BtnAction::Op, (uint8_t)CalcOp::Div}},
-    {{"7", true, BtnAction::Digit, 7},
-     {"8", true, BtnAction::Digit, 8},
-     {"9", true, BtnAction::Digit, 9},
-     {"*", false, BtnAction::Op, (uint8_t)CalcOp::Mul}},
-    {{"4", true, BtnAction::Digit, 4},
-     {"5", true, BtnAction::Digit, 5},
-     {"6", true, BtnAction::Digit, 6},
-     {"-", false, BtnAction::Op, (uint8_t)CalcOp::Sub}},
-    {{"1", true, BtnAction::Digit, 1},
-     {"2", true, BtnAction::Digit, 2},
-     {"3", true, BtnAction::Digit, 3},
-     {"+", false, BtnAction::Op, (uint8_t)CalcOp::Add}},
-    {{"0", true, BtnAction::Digit, 0},
-     {".", true, BtnAction::Decimal, 0},
-     {"=", false, BtnAction::Eq, 0},
-     {"C", false, BtnAction::Clear, 0}},
+    {{"", KeyKind::Utility, BtnAction::Backspace, 0},
+     {"AC", KeyKind::Utility, BtnAction::ClearAll, 0},
+     {"%", KeyKind::Utility, BtnAction::Percent, 0},
+     {"\xC3\xB7", KeyKind::Operator, BtnAction::Op, (uint8_t)CalcOp::Div}},
+    {{"7", KeyKind::Number, BtnAction::Digit, 7},
+     {"8", KeyKind::Number, BtnAction::Digit, 8},
+     {"9", KeyKind::Number, BtnAction::Digit, 9},
+     {"\xC3\x97", KeyKind::Operator, BtnAction::Op, (uint8_t)CalcOp::Mul}},
+    {{"4", KeyKind::Number, BtnAction::Digit, 4},
+     {"5", KeyKind::Number, BtnAction::Digit, 5},
+     {"6", KeyKind::Number, BtnAction::Digit, 6},
+     {"\xE2\x88\x92", KeyKind::Operator, BtnAction::Op, (uint8_t)CalcOp::Sub}},
+    {{"1", KeyKind::Number, BtnAction::Digit, 1},
+     {"2", KeyKind::Number, BtnAction::Digit, 2},
+     {"3", KeyKind::Number, BtnAction::Digit, 3},
+     {"+", KeyKind::Operator, BtnAction::Op, (uint8_t)CalcOp::Add}},
+    {{"\xC2\xB1", KeyKind::Number, BtnAction::ToggleSign, 0},
+     {"0", KeyKind::Number, BtnAction::Digit, 0},
+     {".", KeyKind::Number, BtnAction::Decimal, 0},
+     {"=", KeyKind::Operator, BtnAction::Eq, 0}},
 };
 
 struct CalcRects
 {
     Rect display;
     Rect buttons[ROWS][COLS];
+    int key_size;
 };
 
 static constexpr int64_t k_pow10[] = {1LL,
@@ -120,6 +146,38 @@ static constexpr int64_t k_pow10[] = {1LL,
                                       100000000000000LL,
                                       1000000000000000LL};
 
+// Grid position of the operator button for a pending op (for the armed key).
+static bool calc_op_button(CalcOp op, int *row, int *col)
+{
+    switch (op) {
+        case CalcOp::Div:
+            *row = 0;
+            *col = 3;
+            return true;
+        case CalcOp::Mul:
+            *row = 1;
+            *col = 3;
+            return true;
+        case CalcOp::Sub:
+            *row = 2;
+            *col = 3;
+            return true;
+        case CalcOp::Add:
+            *row = 3;
+            *col = 3;
+            return true;
+        default:
+            return false;
+    }
+}
+
+// The operator key's own glyph doubles as the expression symbol.
+static const char *calc_op_symbol(CalcOp op)
+{
+    int row, col;
+    return calc_op_button(op, &row, &col) ? k_buttons[row][col].label : "";
+}
+
 // General value formatting: integral values print without a fraction and
 // magnitudes outside the exact int64 range use scientific notation.
 static void calc_format_value(char *out, size_t out_size, double val)
@@ -133,6 +191,35 @@ static void calc_format_value(char *out, size_t out_size, double val)
         snprintf(out, out_size, "%lld", (long long)iv);
     else
         snprintf(out, out_size, "%.10g", val);
+}
+
+// Thousands separators in the integer part only; fractions and scientific
+// notation are left as formatted.
+static void calc_group_digits(const char *text, char *out, size_t out_size)
+{
+    const char *digits = text;
+    if (*digits == '-')
+        digits++;
+    const char *int_end = digits;
+    while (*int_end >= '0' && *int_end <= '9')
+        int_end++;
+
+    size_t n = 0;
+    for (const char *p = text; *p && n + 1 < out_size; p++) {
+        if (p > digits && p < int_end && (int_end - p) % 3 == 0)
+            out[n++] = ',';
+        if (n + 1 >= out_size)
+            break;
+        out[n++] = *p;
+    }
+    out[n] = '\0';
+}
+
+static void calc_format_grouped(char *out, size_t out_size, double val)
+{
+    char raw[32];
+    calc_format_value(raw, sizeof(raw), val);
+    calc_group_digits(raw, out, out_size);
 }
 
 static void calc_update_display(CalcState *state)
@@ -181,6 +268,9 @@ static void calc_begin_entry(CalcState *state)
     state->has_decimal = false;
     state->typed = true;
     state->fresh = false;
+    // A new number after a finished expression replaces that expression.
+    if (state->pending == CalcOp::None)
+        state->expression[0] = '\0';
     calc_sync_current(state);
 }
 
@@ -207,6 +297,29 @@ static void calc_input_decimal(CalcState *state)
     if (state->fresh || !state->typed)
         calc_begin_entry(state);
     state->has_decimal = true;
+    calc_update_display(state);
+}
+
+// Deletes the last typed digit. Results and cleared entries have nothing to
+// erase, and an entry deleted down to zero loses its sign.
+static void calc_backspace(CalcState *state)
+{
+    if (!state->typed)
+        return;
+
+    if (state->has_decimal) {
+        if (state->decimal_places > 0) {
+            state->entry /= 10;
+            state->decimal_places--;
+        } else {
+            state->has_decimal = false; // "12." loses its point
+        }
+    } else {
+        state->entry /= 10;
+    }
+    if (state->entry == 0 && !state->has_decimal)
+        state->negative = false;
+    calc_sync_current(state);
     calc_update_display(state);
 }
 
@@ -240,7 +353,6 @@ static void calc_exec_pending(CalcState *state)
     state->pending = CalcOp::None;
     state->fresh = true;
     state->typed = false;
-    state->entry = 0;
     state->has_decimal = false;
     state->decimal_places = 0;
     state->negative = false;
@@ -254,6 +366,10 @@ static void calc_input_op(CalcState *state, CalcOp op)
     else
         state->accumulator = state->current;
 
+    char left[40];
+    calc_format_grouped(left, sizeof(left), state->current);
+    snprintf(state->expression, sizeof(state->expression), "%s%s", left, calc_op_symbol(op));
+
     state->pending = op;
     state->fresh = true;
     state->typed = false;
@@ -266,11 +382,10 @@ static void calc_dispatch_action(CalcState *state, const ButtonDef &btn)
 {
     if (state->error) {
         // From an error state only a fresh digit or an explicit clear resumes.
-        if (btn.action == BtnAction::ClearAll) {
+        if (btn.action == BtnAction::ClearAll || btn.action == BtnAction::Backspace) {
             calc_init(state);
         } else if (btn.action == BtnAction::Digit || btn.action == BtnAction::Decimal ||
                    btn.action == BtnAction::Clear) {
-            state->error = false;
             calc_init(state);
             if (btn.action == BtnAction::Digit)
                 calc_input_digit(state, btn.value);
@@ -287,6 +402,13 @@ static void calc_dispatch_action(CalcState *state, const ButtonDef &btn)
             calc_input_op(state, static_cast<CalcOp>(btn.value));
             break;
         case BtnAction::Eq:
+            if (state->pending != CalcOp::None) {
+                char left[40], right[40];
+                calc_format_grouped(left, sizeof(left), state->accumulator);
+                calc_format_grouped(right, sizeof(right), state->current);
+                snprintf(state->expression, sizeof(state->expression), "%s%s%s", left, calc_op_symbol(state->pending),
+                         right);
+            }
             calc_exec_pending(state);
             state->accumulator = state->current;
             state->fresh = true;
@@ -302,6 +424,8 @@ static void calc_dispatch_action(CalcState *state, const ButtonDef &btn)
             state->has_decimal = false;
             state->decimal_places = 0;
             state->negative = false;
+            if (state->pending == CalcOp::None)
+                state->expression[0] = '\0';
             calc_update_display(state);
             break;
         case BtnAction::ClearAll:
@@ -309,6 +433,9 @@ static void calc_dispatch_action(CalcState *state, const ButtonDef &btn)
             break;
         case BtnAction::Decimal:
             calc_input_decimal(state);
+            break;
+        case BtnAction::Backspace:
+            calc_backspace(state);
             break;
         case BtnAction::Percent:
             state->current /= 100.0;
@@ -334,72 +461,50 @@ static void calc_dispatch_action(CalcState *state, const ButtonDef &btn)
 }
 
 // Keyboard entry point: map a character to a button action where one exists.
-static bool calc_dispatch_key(CalcState *state, char c)
+static bool calc_dispatch_key(CalcState *state, uint8_t c)
 {
     if (c >= '0' && c <= '9') {
-        ButtonDef d = {"", true, BtnAction::Digit, (uint8_t)(c - '0')};
+        ButtonDef d = {"", KeyKind::Number, BtnAction::Digit, (uint8_t)(c - '0')};
         calc_dispatch_action(state, d);
         return true;
     }
     switch (c) {
         case '.':
         case ',':
-            calc_dispatch_action(state, {".", true, BtnAction::Decimal, 0});
+            calc_dispatch_action(state, {".", KeyKind::Number, BtnAction::Decimal, 0});
             return true;
         case '+':
-            calc_dispatch_action(state, {"+", false, BtnAction::Op, (uint8_t)CalcOp::Add});
+            calc_dispatch_action(state, {"+", KeyKind::Operator, BtnAction::Op, (uint8_t)CalcOp::Add});
             return true;
         case '-':
-            calc_dispatch_action(state, {"-", false, BtnAction::Op, (uint8_t)CalcOp::Sub});
+            calc_dispatch_action(state, {"-", KeyKind::Operator, BtnAction::Op, (uint8_t)CalcOp::Sub});
             return true;
         case '*':
         case 'x':
         case 'X':
-            calc_dispatch_action(state, {"*", false, BtnAction::Op, (uint8_t)CalcOp::Mul});
+            calc_dispatch_action(state, {"*", KeyKind::Operator, BtnAction::Op, (uint8_t)CalcOp::Mul});
             return true;
         case '/':
         case ':':
-            calc_dispatch_action(state, {"/", false, BtnAction::Op, (uint8_t)CalcOp::Div});
+            calc_dispatch_action(state, {"/", KeyKind::Operator, BtnAction::Op, (uint8_t)CalcOp::Div});
             return true;
         case '=':
         case '\n':
         case '\r':
-            calc_dispatch_action(state, {"=", false, BtnAction::Eq, 0});
+            calc_dispatch_action(state, {"=", KeyKind::Operator, BtnAction::Eq, 0});
             return true;
         case '%':
-            calc_dispatch_action(state, {"%", false, BtnAction::Percent, 0});
+            calc_dispatch_action(state, {"%", KeyKind::Utility, BtnAction::Percent, 0});
             return true;
         case '\b':
-        case 127: // backspace clears the current entry
-            calc_dispatch_action(state, {"C", false, BtnAction::Clear, 0});
+        case 127: // backspace deletes the last typed digit
+            calc_dispatch_action(state, {"", KeyKind::Utility, BtnAction::Backspace, 0});
+            return true;
+        case KEY_DELETE: // Delete clears the current entry
+            calc_dispatch_action(state, {"", KeyKind::Utility, BtnAction::Clear, 0});
             return true;
         case 27: // escape clears everything
-            calc_dispatch_action(state, {"AC", false, BtnAction::ClearAll, 0});
-            return true;
-        default:
-            return false;
-    }
-}
-
-// Grid position of the operator button for a pending op (for the armed highlight).
-static bool calc_op_button(CalcOp op, int *row, int *col)
-{
-    switch (op) {
-        case CalcOp::Div:
-            *row = 0;
-            *col = 3;
-            return true;
-        case CalcOp::Mul:
-            *row = 1;
-            *col = 3;
-            return true;
-        case CalcOp::Sub:
-            *row = 2;
-            *col = 3;
-            return true;
-        case CalcOp::Add:
-            *row = 3;
-            *col = 3;
+            calc_dispatch_action(state, {"AC", KeyKind::Utility, BtnAction::ClearAll, 0});
             return true;
         default:
             return false;
@@ -416,32 +521,32 @@ struct CalcApp
 
 static void compute_layout(Surface *win, CalcRects *rects)
 {
-    int pad = gui_app_outer_padding();
+    // Tighter than the shared app padding: the window is a compact keypad.
+    const int pad = gui_scaled_metric(12);
+    const int gap = gui_scaled_metric(6);
     // Content starts below the unified headerbar band.
-    int top_pad = gui_headerbar_h() + gui_space_1();
-    int gap = gui_space_1();
-    int display_h = gui_scaled_metric(88);
-    int win_w = (int)win->width;
-    int win_h = (int)win->height;
+    const int top_pad = gui_headerbar_h() + gui_space_1();
+    const int win_w = (int)win->width;
+    const int win_h = (int)win->height;
 
+    // Keys follow the window width, which only changes with the UI scale. The
+    // grid is anchored to the bottom and the display takes everything between
+    // it and the headerbar.
+    int slot_w = (win_w - pad * 2 - gap * (COLS - 1)) / COLS;
+    const int max_diameter = gui_scaled_metric(54);
+    int diameter = slot_w < max_diameter ? slot_w : max_diameter;
+    if (diameter < 1)
+        diameter = 1;
+    const int grid_w = diameter * COLS + gap * (COLS - 1);
+    const int grid_h = diameter * ROWS + gap * (ROWS - 1);
+    const int base_x = (win_w - grid_w) / 2;
+    const int base_y = win_h - pad - grid_h;
+
+    int display_h = base_y - gap - top_pad;
+    if (display_h < 0)
+        display_h = 0;
+    rects->key_size = diameter;
     rects->display = gui_rect_make(pad, top_pad, win_w - pad * 2, display_h);
-
-    int grid_y = rects->display.y + rects->display.h + gap;
-    int grid_h = win_h - grid_y - pad;
-    int grid_w = win_w - pad * 2;
-
-    int slot_w = (grid_w - gap * (COLS - 1)) / COLS;
-    int slot_h = (grid_h - gap * (ROWS - 1)) / ROWS;
-    int diameter = slot_w < slot_h ? slot_w : slot_h;
-    int max_diameter = gui_scaled_metric(64);
-    if (diameter > max_diameter)
-        diameter = max_diameter;
-
-    int actual_grid_w = diameter * COLS + gap * (COLS - 1);
-    int actual_grid_h = diameter * ROWS + gap * (ROWS - 1);
-    int base_x = pad + (grid_w - actual_grid_w) / 2;
-    int grid_y_offset = (grid_h - actual_grid_h) / 2;
-    int base_y = grid_y + (grid_y_offset > 0 ? grid_y_offset : 0);
 
     for (int row = 0; row < ROWS; row++) {
         for (int col = 0; col < COLS; col++) {
@@ -452,41 +557,51 @@ static void compute_layout(Surface *win, CalcRects *rects)
     }
 }
 
+static const GuiFont *calc_font(int base_px)
+{
+    return gui_font_instance(gui_font_default(), gui_scaled_metric(base_px), nullptr);
+}
+
+// Draws `text` flush with the area's right edge; text wider than the area is
+// clipped by gui_draw_text_clipped.
+static void calc_draw_right_aligned(Surface *win, const GuiFont *font, const Rect &area, int y, const char *text,
+                                    uint32_t color)
+{
+    int x = area.x + area.w - gui_measure_text(font, text);
+    if (x < area.x)
+        x = area.x;
+    gui_draw_text_clipped(win, font, x, y, area.w, text, color, 0);
+}
+
 static void render_display(Surface *win, CalcState *state, const CalcRects *rects)
 {
-    // Flat display field in the shared text-field idiom: canvas-tone fill with
-    // an edge-wash hairline, no framed panel (matches gui_draw_text_edit).
-    int r = gui_panel_radius(rects->display.w, rects->display.h);
-    gui_fill_rounded_rect(win, rects->display.x, rects->display.y, rects->display.w, rects->display.h, r,
-                          g_gui_style.app_bg);
-    gui_draw_rounded_rect(win, rects->display.x, rects->display.y, rects->display.w, rects->display.h, r,
-                          gui_edge_wash_color());
+    // No panel or outline: both lines sit directly on the canvas.
+    const Rect &area = rects->display;
+    if (area.w <= 0 || area.h <= 0)
+        return;
 
-    const GuiFont *disp_font = gui_font_instance(gui_font_default(), gui_scaled_metric(32), nullptr);
-    if (!disp_font)
-        disp_font = gui_font_title();
-    int max_w = rects->display.w - gui_space_2() * 2;
-    if (max_w < 0)
-        max_w = 0;
+    char grouped[48];
+    calc_group_digits(state->display, grouped, sizeof(grouped));
 
-    // Keep the right end (newest digits) visible when the value overflows.
-    char shown[32];
-    strncpy(shown, state->display, sizeof(shown) - 1);
-    shown[sizeof(shown) - 1] = '\0';
-    size_t len = strlen(shown);
-    while (len > 1 && gui_measure_text_n(disp_font, shown, len) > max_w) {
-        memmove(shown, shown + 1, len);
-        len--;
+    const GuiFont *result_font = calc_font(RESULT_FONT_SIZES[0]);
+    for (size_t i = 1; i < sizeof(RESULT_FONT_SIZES) / sizeof(RESULT_FONT_SIZES[0]) &&
+                       gui_measure_text(result_font, grouped) > area.w;
+         i++)
+        result_font = calc_font(RESULT_FONT_SIZES[i]);
+
+    // The result keeps one vertical position whatever its font size.
+    const int center_y = area.y + area.h - gui_space_1() - gui_font_line_height(calc_font(RESULT_FONT_SIZES[0])) / 2;
+    int result_y = center_y - gui_font_line_height(result_font) / 2;
+    if (result_y < area.y)
+        result_y = area.y;
+    calc_draw_right_aligned(win, result_font, area, result_y, grouped, CALC_TEXT);
+
+    if (state->expression[0]) {
+        const GuiFont *expr_font = calc_font(EXPRESSION_FONT_SIZE);
+        int expr_y = result_y - gui_font_line_height(expr_font) - gui_space_0_5();
+        if (expr_y >= area.y)
+            calc_draw_right_aligned(win, expr_font, area, expr_y, state->expression, CALC_TEXT_MUTED);
     }
-
-    int disp_text_w = gui_measure_text_n(disp_font, shown, len);
-    int disp_x = rects->display.x + rects->display.w - gui_space_2() - disp_text_w;
-    if (disp_x < rects->display.x + gui_space_2())
-        disp_x = rects->display.x + gui_space_2();
-    int disp_y = rects->display.y + (rects->display.h - gui_font_line_height(disp_font)) / 2;
-
-    gui_draw_text_clipped(win, disp_font, disp_x, disp_y, rects->display.w - gui_space_4(), shown, g_gui_style.text,
-                          g_gui_style.app_bg);
 }
 
 static bool calc_armed_cell(const CalcState &state, int *row, int *col)
@@ -501,49 +616,147 @@ static bool calc_armed_cell(const CalcState &state, int *row, int *col)
 static void calc_draw_help(Surface *win)
 {
     static const char *tips[] = {
-        "Type digits and operators on the keyboard",
-        "Enter or = evaluates, Backspace clears the entry",
-        "Esc clears everything (AC)",
-        "% divides by 100, +/- flips the sign",
+        "Type digits and operators on the keyboard",           "Enter or = evaluates, Backspace deletes the last digit",
+        "Delete clears the entry, Esc clears everything (AC)", "% divides by 100, +/- flips the sign",
         "Edit > Copy Result copies the display (Ctrl+C)",
     };
     widget_help_draw(win, (int)win->width, (int)win->height, "Calculator Help", tips, 5);
 }
 
-static void calc_draw_button(Surface *win, const WidgetButton *widget, const ButtonDef &button, bool armed)
+// Anti-aliased coverage of a stroke of the given half width around a segment.
+static int calc_stroke_coverage(float px, float py, const float *seg, float half_w)
+{
+    float dx = seg[2] - seg[0];
+    float dy = seg[3] - seg[1];
+    float t = ((px - seg[0]) * dx + (py - seg[1]) * dy) / (dx * dx + dy * dy);
+    if (t < 0.0f)
+        t = 0.0f;
+    else if (t > 1.0f)
+        t = 1.0f;
+    float ex = px - (seg[0] + dx * t);
+    float ey = py - (seg[1] + dy * t);
+    float cov = half_w + 0.5f - sqrtf(ex * ex + ey * ey);
+    if (cov <= 0.0f)
+        return 0;
+    return cov >= 1.0f ? 255 : (int)(cov * 255.0f);
+}
+
+// Backspace glyph: an outlined left-pointing tag with a cross, drawn as the
+// union of round-capped strokes.
+static void calc_draw_backspace_icon(Surface *win, const Rect &key, uint32_t color)
+{
+    const float cx = key.x + key.w * 0.5f;
+    const float cy = key.y + key.h * 0.5f;
+    const float w = key.w * 0.5f;
+    const float h = w * 0.72f;
+    const float nose = h * 0.5f;
+    const float left = cx - w * 0.5f;
+    const float right = cx + w * 0.5f;
+    const float top = cy - h * 0.5f;
+    const float bottom = cy + h * 0.5f;
+    const float cross_x = (left + nose + right) * 0.5f;
+    const float arm = h * 0.2f;
+    const float segs[7][4] = {
+        {left, cy, left + nose, top},
+        {left + nose, top, right, top},
+        {right, top, right, bottom},
+        {right, bottom, left + nose, bottom},
+        {left + nose, bottom, left, cy},
+        {cross_x - arm, cy - arm, cross_x + arm, cy + arm},
+        {cross_x - arm, cy + arm, cross_x + arm, cy - arm},
+    };
+    const float half_w = gui_scaled_metric(5) * 0.25f;
+
+    int x0 = (int)(left - half_w - 1.0f);
+    int x1 = (int)(right + half_w + 2.0f);
+    int y0 = (int)(top - half_w - 1.0f);
+    int y1 = (int)(bottom + half_w + 2.0f);
+    if (x0 < 0)
+        x0 = 0;
+    if (y0 < 0)
+        y0 = 0;
+    if (x1 > (int)win->width)
+        x1 = (int)win->width;
+    if (y1 > (int)win->height)
+        y1 = (int)win->height;
+
+    const uint32_t stride = win->pitch / 4;
+    for (int py = y0; py < y1; py++) {
+        uint32_t *row = win->buffer + (size_t)py * stride;
+        for (int px = x0; px < x1; px++) {
+            int coverage = 0;
+            for (const float *seg : segs) {
+                int c = calc_stroke_coverage(px + 0.5f, py + 0.5f, seg, half_w);
+                if (c > coverage)
+                    coverage = c;
+            }
+            if (coverage)
+                row[px] = gui_blend_pixel(row[px], color, (uint8_t)coverage);
+        }
+    }
+}
+
+// Key glyph sizes follow the key diameter, rounded to whole 4 px steps so the
+// sizes the UI scales produce share a few cached font instances.
+static const GuiFont *calc_key_font(int diameter, int numerator, int denominator)
+{
+    int px = (diameter * numerator + denominator - 1) / denominator;
+    return gui_font_instance(gui_font_default(), (px + 2) & ~3, nullptr);
+}
+
+static void calc_draw_button(Surface *win, const WidgetButton *widget, const ButtonDef &button, bool armed,
+                             int diameter)
 {
     const Rect &rect = widget->rect;
-    bool orange = button.action == BtnAction::Op || button.action == BtnAction::Eq;
-    bool filled = orange || button.primary;
-    uint32_t base = orange ? CALC_OPERATOR_BG : (button.primary ? g_gui_style.accent : g_gui_style.app_surface_alt);
-    uint32_t bg = base;
+    uint32_t bg = CALC_KEY_OPERATOR;
+    if (button.kind == KeyKind::Number)
+        bg = CALC_KEY_NUMBER;
+    else if (button.kind == KeyKind::Utility)
+        bg = CALC_KEY_UTILITY;
+    uint32_t fg = CALC_TEXT;
+    if (armed) { // the pending operator stays inverted until there is a result
+        uint32_t swap = bg;
+        bg = fg;
+        fg = swap;
+    }
     if (widget->hovered)
-        bg = gui_blend_pixel(bg, COLOR_WHITE, filled ? 26 : 14);
+        bg = gui_blend_pixel(bg, COLOR_WHITE, 30);
     if (widget->pressed)
-        bg = gui_blend_pixel(base, 0xFF000000u, filled ? 44 : 30);
+        bg = gui_blend_pixel(bg, 0xFF000000u, 60);
+    gui_fill_rounded_rect(win, rect.x, rect.y, rect.w, rect.h, rect.w / 2, bg);
 
-    int radius = rect.w / 2;
-    uint32_t fg = filled ? COLOR_WHITE : g_gui_style.text;
-    gui_fill_rounded_rect(win, rect.x, rect.y, rect.w, rect.h, radius, bg);
-    if (!filled) {
-        uint32_t border = widget->hovered ? (gui_theme_is_light() ? 0x2A000000u : 0x22FFFFFFu) : gui_edge_wash_color();
-        gui_draw_rounded_rect(win, rect.x, rect.y, rect.w, rect.h, radius, border);
-    }
-    if (armed && rect.w > 6 && rect.h > 6) {
-        gui_draw_rounded_rect(win, rect.x + 2, rect.y + 2, rect.w - 4, rect.h - 4, radius - 2, COLOR_WHITE);
+    if (button.action == BtnAction::Backspace) {
+        calc_draw_backspace_icon(win, rect, fg);
+        return;
     }
 
-    const char *label = button.label ? button.label : "";
-    int text_y = gui_align_text_y(gui_font_default(), rect.y, rect.h) + (widget->pressed ? 1 : 0);
-    int text_x = gui_align_text_x_center(gui_font_default(), rect.x + gui_space_1(), rect.w - gui_space_2(), label);
-    gui_draw_text_clipped(win, gui_font_default(), text_x, text_y, rect.w - gui_space_2(), label, fg, bg);
+    int numerator = 9; // digits
+    int denominator = 16;
+    if (button.kind == KeyKind::Operator) {
+        numerator = 5;
+        denominator = 8;
+    } else if (button.kind == KeyKind::Utility) {
+        numerator = 15;
+        denominator = 32;
+    }
+    const GuiFont *font = calc_key_font(diameter, numerator, denominator);
+    int x = rect.x + (rect.w - gui_measure_text(font, button.label)) / 2;
+    int y = gui_align_text_y(font, rect.y, rect.h);
+    // Math glyphs sit above the visual center of a text line; lift them back.
+    const bool math_glyph = button.kind == KeyKind::Operator || button.action == BtnAction::Percent ||
+                            button.action == BtnAction::ToggleSign;
+    if (math_glyph)
+        y -= gui_font_line_height(font) / 13;
+    if (widget->pressed)
+        y++;
+    gui_draw_text_clipped(win, font, x, y, rect.w, button.label, fg, 0);
 }
 
 static void render_full_ui(Surface *win, CalcApp *app)
 {
     compute_layout(win, &app->rects);
 
-    gui_fill_surface(win, g_gui_style.app_bg);
+    gui_fill_surface(win, CALC_BG);
     render_display(win, &app->state, &app->rects);
 
     int armed_r, armed_c;
@@ -551,7 +764,8 @@ static void render_full_ui(Surface *win, CalcApp *app)
     for (int r = 0; r < ROWS; r++) {
         for (int c = 0; c < COLS; c++) {
             app->buttons[r][c].rect = app->rects.buttons[r][c];
-            calc_draw_button(win, &app->buttons[r][c], k_buttons[r][c], has_armed && r == armed_r && c == armed_c);
+            calc_draw_button(win, &app->buttons[r][c], k_buttons[r][c], has_armed && r == armed_r && c == armed_c,
+                             app->rects.key_size);
         }
     }
 
@@ -573,7 +787,7 @@ static void calc_menus(App *app)
     int edit = gui_menu_model_add_menu(&model, "Edit");
     gui_menu_model_add_item(&model, edit, "Copy Result", CALC_MENU_COPY, 0, "Ctrl+C");
     gui_menu_model_add_separator(&model, edit);
-    gui_menu_model_add_item(&model, edit, "Clear Entry", CALC_MENU_CLEAR, 0, nullptr);
+    gui_menu_model_add_item(&model, edit, "Clear Entry", CALC_MENU_CLEAR, 0, "Del");
     gui_menu_model_add_item(&model, edit, "Clear All", CALC_MENU_CLEAR_ALL, 0, "Esc");
 
     app_menus_add_help(&model, CALC_MENU_HELP);
@@ -621,7 +835,7 @@ static void calc_event(App *app, const Event *ev)
                 calc_copy_result(&calc->state);
                 break;
             }
-            if (calc_dispatch_key(&calc->state, ev->key.c))
+            if (calc_dispatch_key(&calc->state, (uint8_t)ev->key.c))
                 app_invalidate_all(app);
             break;
         }
@@ -674,11 +888,11 @@ static void calc_menu(App *app, uint32_t cmd)
             calc_copy_result(&calc->state);
             break;
         case CALC_MENU_CLEAR:
-            calc_dispatch_action(&calc->state, {"C", false, BtnAction::Clear, 0});
+            calc_dispatch_action(&calc->state, {"", KeyKind::Utility, BtnAction::Clear, 0});
             app_invalidate_all(app);
             break;
         case CALC_MENU_CLEAR_ALL:
-            calc_dispatch_action(&calc->state, {"AC", false, BtnAction::ClearAll, 0});
+            calc_dispatch_action(&calc->state, {"AC", KeyKind::Utility, BtnAction::ClearAll, 0});
             app_invalidate_all(app);
             break;
         case CALC_MENU_HELP:
@@ -697,13 +911,10 @@ extern "C" int main()
 
     AppConfig config = {};
     config.title = "Calculator";
-    config.width = gui_scaled_metric(320);
-    config.height = gui_scaled_metric(500);
-    config.min_width = gui_scaled_metric(280);
-    // Fits the headerbar, enlarged display, and five rows of 44 px circular
-    // buttons with gaps and padding at the minimum size.
-    config.min_height = gui_scaled_metric(440);
-    config.flags = WIN_FLAG_RESIZABLE;
+    // A fixed compact keypad: not resizable, so the layout only varies with
+    // the UI scale.
+    config.width = gui_scaled_metric(260);
+    config.height = gui_scaled_metric(452);
     config.idle_ms = 16;
     config.on_draw = calc_draw;
     config.on_event = calc_event;
