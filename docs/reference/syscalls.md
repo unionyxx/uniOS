@@ -11,7 +11,7 @@ Userspace invokes syscalls with the `syscall` instruction via inline wrappers (`
 - The entry path (`src/arch/x86_64/boot/usermode.asm`) swaps to the kernel stack via per-CPU GS data, builds a `SyscallFrame` holding every general register plus the saved `rip/cs/rflags/rsp/ss`, and enables interrupts — syscalls run with interrupts on.
 - On return, pending signals are delivered, then one `iretq` restores the frame exactly as it was saved. Nothing user-controlled reaches that `iretq` unchecked: handler addresses, `sigreturn` contexts and thread entry points are validated where they enter the kernel, because a fault there would land in ring 0.
 
-Error conventions: a failing call returns a negative errno value (`-4` EINTR, `-9` EBADF, `-11` EAGAIN, `-12` ENOMEM, `-14` EFAULT, `-16` EBUSY, `-19` ENODEV, `-22` EINVAL, `-24` EMFILE, `-28` ENOSPC, `-32` EPIPE, `-110` ETIMEDOUT); libc reports it as `-1` with `errno`. User pointers are validated against the process VMA list; string copies are bounded; data copies use SMAP-aware fixup paths. Unknown syscall numbers currently return raw `-1` instead of `-ENOSYS`; this confirmed deviation is tracked by the [compatibility baseline](compatibility.md).
+Error conventions: a failing call returns a negative errno value (`-4` EINTR, `-9` EBADF, `-11` EAGAIN, `-12` ENOMEM, `-14` EFAULT, `-16` EBUSY, `-19` ENODEV, `-22` EINVAL, `-24` EMFILE, `-28` ENOSPC, `-32` EPIPE, `-110` ETIMEDOUT); libc reports it as `-1` with `errno`. User pointers are validated against the process VMA list; string copies are bounded; data copies use SMAP-aware fixup paths. Unknown syscall numbers return `-ENOSYS`, allowing accurate feature probing; the [compatibility baseline](compatibility.md) verifies that contract.
 
 ## Files and Descriptors
 
@@ -20,6 +20,7 @@ Error conventions: a failing call returns a negative errno value (`-4` EINTR, `-
 | 0 | `SYS_READ` | Read from fd; stdin polls keyboard + serial |
 | 1 | `SYS_WRITE` | Write to fd; stdout/stderr go to boot log / serial |
 | 2 | `SYS_OPEN` | Open with O_CREAT/O_TRUNC/O_APPEND |
+| 21 | `SYS_ACCESS` | Check path permissions with the caller's uid/gid |
 | 3 | `SYS_CLOSE` | Close fd |
 | 4 | `SYS_STAT` | Stat a path |
 | 17 | `SYS_PREAD64` | Positioned read without changing the descriptor offset |
@@ -29,6 +30,7 @@ Error conventions: a failing call returns a negative errno value (`-4` EINTR, `-
 | 78 | `SYS_GETDENTS` | Stateful readdir: one entry per call |
 | 83 | `SYS_MKDIR` | Create directory |
 | 87 | `SYS_UNLINK` | Delete file |
+| 95 | `SYS_UMASK` | Return the old mask and set the thread group's file-creation mask |
 | 224 | `SYS_RENAME` | Rename file or directory |
 | 225 | `SYS_RMDIR` | Remove empty directory |
 | 277 | `SYS_FTRUNCATE` | Resize an open file; active mappings return `EBUSY` |
@@ -45,6 +47,7 @@ Error conventions: a failing call returns a negative errno value (`-4` EINTR, `-
 | 15 | `SYS_SIGRETURN` | Return from a signal handler |
 | 16 | `SYS_IOCTL` | Device-specific control; `ENOTTY` when unsupported |
 | 127 | `SYS_SIGPENDING` | Read the calling thread's pending set (arg2 is `sizeof(sigset_t)`) |
+| 130 | `SYS_RT_SIGSUSPEND` | Replace the mask, sleep until a signal is pending, restore the old mask |
 | 131 | `SYS_SIGALTSTACK` | Configure/query the calling thread's alternate handler stack |
 | 234 | `SYS_TGKILL` | Send a signal to one TID in a thread group, with `SI_TKILL` |
 | 24 | `SYS_YIELD` | Voluntary reschedule |
@@ -55,7 +58,9 @@ Error conventions: a failing call returns a negative errno value (`-4` EINTR, `-
 | 60 | `SYS_EXIT` | Exit with status; kills the other live threads in the group |
 | 61 | `SYS_WAIT4` | Wait for exit, stop, or continued events (`WNOHANG` = 1, `WUNTRACED` = 2, `WCONTINUED` = 8) |
 | 62 | `SYS_GETPROCS` | Snapshot the process list |
+| 100 | `SYS_TIMES` | Sampled self/waited-child CPU times and current monotonic ticks |
 | 102 | `SYS_GETUID` | Current thread-group uid |
+| 103 | `SYS_GETGID` | Current thread-group gid |
 | 105 | `SYS_SETUID` | Set the whole thread group's uid; root only, otherwise `-EPERM` |
 | 271 | `SYS_THREAD_CREATE` | Create a thread sharing the address space and fd table |
 | 297 | `SYS_THREAD_EXIT` | Terminate only the calling thread (never returns) |

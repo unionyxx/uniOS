@@ -2,7 +2,7 @@
 
 uniOS provides a small static C11 sysroot for native x86-64 programs. It is a starting point for ports, not a POSIX compatibility layer or a complete ISO C implementation. The in-tree graphical C++ applications use separate libraries and are outside this sysroot's scope.
 
-Third-party source stays outside the repository. The first recipe builds upstream zlib 1.3.1 and runs its example programs as guest tests; see [Upstream zlib](#upstream-zlib).
+Third-party source stays outside the repository. Recipes build upstream zlib 1.3.1 and dash 0.5.12 and run them as guest tests; see [Upstream zlib](#upstream-zlib) and [Upstream dash](#upstream-dash).
 
 ## Build the Sysroot
 
@@ -61,7 +61,8 @@ Build the port after configuring a uniOS build directory:
 
 ```sh
 meson compile -C build/debug ports-zlib
-# `ports` is an alias for the same target.
+meson compile -C build/debug ports-dash
+# `ports` is an alias that builds both ports.
 ```
 
 The explicit port target emits these files in `build/debug/` (or the corresponding release build directory):
@@ -85,6 +86,24 @@ Boot images stage the executables as `/bin/zlib-example.elf` and `/bin/minigzip.
 - decompresses the host-generated gzip fixture with minigzip and compares it to the staged expected bytes.
 
 The summary's `zlib=PASS` token is a required smoke marker and `zlib=FAIL` fails immediately. These tests run only inside uniOS; host-side checks never execute target programs. The port is static-only and currently covers upstream's library, example, and minigzip, not the additional contrib programs or the `infcover` coverage test.
+
+## Upstream dash
+
+`ports/dash/recipe.json` pins the unmodified upstream dash 0.5.12 release at <http://gondor.apana.org.au/~herbert/dash/files/dash-0.5.12.tar.gz>, with SHA-256 `6a474ac46e8b0b32916c4c60df694c82058d3297d8b385b74508030ca4a8f28a`. This is the release archive, not the smaller kernel.org source snapshot. `tools/port_dash.py` follows the zlib recipe rules: downloads and extracted source stay under the ignored build directory, cached and downloaded hashes must match, archive paths and member types are validated, and no upstream source, tarball, or binary is committed.
+
+Build it with `meson compile -C build/debug ports-dash` or through the combined `ports` alias. The target emits `dash.elf` and `dash-COPYING` in the build directory. Boot images stage the executable as `/bin/dash.elf`, the license as `/usr/share/licenses/dash/COPYING`, and the in-tree runtime fixture as `/usr/share/dash/runtime.sh`.
+
+The driver uses the release's own Autoconf configure script with distinct build and host triplets, `CC_FOR_BUILD` for native generator helpers, and the staged uniOS compiler and tools. It requires cross mode and successful compile/link probes for the actual sysroot implementations used below. It never executes a target binary on the host. The selected build is static and uses no libedit; filename matching and globbing use dash's own upstream implementations rather than libc `fnmatch`/`glob`. There are no dash source patches or semantic test accommodations. The driver checks the configure results and the final x86-64 static `ET_EXEC`, including the absence of `PT_INTERP`, `PT_DYNAMIC`, and shared-library dependencies.
+
+Debug boots run the threadtest `dash` scenario, which covers:
+
+- noninteractive builtins, integer and decimal-floating `printf`, `test`, variables, input and output redirection, nested external execution, `$?`, and command-not-found/exit statuses;
+- a real staged script with arithmetic, a loop, a function, permission tests, upstream globbing, `umask`, `times`, and an external command;
+- an interactive dash on a controlling PTY running upstream `jobs`, `bg`, and `fg` against stopped and running native child processes, followed by a clean `exit`, hangup, and reap.
+
+`dash=PASS` is a required smoke marker and `dash=FAIL` fails immediately. This is a working runtime slice, not upstream's complete test suite or a claim of POSIX shell conformance. The native `/bin/shell.elf` remains the desktop shell. The port does not provide libedit-backed history or `fc`, user lookup through `getpwnam`, resource limits through `getrlimit`/`ulimit`, shared-address-space `vfork`, or libc `fnmatch`/`glob`; configure and upstream's own conditional code select the corresponding supported paths. `vfork()` is the POSIX-permitted independent-address-space form implemented with native `fork()`.
+
+The supporting libc surface remains deliberately narrow. `wait3` accepts only a null rusage pointer, `faccessat` supports `AT_FDCWD` (and absolute paths regardless of the ignored descriptor), there are no supplementary groups, and uid/gid each have one real/effective value under the native credential model. Decimal floating conversions support `%f`, `%e`, and `%g` with at most 18 digits of precision; hexadecimal `%a` conversions and out-of-range fixed conversions report errors instead of printing fabricated text. `times()` reports timer-sampled user/system CPU time and waited-child time in `CLK_TCK` units, not cycle-exact hardware accounting.
 
 ## Supported Surface and Porting Limits
 
