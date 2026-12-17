@@ -1974,7 +1974,7 @@ static bool scenario_coreutils(void)
     // Every command is its own program, and all of them are one program.
     static const char *const names[] = {"[",     "base64", "basename", "cat",  "cp",    "cut",  "dd",  "dirname", "du",
                                         "echo",  "env",    "false",    "head", "mkdir", "mv",   "pwd", "rm",      "seq",
-                                        "sleep", "tail",   "tee",      "test", "tr",    "true", "wc"};
+                                        "sleep", "sort",   "tail",     "tee",  "test", "tr",    "true", "wc"};
     struct stat first;
     bool sized = false;
     for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
@@ -2220,6 +2220,47 @@ static bool scenario_coreutils(void)
     ok &= coreutil_check("base64 -d one", CU_ARGS("/bin/base64", "-d", "-"), 0, "alpha\n", "", encoded_one);
     ok &= coreutil_check("base64 -d whole", CU_ARGS("/bin/base64", "-d", "-"), 0, content, "", encoded);
     ok &= coreutil_check("base64 bad", CU_ARGS("/bin/base64", "-d", "-"), 1, "", "base64: invalid input\n", bad64);
+
+    static char sort_text[] = "/cu-sort-text.txt";
+    static char sort_numeric[] = "/cu-sort-numeric.txt";
+    ok &= coreutil_write_fixture(sort_text, "pear\napple\nOrange\nbanana\napple\n") &&
+          coreutil_write_fixture(sort_numeric, "10\n-2\n1.0\n1\n20\n1.5\n");
+    ok &= coreutil_check("sort text", CU_ARGS("/bin/sort", sort_text), 0, "Orange\napple\napple\nbanana\npear\n", "",
+                         NULL);
+    ok &= coreutil_check("sort -f", CU_ARGS("/bin/sort", "-f", sort_text), 0, "apple\napple\nbanana\nOrange\npear\n",
+                         "", NULL);
+    ok &= coreutil_check("sort -r", CU_ARGS("/bin/sort", "-r", sort_text), 0, "pear\nbanana\napple\napple\nOrange\n",
+                         "", NULL);
+    ok &=
+        coreutil_check("sort -u", CU_ARGS("/bin/sort", "-u", sort_text), 0, "Orange\napple\nbanana\npear\n", "", NULL);
+    ok &= coreutil_check("sort -n", CU_ARGS("/bin/sort", "-n", sort_numeric), 0, "-2\n1.0\n1\n1.5\n10\n20\n", "", NULL);
+    ok &=
+        coreutil_check("sort -nr", CU_ARGS("/bin/sort", "-nr", sort_numeric), 0, "20\n10\n1.5\n1.0\n1\n-2\n", "", NULL);
+    ok &= coreutil_check("sort -nu", CU_ARGS("/bin/sort", "-nu", sort_numeric), 0, "-2\n1.0\n1.5\n10\n20\n", "", NULL);
+    ok &= coreutil_check("sort -o", CU_ARGS("/bin/sort", "-o", "/cu-sort-output.txt", sort_text), 0, "", "", NULL) &&
+          zlib_file_matches("/cu-sort-output.txt", "Orange\napple\napple\nbanana\npear\n", 31);
+    ok &= coreutil_check("sort missing", CU_ARGS("/bin/sort", "/cu-no-such-file"), 1, "",
+                         "sort: /cu-no-such-file: No such file or directory\n", NULL);
+
+    // A line can cross the streaming buffer without being split or truncated.
+    static char sort_long[70001];
+    static char sort_long_input[70007];
+    static char sort_long_expected[70007];
+    memset(sort_long, 'x', 70000);
+    sort_long[70000] = '\n';
+    memcpy(sort_long_input, sort_long, sizeof(sort_long));
+    memcpy(sort_long_input + sizeof(sort_long), "first\n", 6);
+    memcpy(sort_long_expected, "first\n", 6);
+    memcpy(sort_long_expected + 6, sort_long, sizeof(sort_long));
+    ok &= zlib_write_file("/cu-sort-long-input", sort_long_input, sizeof(sort_long_input)) &&
+          coreutil_check("sort long line", CU_ARGS("/bin/sort", "-o", "/cu-sort-long-output", "/cu-sort-long-input"), 0,
+                         "", "", NULL) &&
+          zlib_file_matches("/cu-sort-long-output", sort_long_expected, sizeof(sort_long_expected));
+    unlink(sort_text);
+    unlink(sort_numeric);
+    unlink("/cu-sort-output.txt");
+    unlink("/cu-sort-long-input");
+    unlink("/cu-sort-long-output");
 
     // File creation, trees, block copies, disk usage and rename fallback.
     coreutil_cleanup_tree("/cu-fileops", 0);

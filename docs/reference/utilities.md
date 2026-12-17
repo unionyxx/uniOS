@@ -40,6 +40,7 @@ Every command follows the same rules.
 | `rm` | `[-f] [-r\|-R] file ...` | Removes files or recursive directory trees; `-f` ignores missing operands. |
 | `seq` | `[-w] [-s separator] [first [increment]] last` | Prints a sequence of numbers; `-w` pads to equal width and `-s` sets the separator. |
 | `sleep` | `duration ...` | Waits for the sum of the durations; `s`, `m`, `h` and `d` suffixes are accepted. |
+| `sort` | `[-nruf] [-o output] [file ...]` | Stably sorts arbitrary-length lines with numeric, reverse, unique and ASCII case-folding options. |
 | `tail` | `[-f] [-c bytes \| -n lines] [file ...]` | Prints the last lines or bytes, or from the N-th with `+N`; `-f` keeps watching. |
 | `tee` | `[-ai] [file ...]` | Copies standard input to standard output and to each file; `-a` appends and `-i` ignores `SIGINT`. |
 | `test` | `[!] [operand ...]` | Evaluates string, integer and file predicates, negation, `-a`, `-o`, and parentheses. |
@@ -53,6 +54,7 @@ Details worth knowing:
 
 - `tail` reads a regular file through its mapping and scans backwards from the end, so the cost follows the lines printed rather than the file. A stream is buffered, and the buffer is trimmed to the wanted lines as it grows, so memory follows those lines rather than the input. `-f` checks for growth every 250 ms and prints a header when output moves to another file.
 - `seq` computes each term as `first + i * increment` instead of adding the step repeatedly, which keeps terms such as `0 0.5 1` exact at the precision of their operands. A step that points away from the last operand prints nothing.
+- `sort` uses a stable bottom-up mergesort, taking O(n log n) comparisons and O(n) auxiliary line storage. It streams input in 64 KiB chunks with no fixed line-length or line-count cap, parses numeric keys once, and opens `-o` only after every input has been read so the output may replace an input safely.
 - `wc -m` counts UTF-8 code points by skipping continuation bytes, which is exact for valid UTF-8.
 - `cut` accepts `N`, `N-M`, `N-` and `-M` ranges. Byte output is ordered and deduplicated even when the list is not. Empty selected fields and empty lines retain their newlines; only `-s` suppresses an undelimited line. A list can contain at most 64 ranges.
 - `test` returns 0 for true, 1 for false and 2 for an invalid expression. It supports the file predicates in `test.c`, string and signed-integer comparisons, `-nt`, `-ot`, `-ef`, and compound expressions.
@@ -85,4 +87,4 @@ Debug boots run the threadtest `coreutils` scenario, which:
 
 ## Boundaries
 
-This is not a complete Unix userland. There is no pattern matching yet, so `grep`, `sed` and `expr` are absent; `sort`, `uniq`, `ls`, `touch`, `chmod`, `chown`, `ln`, `df`, `date`, `uname` and `id` come next. `cut -c` and `tr` operate on bytes, not locale-specific multibyte characters. Until symbolic links exist, `test -h` and `test -L` are false and `pwd -L` is the same as `pwd -P`. The base64 decoder ignores newlines but no other non-alphabet bytes. `head` does not accept negative counts, and `echo` does not interpret escapes. `dd` works on files and standard streams; there are no `/dev/zero`, `/dev/null`, `/dev/urandom` or raw block-device nodes, and no per-file `fsync` conversion. The [POSIX compatibility baseline](compatibility.md) makes no claim about these utilities beyond the scenario above.
+This is not a complete Unix userland. There is no pattern matching yet, so `grep`, `sed` and `expr` are absent; `uniq`, `ls`, `touch`, `chmod`, `chown`, `ln`, `df`, `date`, `uname` and `id` come next. `sort` uses byte order and ASCII case folding, with no locale collation or `-k` field keys. `cut -c` and `tr` operate on bytes, not locale-specific multibyte characters. Until symbolic links exist, `test -h` and `test -L` are false and `pwd -L` is the same as `pwd -P`. The base64 decoder ignores newlines but no other non-alphabet bytes. `head` does not accept negative counts, and `echo` does not interpret escapes. `dd` works on files and standard streams; there are no `/dev/zero`, `/dev/null`, `/dev/urandom` or raw block-device nodes, and no per-file `fsync` conversion. The [POSIX compatibility baseline](compatibility.md) makes no claim about these utilities beyond the scenario above.

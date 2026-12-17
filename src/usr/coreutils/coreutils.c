@@ -35,6 +35,7 @@ static const Coreutil k_commands[] = {
     {"rm", "[-f] [-r|-R] file ...", "remove files and directory trees", coreutil_rm},
     {"seq", "[-w] [-s separator] [first [increment]] last", "print a sequence of numbers", coreutil_seq},
     {"sleep", "duration ...", "wait for the given time", coreutil_sleep},
+    {"sort", "[-nruf] [-o output] [file ...]", "sort lines of text", coreutil_sort},
     {"tail", "[-f] [-c bytes | -n lines] [file ...]", "print the last part of files", coreutil_tail},
     {"tee", "[-ai] [file ...]", "copy standard input to files and to standard output", coreutil_tee},
     {"test", "[!] [operand ...]", "evaluate a conditional expression", coreutil_test},
