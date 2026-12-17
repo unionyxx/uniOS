@@ -3856,6 +3856,115 @@ out:
 
 /* ---- file-backed VM: demand faults, COW, fork and cache coherence. ------ */
 
+static uint8_t filevm_pattern(uint64_t offset)
+{
+    return (uint8_t)(offset * 37u + 11u);
+}
+
+static bool filevm_fill_file(const char *path, bool write_data)
+{
+    static const uint64_t fill_bytes = 768 * 1024;
+    uint8_t chunk[65536];
+    int fd = open(path, O_RDWR | (write_data ? O_CREAT | O_TRUNC : 0), 0644);
+    if (fd < 0)
+        return false;
+    bool ok = true;
+    for (uint64_t offset = 0; offset < fill_bytes; offset += sizeof(chunk)) {
+        if (write_data) {
+            for (size_t i = 0; i < sizeof(chunk); i++)
+                chunk[i] = filevm_pattern(offset + i);
+            if (write(fd, chunk, sizeof(chunk)) != (ssize_t)sizeof(chunk)) {
+                ok = false;
+                break;
+            }
+        } else {
+            if (pread(fd, chunk, sizeof(chunk), offset) != (ssize_t)sizeof(chunk)) {
+                ok = false;
+                break;
+            }
+            for (size_t i = 0; i < sizeof(chunk); i++) {
+                if (chunk[i] != filevm_pattern(offset + i)) {
+                    ok = false;
+                    break;
+                }
+            }
+        }
+        if (!ok)
+            break;
+    }
+    close(fd);
+    return ok;
+}
+
+static bool scenario_filevm_pressure(void)
+{
+    static const char fill_a[] = "/FILEVM.FILLA";
+    static const char fill_b[] = "/FILEVM.FILLB";
+    static const char disk_path[] = "/data/FILEVM.PRESS";
+    static const char root_path[] = "/FILEVM.PRESS";
+    const char *path = disk_path;
+    int fd = -1;
+    void *mapping = MAP_FAILED;
+    bool ok = false;
+    const char *stage = "cache fill A";
+
+    unlink(fill_a);
+    unlink(fill_b);
+    unlink(disk_path);
+    unlink(root_path);
+    if (!filevm_fill_file(fill_a, true))
+        goto out;
+    stage = "cache fill B";
+    if (!filevm_fill_file(fill_b, true))
+        goto out;
+
+    stage = "small mapped file";
+    fd = open(path, O_RDWR | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) {
+        path = root_path;
+        fd = open(path, O_RDWR | O_CREAT | O_TRUNC, 0644);
+    }
+    if (fd < 0)
+        goto out;
+    uint8_t small[8192];
+    for (size_t i = 0; i < sizeof(small); i++)
+        small[i] = filevm_pattern(i);
+    if (write(fd, small, sizeof(small)) != (ssize_t)sizeof(small))
+        goto out;
+    mapping = mmap(NULL, sizeof(small), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if (mapping == MAP_FAILED)
+        goto out;
+    volatile uint8_t *bytes = (volatile uint8_t *)mapping;
+    for (size_t i = 0; i < sizeof(small); i++) {
+        if (bytes[i] != filevm_pattern(i))
+            goto out;
+    }
+
+    stage = "eviction with mapped pages";
+    if (!filevm_fill_file(fill_a, false))
+        goto out;
+    sync();
+    for (size_t i = 0; i < sizeof(small); i++) {
+        if (bytes[i] != filevm_pattern(i))
+            goto out;
+    }
+    ok = true;
+
+out:
+    if (!ok)
+        LOG_ERROR(LOG_SCOPE, "scenario filevm pressure: failed at %s, errno %d", stage, errno);
+    if (mapping != MAP_FAILED)
+        (void)munmap(mapping, sizeof(small));
+    if (fd >= 0)
+        close(fd);
+    sync();
+    unlink(fill_a);
+    unlink(fill_b);
+    unlink(disk_path);
+    unlink(root_path);
+    return ok;
+}
+
 static bool scenario_filevm(void)
 {
     static const char disk_path[] = "/data/FILEVM.BIN";
@@ -4016,6 +4125,8 @@ out:
     unlink(root_path);
     unlink(disk_renamed);
     unlink(root_renamed);
+    if (ok)
+        ok = scenario_filevm_pressure();
     return ok;
 }
 
@@ -4490,7 +4601,8 @@ int main(int argc, char **argv)
     LOG_INFO(
         LOG_SCOPE,
         "thread self-test summary: create=%s mutex=%s cond=%s join=%s detach=%s tls=%s wavprobe=%s proc=%s priv=%s "
-        "exec=%s net=%s sig=%s fault=%s child=%s jobs=%s time=%s pty=%s libc=%s stdio=%s zlib=%s filevm=%s unix=%s term=%s",
+        "exec=%s net=%s sig=%s fault=%s child=%s jobs=%s time=%s pty=%s libc=%s stdio=%s zlib=%s filevm=%s unix=%s "
+        "term=%s",
         create_ok ? "PASS" : "FAIL", mutex_ok ? "PASS" : "FAIL", cond_ok ? "PASS" : "FAIL", join_ok ? "PASS" : "FAIL",
         detach_ok ? "PASS" : "FAIL", tls_ok ? "PASS" : "FAIL", wavprobe_ok ? "PASS" : "FAIL", proc_ok ? "PASS" : "FAIL",
         priv_ok ? "PASS" : "FAIL", exec_ok ? "PASS" : "FAIL", net_ok ? (g_net_skipped ? "SKIP" : "PASS") : "FAIL",
