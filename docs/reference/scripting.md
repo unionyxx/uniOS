@@ -12,6 +12,8 @@ cat /data/diagnostics.sh | uosh
 
 A script named explicitly as `uosh script` must be readable, not executable. `$0` is the script path (or the optional name after `-c`), `$1` and later parameters are its arguments, and `$#` is the argument count. The shell exits with the last command status, or the status supplied to `exit`.
 
+An executable script can also start with `#!/bin/uosh` and run directly through exec or `PATH`. The kernel accepts one optional interpreter argument and nested scripts up to four transitions. It replaces the original `argv[0]` with the interpreter, optional argument, and script path, then appends `argv[1..]`; see [Processes — Exec](processes.md#exec) for exact bounds and errors.
+
 `source file` (or `. file`) executes in the current shell. `return [status]` leaves the innermost sourced file; nested sources are limited to 16 levels. Startup aliases and environment changes made by a sourced file remain in effect.
 
 Short options may be combined: `uosh -ic 'echo hi; exit 0'` and `-ci` are equivalent to `-i -c`. `exec utility [args]` replaces the shell image. `exec` with only redirections applies them permanently to the current shell.

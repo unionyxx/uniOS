@@ -1010,17 +1010,66 @@ struct ExecStrings
     char **vec = nullptr;
     char *bytes = nullptr;
     size_t count = 0;
+    size_t byte_capacity = 0;
 
     ~ExecStrings()
     {
-        free(vec);
+        free((void *)vec);
         free(bytes);
     }
 };
 
 // Limits on one exec vector.
 constexpr size_t EXEC_MAX_STRINGS = 4096;
-constexpr size_t EXEC_MAX_BYTES = 128 * 1024;
+constexpr size_t EXEC_MAX_BYTES = 128u * 1024u;
+
+[[nodiscard]] static int64_t exec_prepend_script(ExecStrings *base, const char *interpreter, const char *argument,
+                                                 const char *script)
+{
+    const size_t inserted = argument && argument[0] ? size_t{3} : size_t{2};
+    if (base->count > EXEC_MAX_STRINGS - inserted)
+        return -E2BIG;
+
+    size_t bytes = kstring::strlen(interpreter) + 1 + kstring::strlen(script) + 1;
+    if (inserted == 3)
+        bytes += kstring::strlen(argument) + 1;
+    for (size_t i = 1; i < base->count; i++)
+        bytes += kstring::strlen(base->vec[i]) + 1;
+    if (bytes > EXEC_MAX_BYTES)
+        return -E2BIG;
+
+    char **vec = static_cast<char **>(malloc((base->count + inserted + 1) * sizeof(char *)));
+    char *storage = static_cast<char *>(malloc(bytes ? bytes : 1));
+    if (!vec || !storage) {
+        free((void *)vec);
+        free(storage);
+        return -ENOMEM;
+    }
+
+    size_t cursor = 0;
+    auto append = [&](const char *text, size_t index) {
+        const size_t length = kstring::strlen(text);
+        kstring::memcpy(storage + cursor, text, length + 1);
+        vec[index] = storage + cursor;
+        cursor += length + 1;
+    };
+    size_t index = 0;
+    append(interpreter, index++);
+    if (inserted == 3)
+        append(argument, index++);
+    append(script, index++);
+    for (size_t i = 1; i < base->count; i++)
+        append(base->vec[i], index++);
+    vec[index] = nullptr;
+
+    free((void *)base->vec);
+    free(base->bytes);
+    base->vec = vec;
+    base->bytes = storage;
+    base->count = base->count ? base->count - 1 + inserted : inserted;
+    base->byte_capacity = bytes;
+    return 0;
+}
 
 // Returns 0, or -errno: EFAULT for a pointer that is not readable user
 // memory, E2BIG past either limit.
@@ -1037,7 +1086,7 @@ constexpr size_t EXEC_MAX_BYTES = 128 * 1024;
     for (;;) {
         const char *str = nullptr;
         STAC();
-        const bool ok = safe_copy_from_user(&str, user_vec + count, sizeof(str));
+        const bool ok = safe_copy_from_user((void *)&str, (const void *)(user_vec + count), sizeof(str));
         CLAC();
         if (!ok)
             return -EFAULT;
@@ -1056,6 +1105,7 @@ constexpr size_t EXEC_MAX_BYTES = 128 * 1024;
 
     out->vec = static_cast<char **>(malloc((count + 1) * sizeof(char *)));
     out->bytes = static_cast<char *>(malloc(bytes ? bytes : 1));
+    out->byte_capacity = bytes;
     if (!out->vec || !out->bytes)
         return -ENOMEM;
 
@@ -1063,13 +1113,16 @@ constexpr size_t EXEC_MAX_BYTES = 128 * 1024;
     for (size_t i = 0; i < count; i++) {
         const char *str = nullptr;
         STAC();
-        const bool ok = safe_copy_from_user(&str, user_vec + i, sizeof(str));
+        const bool ok = safe_copy_from_user((void *)&str, (const void *)(user_vec + i), sizeof(str));
         CLAC();
         if (!str || !ok)
             return -EFAULT;
         const size_t len = validate_user_string(str, EXEC_MAX_BYTES + 1);
         if (len == static_cast<size_t>(-1))
             return -EFAULT; // replaced by a bad or oversized string since pass 1
+        const size_t used = static_cast<size_t>(cursor - out->bytes);
+        if (used > out->byte_capacity || len + 1 > out->byte_capacity - used)
+            return -E2BIG; // replaced by a longer string since pass 1
         STAC();
         const bool copied = safe_copy_from_user(cursor, str, len + 1);
         CLAC();
@@ -1118,6 +1171,85 @@ struct ExecImage
             vfs_close_vnode(node);
     }
 };
+
+struct ShebangInfo
+{
+    bool active = false;
+    char interpreter[512] = {};
+    char argument[256] = {};
+};
+
+// Read only the bounded first line. The final interpreter is opened through
+// the normal ELF path below, so scripts and binaries share permission checks.
+[[nodiscard]] static int64_t exec_read_shebang(const char *resolved, ShebangInfo *out)
+{
+    int lookup_err = 0;
+    VNode *node = vfs_lookup_vnode_ex(resolved, &lookup_err);
+    if (!node)
+        return -lookup_err;
+    if (node->is_dir || !vfs_check_permission(node, 1) || !node->ops || !node->ops->read) {
+        vfs_close_vnode(node);
+        return -EACCES;
+    }
+    if (node->size < 2) {
+        vfs_close_vnode(node);
+        return 0;
+    }
+
+    uint8_t line[256];
+    const size_t bytes = node->size < sizeof(line) ? static_cast<size_t>(node->size) : sizeof(line);
+    if (!elf_read_file(node, line, bytes, 0)) {
+        vfs_close_vnode(node);
+        return -EIO;
+    }
+    if (line[0] != '#' || line[1] != '!') {
+        vfs_close_vnode(node);
+        return 0;
+    }
+
+    size_t end = 0;
+    while (end < bytes && line[end] != '\n') {
+        if (line[end] == 0) {
+            vfs_close_vnode(node);
+            return -ENOEXEC;
+        }
+        end++;
+    }
+    if (end == sizeof(line)) {
+        vfs_close_vnode(node);
+        return -ENOEXEC;
+    }
+    while (end > 0 && (line[end - 1] == '\r' || line[end - 1] == ' ' || line[end - 1] == '\t'))
+        end--;
+
+    size_t start = 2;
+    while (start < end && (line[start] == ' ' || line[start] == '\t'))
+        start++;
+    size_t name_end = start;
+    while (name_end < end && line[name_end] != ' ' && line[name_end] != '\t')
+        name_end++;
+    if (name_end == start || line[start] != '/' || name_end - start >= sizeof(out->interpreter)) {
+        vfs_close_vnode(node);
+        return -ENOEXEC;
+    }
+
+    kstring::memcpy(out->interpreter, line + start, name_end - start);
+    out->interpreter[name_end - start] = '\0';
+    size_t argument_start = name_end;
+    while (argument_start < end && (line[argument_start] == ' ' || line[argument_start] == '\t'))
+        argument_start++;
+    if (end - argument_start >= sizeof(out->argument)) {
+        vfs_close_vnode(node);
+        return -ENOEXEC;
+    }
+    if (argument_start < end) {
+        kstring::memcpy(out->argument, line + argument_start, end - argument_start);
+        out->argument[end - argument_start] = '\0';
+    }
+    out->active = true;
+    vfs_close_vnode(node);
+    return 0;
+}
 
 // Open an executable and read its header prefix. Cache-backed, congruent
 // images need no whole-file buffer; every other image retains the eager path.
@@ -1213,6 +1345,42 @@ struct ExecImage
     }
     char resolved[512];
     vfs_resolve_relative_path(cwd, k_path, resolved);
+
+    // A script contributes its interpreter, optional argument, and pathname
+    // before the original argv[1..]. Resolve iteratively so nested scripts
+    // use the same bounded parser and permission checks. Four transitions are
+    // allowed; a repeated interpreter or a fifth returns ELOOP.
+    char interpreters[4][512];
+    size_t interpreter_count = 0;
+    for (size_t depth = 0; depth < 4; depth++) {
+        ShebangInfo script;
+        err = exec_read_shebang(resolved, &script);
+        if (err < 0)
+            return err;
+        if (!script.active)
+            break;
+        for (size_t i = 0; i < interpreter_count; i++) {
+            if (kstring::strcmp(interpreters[i], script.interpreter) == 0)
+                return -ELOOP;
+        }
+        if (kstring::strcmp(resolved, script.interpreter) == 0)
+            return -ELOOP;
+
+        kstring::strncpy(interpreters[interpreter_count++], script.interpreter, 511);
+        err = exec_prepend_script(&argv, script.interpreter, script.argument[0] ? script.argument : nullptr, resolved);
+        if (err < 0)
+            return err;
+        kstring::strncpy(resolved, script.interpreter, 511);
+        resolved[511] = '\0';
+    }
+    if (interpreter_count == 4) {
+        ShebangInfo fifth;
+        err = exec_read_shebang(resolved, &fifth);
+        if (err < 0)
+            return err;
+        if (fifth.active)
+            return -ELOOP;
+    }
 
     ExecImage image;
     err = exec_open_image(resolved, &image);

@@ -1444,6 +1444,17 @@ static int exec_image_check(int argc, char **argv)
     return stack_probe(63) == 192 ? 0 : 15;
 }
 
+static bool coreutil_check(const char *label, char *const argv[], int want_status, const char *want_out,
+                           const char *want_err, const char *stdin_path);
+static bool coreutil_write_fixture(const char *path, const char *text);
+
+static bool exec_error_matches(const char *path, int expected)
+{
+    char *const args[] = {(char *)path, NULL};
+    errno = 0;
+    return execv(path, args) == -1 && errno == expected;
+}
+
 static bool scenario_exec(void)
 {
     /* A failed exec leaves the caller running with errno set. */
@@ -1483,6 +1494,67 @@ static bool scenario_exec(void)
         LOG_ERROR(LOG_SCOPE, "scenario exec: malformed program accepted, errno %d", refused_errno);
         return false;
     }
+
+    bool scripts_ok = true;
+    scripts_ok &= coreutil_write_fixture("/exec-script.uosh", "#!/bin/uosh\necho script:$0:$1:$2\n") &&
+                  coreutil_check("shebang direct", (char *const[]){"/exec-script.uosh", "a b", "", NULL}, 0,
+                                 "script:/exec-script.uosh:a b:\n", "", NULL);
+    scripts_ok &= coreutil_write_fixture("/exec-echo-script", "#!/bin/echo optional arg\n") &&
+                  coreutil_check("shebang optional argument", (char *const[]){"/exec-echo-script", "original", NULL}, 0,
+                                 "optional arg /exec-echo-script original\n", "", NULL);
+    scripts_ok &= coreutil_write_fixture("/bin/exec-uosh-script", "#!/bin/uosh\necho path:$0\n") &&
+                  coreutil_check("shebang PATH", (char *const[]){"/bin/env", "exec-uosh-script", NULL}, 0,
+                                 "path:/bin/exec-uosh-script\n", "", NULL);
+    scripts_ok &= coreutil_write_fixture("/exec-nested-a", "#!/exec-nested-b\n") &&
+                  coreutil_write_fixture("/exec-nested-b", "#!/bin/uosh\necho nested:$0\n") &&
+                  coreutil_check("shebang nested", (char *const[]){"/exec-nested-a", NULL}, 0,
+                                 "nested:/exec-nested-b\n", "", NULL);
+    struct stat root_fs;
+    struct stat data_fs;
+    const bool fat_scripts =
+        stat("/", &root_fs) == 0 && stat("/data", &data_fs) == 0 && root_fs.st_dev != data_fs.st_dev;
+    if (fat_scripts) {
+        scripts_ok &= coreutil_write_fixture("/data/exec-fat-script", "#!/bin/uosh\necho fat:$0\n") &&
+                      coreutil_check("shebang FAT", (char *const[]){"/data/exec-fat-script", NULL}, 0,
+                                     "fat:/data/exec-fat-script\n", "", NULL);
+    }
+    setenv("UNIOS_SCRIPT_ENV", "yes", 1);
+    scripts_ok &= coreutil_write_fixture("/exec-env-script", "#!/bin/uosh\necho env:$UNIOS_SCRIPT_ENV:$0:$1\n") &&
+                  coreutil_check("shebang environment", (char *const[]){"/exec-env-script", "a b", NULL}, 0,
+                                 "env:yes:/exec-env-script:a b\n", "", NULL);
+    unsetenv("UNIOS_SCRIPT_ENV");
+
+    scripts_ok &= coreutil_write_fixture("/exec-cycle-a", "#!/exec-cycle-b\n") &&
+                  coreutil_write_fixture("/exec-cycle-b", "#!/exec-cycle-a\n") &&
+                  exec_error_matches("/exec-cycle-a", ELOOP);
+    scripts_ok &= coreutil_write_fixture("/exec-empty-interpreter", "#!\n") &&
+                  exec_error_matches("/exec-empty-interpreter", ENOEXEC);
+    scripts_ok &= coreutil_write_fixture("/exec-missing-interpreter", "#!/no/such/interpreter\n") &&
+                  exec_error_matches("/exec-missing-interpreter", ENOENT);
+    scripts_ok &= coreutil_write_fixture("/exec-denied-interpreter", "#!/etc/passwd\n") &&
+                  exec_error_matches("/exec-denied-interpreter", EACCES);
+    if (fat_scripts) {
+        scripts_ok &=
+            coreutil_write_fixture("/data/exec-text", "plain text\n") && exec_error_matches("/data/exec-text", ENOEXEC);
+    }
+    {
+        char long_header[256];
+        memset(long_header, 'x', sizeof(long_header));
+        memcpy(long_header, "#!", 2);
+        scripts_ok &= coreutil_write_fixture("/exec-long-header", long_header) &&
+                      exec_error_matches("/exec-long-header", ENOEXEC);
+    }
+
+    static const char *const script_paths[] = {
+        "/exec-script.uosh", "/exec-echo-script",       "/bin/exec-uosh-script",     "/exec-nested-a",
+        "/exec-nested-b",    "/data/exec-fat-script",   "/exec-env-script",          "/exec-cycle-a",
+        "/exec-cycle-b",     "/exec-empty-interpreter", "/exec-missing-interpreter", "/exec-denied-interpreter",
+        "/data/exec-text",   "/exec-long-header",
+    };
+    for (size_t i = 0; i < sizeof(script_paths) / sizeof(script_paths[0]); i++)
+        unlink(script_paths[i]);
+    if (!scripts_ok)
+        return false;
 
     int keep_fd = open("/etc/system.conf", O_RDONLY);
     int drop_fd = open("/etc/system.conf", O_RDONLY | O_CLOEXEC);

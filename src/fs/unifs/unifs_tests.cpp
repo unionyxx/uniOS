@@ -91,15 +91,20 @@ KTEST(unifs_mode_follows_content)
     static const uint8_t header[8] = {0x7F, 'E', 'L', 'F', 2, 1, 1, 0};
     const int text = static_cast<int>(vfs_open("/unifs_text_mode", O_CREAT | O_RDWR, 0));
     const int program = static_cast<int>(vfs_open("/unifs_program_mode", O_CREAT | O_RDWR, 0));
-    KTEST_EXPECT(text >= 0 && program >= 0);
-    if (text >= 0 && program >= 0) {
+    const int script = static_cast<int>(vfs_open("/unifs_script_mode", O_CREAT | O_RDWR, 0));
+    KTEST_EXPECT(text >= 0 && program >= 0 && script >= 0);
+    if (text >= 0 && program >= 0 && script >= 0) {
+        static const char shebang[] = "#!/bin/uosh\n";
         KTEST_EXPECT_EQ(vfs_write(text, "not a program", 13), 13);
         KTEST_EXPECT_EQ(vfs_write(program, header, sizeof(header)), static_cast<int64_t>(sizeof(header)));
+        KTEST_EXPECT_EQ(vfs_write(script, shebang, sizeof(shebang) - 1), static_cast<int64_t>(sizeof(shebang) - 1));
     }
     if (text >= 0)
         KTEST_EXPECT_EQ(vfs_close(text), 0);
     if (program >= 0)
         KTEST_EXPECT_EQ(vfs_close(program), 0);
+    if (script >= 0)
+        KTEST_EXPECT_EQ(vfs_close(script), 0);
 
     // Every lookup builds the node again and decides the mode from the content.
     const int text_stat = vfs_stat("/unifs_text_mode", &info);
@@ -110,9 +115,18 @@ KTEST(unifs_mode_follows_content)
     KTEST_EXPECT_EQ(program_stat, 0);
     if (program_stat == 0)
         KTEST_EXPECT_EQ(info.st_mode & 07777, 0755);
+    const int script_stat = vfs_stat("/unifs_script_mode", &info);
+    KTEST_EXPECT_EQ(script_stat, 0);
+    if (script_stat == 0)
+        KTEST_EXPECT_EQ(info.st_mode & 07777, 0755);
+    const int config_stat = vfs_stat("/etc/uosh.rc", &info);
+    KTEST_EXPECT_EQ(config_stat, 0);
+    if (config_stat == 0)
+        KTEST_EXPECT_EQ(info.st_mode & 07777, 0644);
 
     KTEST_EXPECT_EQ(vfs_unlink("/unifs_text_mode"), 0);
     KTEST_EXPECT_EQ(vfs_unlink("/unifs_program_mode"), 0);
+    KTEST_EXPECT_EQ(vfs_unlink("/unifs_script_mode"), 0);
 }
 
 // A file written into the overlay keeps the times it is given across

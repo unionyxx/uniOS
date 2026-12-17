@@ -12,12 +12,12 @@ One line per item, with the file that proves the current state. Order within a s
 - Desktop visual refresh and bounded respawn backoff for WM, menubar, and dock (`src/usr/init/init.cpp`, `src/usr/apps/`, `src/usr/dock/`).
 - Native core utilities as one multi-call program staged under every command name, with a boot image that stores identical contents once (`src/usr/coreutils/`, `tools/mkunifs.py`, `docs/reference/utilities.md`).
 - Native `uosh` as the sole production shell, with native-command pipelines, job control, scripting, interactive editing, and no duplicated coreutil builtins (`src/usr/uosh/`, `src/usr/apps/terminal/`, `docs/reference/shell.md`).
+- Bounded kernel `#!` execution with interpreter argument insertion, nested-script cycle checks, and UNIFS/FAT coverage (`src/kernel/core/syscall.cpp`, `src/fs/unifs/`, `src/usr/threadtest/threadtest.c`).
 - Civil time and account lookup in libc, and stored file attributes: FAT32 timestamps, read-only modes, truncation, times and single-owner confirmation, plus `setuid` (`src/usr/libc/time_calendar.c`, `src/usr/libc/passwd.c`, `src/usr/libc/fileattrs.c`, `src/fs/fat32/fat32.cpp`, `src/fs/unifs/unifs.cpp`, `src/kernel/core/syscall.cpp`).
 
 ## Next — the highest-leverage gaps
 
 - **Own userland**: grow the native core utilities from the first tranche to pattern matching (`grep`, `sed`), `sort`/`uniq`/`cut`/`tr`, and the file utilities, keeping POSIX syntax and output (`src/usr/coreutils/`, `docs/reference/utilities.md`).
-- **Kernel `#!` execution**: bounded interpreter parsing and argument insertion for native scripts (`src/kernel/core/syscall.cpp`, `src/fs/unifs/`, `src/usr/uosh/`).
 - **Real Unix ports**: continue from zlib and dash to Git and curl. Keep each source pinned and hash-verified, add only real libc mechanisms, and prove behavior in the guest (`ports/`, `tools/port_zlib.py`, `docs/reference/ports.md`).
 - **Feature discovery and compatibility profiles**: selected `sysconf`/`confstr`/`pathconf` and a real libc `uname`, backed by the named baseline rather than premature `_POSIX_VERSION` or feature macros (`src/usr/libc/`, `include/uapi/`, `src/usr/posixtest/`, `docs/reference/compatibility.md`).
 - **Unix semantic audits**: blocking and interruption rules, file-description sharing, poll/epoll corner cases, filesystem atomicity, and file-VM behavior under concurrent I/O and memory pressure (`src/kernel/`, `src/fs/`, `src/mm/`, `src/usr/threadtest/threadtest.c`).

@@ -937,8 +937,13 @@ static uint64_t unifs_inode_number(string_view name)
 {
     const uint64_t flags = spinlock_acquire_irqsave(&g_ram_lock);
     UniFSFile file = {};
-    bool program = unifs_open_into(name, file) && file.size >= sizeof(ELF_MAGIC) &&
-                   kstring::memcmp(file.data, ELF_MAGIC, sizeof(ELF_MAGIC)) == 0;
+    bool program = unifs_open_into(name, file) && file.size >= 2;
+    if (program) {
+        const bool elf =
+            file.size >= sizeof(ELF_MAGIC) && kstring::memcmp(file.data, ELF_MAGIC, sizeof(ELF_MAGIC)) == 0;
+        const bool script = file.data[0] == '#' && file.data[1] == '!';
+        program = elf || script;
+    }
     spinlock_release_irqrestore(&g_ram_lock, flags);
     return program;
 }
