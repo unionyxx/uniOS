@@ -1432,9 +1432,9 @@ static void draw_file_icon_cell(Surface *win, AppState *state, const Rect &cell,
         if (thumb->img.pixels) {
             int pad = gui_scaled_metric(2);
             gui_fill_rounded_rect(win, icon_x - pad, icon_y - pad, icon_size + pad * 2, icon_size + pad * 2,
-                                  gui_radius_xs(), g_gui_style.app_surface_alt);
+                                  gui_radius_card(), g_gui_style.app_surface_alt);
             gui_draw_rounded_rect(win, icon_x - pad, icon_y - pad, icon_size + pad * 2, icon_size + pad * 2,
-                                  gui_radius_xs(), g_gui_style.border);
+                                  gui_radius_card(), g_gui_style.border);
             int tx = icon_x + (icon_size - thumb->img.width) / 2;
             int ty = icon_y + (icon_size - thumb->img.height) / 2;
             gui_blit_argb(win, thumb->img.pixels, thumb->img.width, thumb->img.height, tx, ty);
@@ -1487,7 +1487,7 @@ static void files_draw_table_row(Surface *win, const Rect *r, const FileRow *row
     if (!win || !r || !row || r->w <= 0 || r->h <= 0)
         return;
     const int pad = gui_space_1_5();
-    int rad = gui_radius_sm();
+    int rad = gui_radius_row();
     uint32_t wash = selected ? g_gui_style.accent_soft : (hovered ? gui_hover_wash_color() : 0);
     if (wash)
         gui_fill_rounded_rect(win, r->x, r->y, r->w, r->h, rad, wash);

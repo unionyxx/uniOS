@@ -90,7 +90,7 @@ void gui_draw_text_edit(Surface *s, int x, int y, int w, int h, TextEdit *te, bo
     const int space_1 = gui_space_1();
     const int space_2 = gui_space_2();
     const uint32_t bg = g_gui_style.app_bg;
-    int r = gui_corner_radius(w, h, gui_radius_sm());
+    int r = gui_corner_radius(w, h, gui_radius_field());
 
     gui_fill_rounded_rect(s, x, y, w, h, r, bg);
     if (focused) {

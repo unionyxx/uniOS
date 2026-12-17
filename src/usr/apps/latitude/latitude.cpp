@@ -2514,7 +2514,7 @@ static void draw_minimap(Surface *win, const AppState *state, Rect rect, int fir
             y1 = y0 + gui_scaled_metric(8);
         if (y1 > rect.y + rect.h)
             y1 = rect.y + rect.h;
-        gui_draw_rounded_rect(win, rect.x + 2, y0, rect.w - 4, y1 - y0, gui_radius_sm(), g_gui_style.border);
+        gui_draw_rounded_rect(win, rect.x + 2, y0, rect.w - 4, y1 - y0, gui_radius_row(), g_gui_style.border);
     }
 }
 
@@ -2637,7 +2637,7 @@ static void draw_latitude(Surface *win, AppState *state, LatitudeRects *rects)
         int tab_x = center_left + (center_w - tab_w) / 2;
         int tab_h = gui_app_control_h() + gui_scaled_metric(2);
         int tab_y = (header_h - tab_h) / 2;
-        gui_fill_rounded_rect(win, tab_x, tab_y, tab_w, tab_h, gui_radius_sm(), g_gui_style.app_surface_alt);
+        gui_fill_rounded_rect(win, tab_x, tab_y, tab_w, tab_h, gui_radius_row(), g_gui_style.app_surface_alt);
         char tab_label[160];
         snprintf(tab_label, sizeof(tab_label), "%s%s", state->buffer->title, state->buffer->modified ? " *" : "");
         gui_draw_text_clipped(win, gui_font_default(), tab_x + gui_space_1(),

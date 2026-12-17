@@ -222,7 +222,7 @@ static void draw_calendar(Surface *win, CalendarApp *app)
     rects->today_btn = gui_rect_make(w - pad - today_w, control_y, today_w, control_h);
     app->today_w.rect = rects->today_btn;
     {
-        int r = gui_radius_xs();
+        int r = gui_radius_row();
         if (app->today_w.hovered)
             gui_fill_rounded_rect(win, rects->today_btn.x, rects->today_btn.y, rects->today_btn.w, rects->today_btn.h,
                                   r, gui_hover_wash_color());

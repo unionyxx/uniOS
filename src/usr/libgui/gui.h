@@ -636,6 +636,21 @@ static inline int gui_radius_control(void)
     return gui_scaled_metric(12);
 }
 
+static inline int gui_radius_row(void)
+{
+    return gui_radius_sm();
+}
+
+static inline int gui_radius_card(void)
+{
+    return gui_radius_md();
+}
+
+static inline int gui_radius_field(void)
+{
+    return gui_radius_control();
+}
+
 static inline int gui_radius_utility(void)
 {
     return gui_scaled_metric(24);
@@ -658,7 +673,7 @@ static inline int gui_radius_alert(void)
 
 static inline int gui_panel_radius(int w, int h)
 {
-    return gui_corner_radius(w, h, gui_radius_md());
+    return gui_corner_radius(w, h, gui_radius_card());
 }
 
 static inline int gui_inset_radius(int outer_radius, int inset)

@@ -2642,7 +2642,7 @@ void gui_app_draw_nav_item(Surface *s, int x, int y, int w, int h, GuiGlyphKind 
     if (!s || w <= 0 || h <= 0)
         return;
     const int pad_x = gui_space_1();
-    const int r = gui_radius_sm();
+    const int r = gui_radius_row();
     if (active) {
         // Neutral selection capsule, not solid blue — the shared sidebar
         // selection uses a subtle white overlay with crisp white text.
@@ -2673,7 +2673,7 @@ void gui_app_draw_list_row(Surface *s, int x, int y, int w, int h, GuiGlyphKind 
         return;
     const int space_1 = gui_space_1();
     const int space_2 = gui_space_2();
-    const int r = gui_radius_sm();
+    const int r = gui_radius_row();
 
     // Flat rows: selection/hover are soft tonal washes, never framed boxes.
     if (active)
@@ -2718,7 +2718,7 @@ void gui_app_draw_badged_row(Surface *s, int x, int y, int w, int h, const char 
         return;
     const int space_1 = gui_space_1();
     const int space_2 = gui_space_2();
-    const int r = gui_radius_sm();
+    const int r = gui_radius_row();
 
     if (active)
         gui_fill_rounded_rect(s, x, y, w, h, r, g_gui_style.accent_soft);
@@ -2759,7 +2759,7 @@ void gui_app_draw_toggle_row(Surface *s, int x, int y, int w, int h, GuiGlyphKin
     const int space_2 = gui_space_2();
     (void)active;
     if (hovered)
-        gui_fill_rounded_rect(s, x, y, w, h, gui_radius_sm(), gui_hover_wash_color());
+        gui_fill_rounded_rect(s, x, y, w, h, gui_radius_row(), gui_hover_wash_color());
 
     int switch_w = scaled_metric_floor(38);
     int switch_h = scaled_metric_floor(22);

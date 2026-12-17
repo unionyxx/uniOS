@@ -85,7 +85,7 @@ void musicplayer_draw(App *app, Surface *canvas)
         if (y < header_h + gui_space_1())
             y = header_h + gui_space_1();
         int art_x = content_x + (content_w - art) / 2;
-        gui_fill_rounded_rect(canvas, art_x, y, art, art, gui_radius_sm(), g_gui_style.app_surface_alt);
+        gui_fill_rounded_rect(canvas, art_x, y, art, art, gui_radius_card(), g_gui_style.app_surface_alt);
         int gs = gui_scaled_metric(24);
         gui_draw_glyph(canvas, art_x + (art - gs) / 2, y + (art - gs) / 2, gs, GUI_GLYPH_MUSIC, g_gui_style.text_muted);
         y += art + gui_space_2();
@@ -149,7 +149,7 @@ void musicplayer_draw(App *app, Surface *canvas)
     if (y < header_h + gui_space_1())
         y = header_h + gui_space_1();
 
-    gui_fill_rounded_rect(canvas, content_x, y, art, art, gui_radius_sm(), g_gui_style.app_surface_alt);
+    gui_fill_rounded_rect(canvas, content_x, y, art, art, gui_radius_card(), g_gui_style.app_surface_alt);
     int gs = gui_scaled_metric(22);
     gui_draw_glyph(canvas, content_x + (art - gs) / 2, y + (art - gs) / 2, gs, GUI_GLYPH_MUSIC, g_gui_style.text_muted);
     int text_x = content_x + art + gui_space_2();

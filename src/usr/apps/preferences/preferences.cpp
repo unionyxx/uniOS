@@ -1041,7 +1041,7 @@ static void datetime_draw_city_row(Surface *win, const Rect *r, const char *city
     if (!win || !r || r->w <= 0 || r->h <= 0)
         return;
     if (highlight)
-        gui_fill_rounded_rect(win, r->x, r->y, r->w, r->h, gui_radius_sm(), gui_hover_wash_color());
+        gui_fill_rounded_rect(win, r->x, r->y, r->w, r->h, gui_radius_row(), gui_hover_wash_color());
 
     char offset_text[24];
     time_format_utc_offset(offset_text, sizeof(offset_text), offset_minutes);
