@@ -2,6 +2,7 @@
 #include <kernel/ktest.h>
 #include <kernel/mm/heap.h>
 #include <libk/kstring.h>
+#include <uapi/errno.h>
 
 #ifndef O_CREAT
 #define O_CREAT 0x40
@@ -112,4 +113,51 @@ KTEST(unifs_mode_follows_content)
 
     KTEST_EXPECT_EQ(vfs_unlink("/unifs_text_mode"), 0);
     KTEST_EXPECT_EQ(vfs_unlink("/unifs_program_mode"), 0);
+}
+
+// A file written into the overlay keeps the times it is given across
+// lookups, and its content-derived mode can only be confirmed. A file of the
+// boot image has no stored form to change.
+KTEST(unifs_setattr_keeps_times_of_written_files)
+{
+    const int fd = vfs_open("/unifs_times", O_CREAT | O_RDWR, 0);
+    KTEST_EXPECT(fd >= 0);
+    if (fd < 0)
+        return;
+    KTEST_EXPECT_EQ(vfs_write(fd, "not a program", 13), 13);
+    KTEST_EXPECT_EQ(vfs_close(fd), 0);
+
+    int err = 0;
+    VNode *file = vfs_lookup_vnode_ex("/unifs_times", &err);
+    KTEST_EXPECT(file != nullptr);
+    if (!file) {
+        vfs_unlink("/unifs_times");
+        return;
+    }
+    VfsAttrs attrs = {0, 111, 222};
+    KTEST_EXPECT_EQ(file->ops->setattr(file, &attrs, VFS_ATTR_ATIME | VFS_ATTR_MTIME), 0);
+    KTEST_EXPECT_EQ(file->mtime, 222);
+    vfs_close_vnode(file);
+
+    // A fresh lookup reads the stored times back.
+    file = vfs_lookup_vnode_ex("/unifs_times", &err);
+    KTEST_EXPECT(file != nullptr);
+    if (file) {
+        KTEST_EXPECT_EQ(file->mtime, 222);
+        KTEST_EXPECT_EQ(file->atime, 111);
+        attrs.mode = 0644;
+        KTEST_EXPECT_EQ(file->ops->setattr(file, &attrs, VFS_ATTR_MODE), 0);
+        attrs.mode = 0755;
+        KTEST_EXPECT_EQ(file->ops->setattr(file, &attrs, VFS_ATTR_MODE), -EPERM);
+        vfs_close_vnode(file);
+    }
+
+    VNode *image = vfs_lookup_vnode_ex("/etc/passwd", &err);
+    KTEST_EXPECT(image != nullptr);
+    if (image) {
+        attrs.mode = 0644;
+        KTEST_EXPECT_EQ(image->ops->setattr(image, &attrs, VFS_ATTR_MODE), -EROFS);
+        vfs_close_vnode(image);
+    }
+    KTEST_EXPECT_EQ(vfs_unlink("/unifs_times"), 0);
 }

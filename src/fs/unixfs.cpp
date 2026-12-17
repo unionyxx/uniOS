@@ -129,6 +129,19 @@ int unixfs_unlink(VNode *, const char *name)
     return 0;
 }
 
+// A socket name exists only as its node, so a change to the node is the
+// stored change. Its mode decides who may send to it.
+static int unixfs_setattr(VNode *node, const VfsAttrs *attrs, uint32_t mask)
+{
+    if (mask & VFS_ATTR_MODE)
+        node->mode = (node->mode & S_IFMT) | (attrs->mode & 07777u);
+    if (mask & VFS_ATTR_ATIME)
+        node->atime = attrs->atime;
+    if (mask & VFS_ATTR_MTIME)
+        node->mtime = attrs->mtime;
+    return 0;
+}
+
 VNodeOps unixfs_dir_ops = {.read = nullptr,
                            .write = nullptr,
                            .getdent = unixfs_getdent,
@@ -155,6 +168,7 @@ VNodeOps unixfs_socket_ops = {.read = nullptr,
                               .unlink = nullptr,
                               .rename = nullptr,
                               .truncate = nullptr,
+                              .setattr = unixfs_setattr,
                               .sync = nullptr,
                               .close = unixfs_socket_close,
                               .create_socket = nullptr};

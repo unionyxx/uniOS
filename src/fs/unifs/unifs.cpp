@@ -67,6 +67,9 @@ struct RAMFile
     // outside the lock and retry when it moved, so a writer's free() can
     // never race an in-flight memcpy (the old UAF).
     uint64_t gen;
+    // Times of a RAM file, guarded by g_ram_lock. Boot entries have none.
+    int64_t atime;
+    int64_t mtime;
 };
 
 static uint8_t *g_fs_start = nullptr;
@@ -184,6 +187,7 @@ static const uint8_t ELF_MAGIC[] = {0x7F, 'E', 'L', 'F'};
     slot->size = 0;
     slot->capacity = 0;
     slot->used = true;
+    slot->atime = slot->mtime = vfs_now();
     g_ram_file_count++;
     spinlock_release_irqrestore(&g_ram_lock, flags);
 
@@ -229,6 +233,7 @@ static const uint8_t ELF_MAGIC[] = {0x7F, 'E', 'L', 'F'};
     if (data && size > 0)
         kstring::memcpy(file->data, data, size);
     file->size = size;
+    file->mtime = vfs_now();
     file->gen++;
     spinlock_release_irqrestore(&g_ram_lock, flags);
 
@@ -455,6 +460,10 @@ static int unifs_vfs_truncate(VNode *node, uint64_t size)
             file->capacity = size;
         }
     }
+    if (result == 0) {
+        file->mtime = vfs_now();
+        node->mtime = file->mtime;
+    }
     file->gen++;
     spinlock_release_irqrestore(&g_ram_lock, flags);
     node->size = size;
@@ -559,6 +568,40 @@ static void unifs_vfs_close(VNode *node)
     }
 }
 
+// A file of the boot image cannot have its attributes changed: it has no
+// stored form other than the image. A file in the RAM overlay keeps the times
+// it is given, and its mode is decided by its content, so it can only be
+// confirmed.
+static int unifs_vfs_setattr(VNode *node, const VfsAttrs *attrs, uint32_t mask)
+{
+    if (node->is_dir)
+        return -EPERM;
+    string_view name(static_cast<const char *>(node->fs_data));
+
+    int result = 0;
+    const uint64_t flags = spinlock_acquire_irqsave(&g_ram_lock);
+    RAMFile *file = find_ram_file(name);
+    if (!file) {
+        result = -EROFS;
+    } else {
+        if (mask & VFS_ATTR_MODE) {
+            if ((attrs->mode & 07777u) != (node->mode & 07777u))
+                result = -EPERM;
+        }
+        if (result == 0 && (mask & VFS_ATTR_ATIME)) {
+            file->atime = attrs->atime;
+            node->atime = attrs->atime;
+        }
+        if (result == 0 && (mask & VFS_ATTR_MTIME)) {
+            file->mtime = attrs->mtime;
+            node->mtime = attrs->mtime;
+            node->ctime = attrs->mtime;
+        }
+    }
+    spinlock_release_irqrestore(&g_ram_lock, flags);
+    return result;
+}
+
 static VNode *unifs_vfs_lookup(VNode *dir, const char *name);
 static int unifs_vfs_getdent(VNode *node, uint64_t index, VfsDirent *out);
 static int unifs_vfs_create(VNode *dir, const char *name);
@@ -576,6 +619,7 @@ VNodeOps unifs_file_ops = {.read = unifs_vfs_read,
                            .unlink = nullptr,
                            .rename = nullptr,
                            .truncate = unifs_vfs_truncate,
+                           .setattr = unifs_vfs_setattr,
                            .sync = nullptr,
                            .close = unifs_vfs_close};
 
@@ -692,8 +736,15 @@ static VNode *unifs_vfs_lookup(VNode *dir, const char *name)
             // The image records no mode bits, so a file's mode follows its
             // content: a program carries the execute bits and nothing else
             // does.
-            if (node)
+            if (node) {
                 node->mode = S_IFREG | (unifs_is_program(p_view) ? 0755 : 0644);
+                // Only a file written into the overlay has times of its own.
+                if (auto *written = find_ram_file(p_view)) {
+                    node->atime = written->atime;
+                    node->mtime = written->mtime;
+                    node->ctime = written->mtime;
+                }
+            }
             return node;
         }
     }

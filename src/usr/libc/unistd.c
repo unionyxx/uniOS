@@ -294,6 +294,13 @@ gid_t getegid(void)
     return getgid();
 }
 
+// Replaces the thread group's single uid. Root may choose any uid; any other
+// group fails with EPERM, so dropping to another uid is permanent.
+int setuid(uid_t uid)
+{
+    return ret_int((int64_t)syscall1(SYS_SETUID, (uint64_t)uid));
+}
+
 int getgroups(int size, gid_t list[])
 {
     if (size < 0 || (size != 0 && !list)) {

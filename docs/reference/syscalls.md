@@ -34,6 +34,13 @@ Error conventions: a failing call returns a negative errno value (`-4` EINTR, `-
 | 224 | `SYS_RENAME` | Rename file or directory |
 | 225 | `SYS_RMDIR` | Remove empty directory |
 | 277 | `SYS_FTRUNCATE` | Resize an open file; active mappings return `EBUSY` |
+| 307 | `SYS_TRUNCATE` | Resize a file by path; also active mappings return `EBUSY` |
+| 308 | `SYS_CHMOD` | Change a file's mode by path, as the filesystem can represent it |
+| 309 | `SYS_FCHMOD` | Change an open file's mode |
+| 310 | `SYS_CHOWN` | Confirm root as owner; any other owner fails with `EPERM` |
+| 311 | `SYS_FCHOWN` | Confirm root as owner of an open file |
+| 312 | `SYS_UTIMENSAT` | Set access and modification times; `UTIME_NOW`/`UTIME_OMIT`, or NULL for now |
+| 313 | `SYS_FUTIMENS` | Set times on an open file |
 | 279 | `SYS_FSIZE` | Size of an open file (used to validate memfd buffers) |
 | 280 | `SYS_SYNC` | Flush page cache and filesystem state |
 | 281 | `SYS_LSEEK` | Reposition fd offset (`SEEK_SET/CUR/END` from `uapi/fs.h`) |

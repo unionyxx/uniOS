@@ -33,6 +33,8 @@ pid_t fork(void);
 pid_t vfork(void);
 uid_t getuid(void);
 uid_t geteuid(void);
+// There is one uid per thread group: real, effective and saved are the same.
+int setuid(uid_t uid);
 gid_t getgid(void);
 gid_t getegid(void);
 /* uniOS has a primary gid but no supplementary group list. */
@@ -88,6 +90,7 @@ int fcntl(int fd, int cmd, ...);
 int pipe(int pipefd[2]);
 off_t lseek(int fd, off_t offset, int whence);
 int ftruncate(int fd, off_t length);
+int truncate(const char *path, off_t length);
 int chdir(const char *path);
 char *getcwd(char *buf, size_t size);
 ssize_t getdents64(int fd, void *dirp, size_t count);

@@ -11,6 +11,7 @@ One line per item, with the file that proves the current state. Order within a s
 - Failure-safe configuration replacement, cached-EOF size persistence, and a write-through FAT-sector cache (`src/usr/libc/config_utils.h`, `src/fs/fat32/fat32.cpp`, `docs/reference/filesystems.md`).
 - Desktop visual refresh and bounded respawn backoff for WM, menubar, and dock (`src/usr/init/init.cpp`, `src/usr/apps/`, `src/usr/dock/`).
 - Native core utilities as one multi-call program staged under every command name, with a boot image that stores identical contents once (`src/usr/coreutils/`, `tools/mkunifs.py`, `docs/reference/utilities.md`).
+- Civil time and account lookup in libc, and stored file attributes: FAT32 timestamps, read-only modes, truncation, times and single-owner confirmation, plus `setuid` (`src/usr/libc/time_tm.c`, `src/usr/libc/passwd.c`, `src/usr/libc/fileattrs.c`, `src/fs/fat32/fat32.cpp`, `src/fs/unifs/unifs.cpp`, `src/kernel/core/syscall.cpp`).
 
 ## Next — the highest-leverage gaps
 

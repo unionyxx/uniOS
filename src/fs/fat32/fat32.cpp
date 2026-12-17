@@ -6,6 +6,7 @@
 #include <libk/kstring.h>
 #include <uapi/dirent.h>
 #include <uapi/errno.h>
+#include <uapi/timeutil.h>
 
 namespace {
 
@@ -76,6 +77,7 @@ struct FAT32Node
     uint32_t entry_count;
     uint64_t read_cluster_index;
     uint32_t read_cluster;
+    bool write_time_pending; // a write's modification time is not stored yet
 };
 
 struct DirChain
@@ -98,6 +100,11 @@ struct DirRecord
     bool is_dir;
     uint32_t cluster;
     uint32_t size;
+    uint16_t write_time;
+    uint16_t write_date;
+    uint16_t access_date;
+    uint16_t create_time;
+    uint16_t create_date;
     uint32_t entry_start_index;
     uint32_t entry_count;
 };
@@ -109,6 +116,50 @@ static constexpr uint8_t FAT_ATTR_VOLUME_ID = 0x08;
 static constexpr uint8_t FAT_ATTR_DIRECTORY = 0x10;
 static constexpr uint8_t FAT_ATTR_ARCHIVE = 0x20;
 static constexpr uint8_t FAT_ATTR_LFN = 0x0F;
+
+// ---- timestamps -------------------------------------------------------------
+// FAT stores a date and a time with two-second resolution for the years 1980
+// to 2107. uniOS keeps UTC in them, and a field that was never written reads
+// back as the epoch.
+
+static uint16_t fat_encode_date(int64_t seconds)
+{
+    int64_t year;
+    unsigned month, day, hour, minute, second;
+    timeutil_civil_from_epoch(seconds < 0 ? 0 : seconds, &year, &month, &day, &hour, &minute, &second);
+    if (year < 1980)
+        return (1u << 5) | 1u; // 1980-01-01
+    if (year > 2107)
+        return ((2107 - 1980) << 9) | (12u << 5) | 31u;
+    return static_cast<uint16_t>(((year - 1980) << 9) | (month << 5) | day);
+}
+
+static uint16_t fat_encode_time(int64_t seconds)
+{
+    int64_t year;
+    unsigned month, day, hour, minute, second;
+    timeutil_civil_from_epoch(seconds < 0 ? 0 : seconds, &year, &month, &day, &hour, &minute, &second);
+    return static_cast<uint16_t>((hour << 11) | (minute << 5) | (second / 2));
+}
+
+// Midnight of a FAT date, or 0 when the field is empty or not a date.
+static int64_t fat_decode_date(uint16_t date)
+{
+    const int64_t year = 1980 + (date >> 9);
+    const unsigned month = (date >> 5) & 15u;
+    const unsigned day = date & 31u;
+    if (date == 0 || month < 1 || month > 12 || day < 1 || day > 31)
+        return 0;
+    return timeutil_epoch_from_civil(year, month, day, 0, 0, 0);
+}
+
+static int64_t fat_decode_datetime(uint16_t date, uint16_t time)
+{
+    const int64_t midnight = fat_decode_date(date);
+    if (midnight == 0)
+        return 0;
+    return midnight + (time >> 11) * 3600 + ((time >> 5) & 63u) * 60 + (time & 31u) * 2;
+}
 
 static constexpr uint32_t FAT_CLUSTER_EOF = 0x0FFFFFF8;
 static constexpr uint32_t FAT32_FSINFO_LEAD_SIGNATURE = 0x41615252;
@@ -738,6 +789,11 @@ static bool dir_scan_record(DirChain *chain, uint32_t *cursor, DirRecord *out)
         out->is_dir = (entry->attr & FAT_ATTR_DIRECTORY) != 0;
         out->cluster = dir_record_cluster(entry);
         out->size = entry->size;
+        out->write_time = entry->wrt_time;
+        out->write_date = entry->wrt_date;
+        out->access_date = entry->lst_acc_date;
+        out->create_time = entry->crt_time;
+        out->create_date = entry->crt_date;
         kstring::memcpy(out->short_name, entry->name, 11);
         out->entry_count = have_lfn ? (lfn_slots + 1) : 1;
         // A corrupt LFN ord can claim more preceding slots than exist; do not
@@ -937,6 +993,13 @@ static int build_dir_entries(DirChain *chain, const char *name, uint8_t attr, ui
     short_entry.cluster_low = (uint16_t)(cluster & 0xFFFF);
     short_entry.cluster_high = (uint16_t)((cluster >> 16) & 0xFFFF);
     short_entry.size = size;
+    // A new entry carries the time of its creation as every one of its times.
+    const int64_t now = vfs_now();
+    short_entry.crt_time = fat_encode_time(now);
+    short_entry.crt_date = fat_encode_date(now);
+    short_entry.lst_acc_date = short_entry.crt_date;
+    short_entry.wrt_time = short_entry.crt_time;
+    short_entry.wrt_date = short_entry.crt_date;
 
     bool needs_lfn = name_requires_lfn(name);
     if (!needs_lfn) {
@@ -1428,18 +1491,113 @@ static int fat32_vfs_truncate(VNode *node, uint64_t size)
     }
 
     free(chain.clusters);
+    if (result == 0) {
+        node->mtime = vfs_now();
+        node_data->write_time_pending = true;
+    }
     spinlock_release(&fs->lock);
+    return result;
+}
+
+// ---- stored attributes ------------------------------------------------------
+
+static void set_entry_write_time(FAT32DirEntry *entry, void *ctx)
+{
+    const int64_t *when = static_cast<const int64_t *>(ctx);
+    entry->wrt_time = fat_encode_time(*when);
+    entry->wrt_date = fat_encode_date(*when);
+    entry->lst_acc_date = entry->wrt_date;
+}
+
+static void set_entry_times(FAT32DirEntry *entry, void *ctx)
+{
+    const VfsAttrs *attrs = static_cast<const VfsAttrs *>(ctx);
+    entry->wrt_time = fat_encode_time(attrs->mtime);
+    entry->wrt_date = fat_encode_date(attrs->mtime);
+    entry->lst_acc_date = fat_encode_date(attrs->atime);
+}
+
+static void set_entry_read_only(FAT32DirEntry *entry, void *ctx)
+{
+    if (*static_cast<const bool *>(ctx))
+        entry->attr |= FAT_ATTR_READ_ONLY;
+    else
+        entry->attr &= static_cast<uint8_t>(~FAT_ATTR_READ_ONLY);
+}
+
+// Stores the modification time a write left pending. The filesystem lock is
+// held, and the root directory has no entry to store into.
+static void fat32_store_write_time(VNode *node, FAT32Node *node_data)
+{
+    if (!node_data->write_time_pending || node_data->entry_count == 0)
+        return;
+    int64_t now = vfs_now();
+    if (!dir_update_short_entry(node_data->fs, node_data, set_entry_write_time, &now))
+        return;
+    node_data->write_time_pending = false;
+    node->mtime = now;
+}
+
+static int fat32_vfs_setattr(VNode *node, const VfsAttrs *attrs, uint32_t mask)
+{
+    auto *node_data = static_cast<FAT32Node *>(node->fs_data);
+    if (!node_data || !node_data->fs)
+        return -EIO;
+    // The root directory has no directory entry.
+    if (node_data->entry_count == 0)
+        return -EPERM;
+
+    int result = 0;
+    spinlock_acquire(&node_data->fs->lock);
+    if (mask & VFS_ATTR_MODE) {
+        // FAT keeps one permission fact per entry, whether it is read-only,
+        // which this driver reports as 0555 against 0755. Any other mode
+        // cannot be represented, so it is refused instead of reduced.
+        const uint32_t wanted = attrs->mode;
+        const uint32_t current = node->mode & 07777u;
+        if (wanted != 0555u && wanted != 0755u) {
+            result = -EPERM;
+        } else if (wanted != current) {
+            bool read_only = wanted == 0555u;
+            if (dir_update_short_entry(node_data->fs, node_data, set_entry_read_only, &read_only)) {
+                node->mode = (node->mode & S_IFMT) | wanted;
+                fat32_store_write_time(node, node_data);
+            } else {
+                result = -EIO;
+            }
+        }
+    }
+    if (result == 0 && (mask & (VFS_ATTR_ATIME | VFS_ATTR_MTIME))) {
+        // FAT holds none of a negative time: one is stored as the epoch.
+        VfsAttrs stored = {0, attrs->atime < 0 ? 0 : attrs->atime, attrs->mtime < 0 ? 0 : attrs->mtime};
+        if (dir_update_short_entry(node_data->fs, node_data, set_entry_times, &stored)) {
+            // Report the time as it is stored, in FAT's two-second resolution.
+            node->mtime = fat_decode_datetime(fat_encode_date(stored.mtime), fat_encode_time(stored.mtime));
+            node->atime = fat_decode_date(fat_encode_date(stored.atime));
+            if (mask & VFS_ATTR_MTIME)
+                node_data->write_time_pending = false;
+        } else {
+            result = -EIO;
+        }
+    }
+    spinlock_release(&node_data->fs->lock);
     return result;
 }
 
 static void fat32_vfs_close(VNode *node)
 {
+    auto *node_data = static_cast<FAT32Node *>(node->fs_data);
+    if (node_data && node_data->fs) {
+        spinlock_acquire(&node_data->fs->lock);
+        fat32_store_write_time(node, node_data);
+        spinlock_release(&node_data->fs->lock);
+    }
     free(node->fs_data);
     node->fs_data = nullptr;
 }
 
-// Persists lazily-tracked metadata (FSInfo free-space state). Device cache
-// commits are handled by the block layer during vfs_sync.
+// Stores a pending modification time and the lazily tracked FSInfo state.
+// Device cache commits are handled by the block layer during vfs_sync.
 static int fat32_vfs_sync(VNode *node)
 {
     if (!node)
@@ -1450,6 +1608,7 @@ static int fat32_vfs_sync(VNode *node)
     FAT32Filesystem *fs = node_data->fs;
 
     spinlock_acquire(&fs->lock);
+    fat32_store_write_time(node, node_data);
     fat32_flush_fsinfo(fs);
     spinlock_release(&fs->lock);
     return 0;
@@ -1672,6 +1831,12 @@ static int64_t fat32_vfs_write(VNode *node, const void *buf, uint64_t size, uint
             KLOG(LogModule::Fs, LogLevel::Warn, "fat32: failed to persist new size for %s",
                  node_data->fs->volume_label);
     }
+    if (bytes_written > 0) {
+        // The modification time is stored when the file is closed or synced,
+        // so a stream of writes costs one directory update.
+        node->mtime = vfs_now();
+        node_data->write_time_pending = true;
+    }
 
     spinlock_release(&fs->lock);
     return (int64_t)bytes_written;
@@ -1703,6 +1868,7 @@ VNodeOps fat32_file_ops = {.read = fat32_vfs_read,
                            .unlink = nullptr,
                            .rename = nullptr,
                            .truncate = fat32_vfs_truncate,
+                           .setattr = fat32_vfs_setattr,
                            .sync = fat32_vfs_sync,
                            .close = fat32_vfs_close};
 
@@ -1717,6 +1883,7 @@ VNodeOps fat32_dir_ops = {.read = nullptr,
                           .unlink = fat32_vfs_unlink,
                           .rename = fat32_vfs_rename,
                           .truncate = nullptr,
+                          .setattr = fat32_vfs_setattr,
                           .sync = fat32_vfs_sync,
                           .close = fat32_vfs_close};
 
@@ -1733,6 +1900,7 @@ static VNode *make_vnode_from_record(FAT32Filesystem *fs, uint32_t dir_cluster, 
     node_data->entry_count = record.entry_count;
     node_data->read_cluster_index = UINT64_MAX;
     node_data->read_cluster = 0;
+    node_data->write_time_pending = false;
     VNode *node = vfs_create_vnode(record.cluster, record.size, record.is_dir,
                                    record.is_dir ? &fat32_dir_ops : &fat32_file_ops, node_data);
     // FAT has no mode bits: everything is executable, and the read-only
@@ -1740,6 +1908,12 @@ static VNode *make_vnode_from_record(FAT32Filesystem *fs, uint32_t dir_cluster, 
     if (node) {
         const uint32_t type = record.is_dir ? S_IFDIR : S_IFREG;
         node->mode = type | ((record.attr & FAT_ATTR_READ_ONLY) != 0 ? 0555 : 0755);
+        node->mtime = fat_decode_datetime(record.write_date, record.write_time);
+        node->atime = fat_decode_date(record.access_date);
+        node->ctime = fat_decode_datetime(record.create_date, record.create_time);
+        // FAT leaves the access date empty more often than not.
+        if (node->atime == 0)
+            node->atime = node->mtime;
     }
     return node;
 }
@@ -2263,6 +2437,7 @@ VNode *fat32_get_root(FAT32Filesystem *fs)
     node_data->entry_count = 0;
     node_data->read_cluster_index = UINT64_MAX;
     node_data->read_cluster = 0;
+    node_data->write_time_pending = false;
     return vfs_create_vnode(fs->root_dir_cluster, 0, true, &fat32_dir_ops, node_data);
 }
 

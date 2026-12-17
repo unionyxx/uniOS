@@ -864,3 +864,102 @@ KTEST(fat32_sequential_reads_reuse_cluster_cursor)
     vfs_close_vnode(root);
     ramdisk_destroy(disk);
 }
+
+// Attribute changes are stored in the directory entry, which every fresh
+// lookup reads back: times at FAT's two-second resolution, and read-only as
+// the only mode FAT keeps besides the default. A write's modification time is
+// stored when the file is closed.
+KTEST(fat32_setattr_stores_times_and_read_only)
+{
+    RamDisk *disk = ramdisk_create();
+    KTEST_EXPECT(disk != nullptr);
+    if (!disk)
+        return;
+
+    FAT32Filesystem fs = {};
+    KTEST_EXPECT(fat32_init(&disk->dev, &fs));
+    VNode *root = fat32_get_root(&fs);
+    KTEST_EXPECT(root != nullptr);
+    VNode *file = create_ramdisk_file(root, "ATTRIB.BIN");
+    KTEST_EXPECT(file != nullptr);
+    if (!root || !file) {
+        vfs_close_vnode(file);
+        vfs_close_vnode(root);
+        ramdisk_destroy(disk);
+        return;
+    }
+
+    // A new entry is stamped with the time of its creation. FAT keeps the
+    // access time as a date, so it is the midnight of that day.
+    KTEST_EXPECT(file->mtime > 0);
+    KTEST_EXPECT_EQ(file->mtime, file->ctime);
+    KTEST_EXPECT(file->atime <= file->mtime && file->mtime - file->atime < 86400);
+
+    // 2000-01-01T00:00:00Z, and a day later.
+    constexpr int64_t day = 946684800;
+    VfsAttrs attrs = {0, day, day + 86400};
+    KTEST_EXPECT_EQ(file->ops->setattr(file, &attrs, VFS_ATTR_ATIME | VFS_ATTR_MTIME), 0);
+    KTEST_EXPECT_EQ(file->mtime, day + 86400);
+    KTEST_EXPECT_EQ(file->atime, day);
+
+    VNode *reopened = root->ops->lookup(root, "ATTRIB.BIN");
+    KTEST_EXPECT(reopened != nullptr);
+    if (!reopened) {
+        vfs_close_vnode(file);
+        vfs_close_vnode(root);
+        ramdisk_destroy(disk);
+        return;
+    }
+    KTEST_EXPECT_EQ(reopened->mtime, day + 86400);
+    KTEST_EXPECT_EQ(reopened->atime, day);
+    KTEST_EXPECT_EQ(reopened->mode & 07777u, 0755u);
+
+    // An odd second is kept at the resolution of the entry.
+    attrs.mtime = day + 86401;
+    KTEST_EXPECT_EQ(reopened->ops->setattr(reopened, &attrs, VFS_ATTR_MTIME), 0);
+    KTEST_EXPECT_EQ(reopened->mtime, day + 86400);
+    // Omitting the access time leaves it alone.
+    attrs.atime = day + 3600;
+    KTEST_EXPECT_EQ(reopened->ops->setattr(reopened, &attrs, VFS_ATTR_MTIME), 0);
+    KTEST_EXPECT_EQ(reopened->atime, day);
+
+    // Read-only is the other mode FAT keeps; nothing else can be held.
+    attrs = {0555, 0, 0};
+    KTEST_EXPECT_EQ(reopened->ops->setattr(reopened, &attrs, VFS_ATTR_MODE), 0);
+    KTEST_EXPECT_EQ(reopened->mode & 07777u, 0555u);
+    VNode *again = root->ops->lookup(root, "ATTRIB.BIN");
+    KTEST_EXPECT(again != nullptr);
+    if (again) {
+        KTEST_EXPECT_EQ(again->mode & 07777u, 0555u);
+        attrs.mode = 0644;
+        KTEST_EXPECT_EQ(again->ops->setattr(again, &attrs, VFS_ATTR_MODE), -EPERM);
+        attrs.mode = 0777;
+        KTEST_EXPECT_EQ(again->ops->setattr(again, &attrs, VFS_ATTR_MODE), -EPERM);
+        attrs.mode = 0755;
+        KTEST_EXPECT_EQ(again->ops->setattr(again, &attrs, VFS_ATTR_MODE), 0);
+        KTEST_EXPECT_EQ(again->mode & 07777u, 0755u);
+
+        // A write's modification time is pending until the file is closed.
+        attrs.mtime = day + 86400;
+        KTEST_EXPECT_EQ(again->ops->setattr(again, &attrs, VFS_ATTR_MTIME), 0);
+        KTEST_EXPECT_EQ(again->ops->write(again, "abc", 3, 0, nullptr), 3);
+        KTEST_EXPECT(again->mtime > day + 86401);
+        const int64_t written = again->mtime;
+        again->ops->close(again);
+        VNode *settled = root->ops->lookup(root, "ATTRIB.BIN");
+        KTEST_EXPECT(settled != nullptr);
+        if (settled) {
+            KTEST_EXPECT(settled->mtime >= written - 2 && settled->mtime <= written);
+            vfs_close_vnode(settled);
+        }
+    }
+
+    // The root directory has no entry to store into.
+    attrs = {0755, 0, 0};
+    KTEST_EXPECT_EQ(root->ops->setattr(root, &attrs, VFS_ATTR_MODE), -EPERM);
+
+    vfs_close_vnode(reopened);
+    vfs_close_vnode(file);
+    vfs_close_vnode(root);
+    ramdisk_destroy(disk);
+}

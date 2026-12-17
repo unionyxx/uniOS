@@ -2443,6 +2443,62 @@ extern "C" uint64_t syscall_handler(uint64_t syscall_num, uint64_t arg1, uint64_
             vfs_resolve_relative_path(current->cwd, path, resolved);
             return static_cast<uint64_t>(vfs_access(resolved, static_cast<int>(arg2)));
         }
+        case SYS_TRUNCATE:
+        case SYS_CHMOD:
+        case SYS_CHOWN: {
+            char path[512];
+            if (!copy_string_from_user(reinterpret_cast<const char *>(arg1), path, sizeof(path) - 1))
+                return static_cast<uint64_t>(-EFAULT);
+            Process *current = process_get_current();
+            if (!current)
+                return static_cast<uint64_t>(-EPERM);
+            char resolved[512];
+            vfs_resolve_relative_path(current->cwd, path, resolved);
+            int64_t result = -EINVAL;
+            if (syscall_num == SYS_TRUNCATE)
+                result = vfs_truncate(resolved, arg2);
+            else if (syscall_num == SYS_CHMOD)
+                result = vfs_chmod(resolved, static_cast<mode_t>(arg2));
+            else
+                result = vfs_chown(resolved, static_cast<uid_t>(arg2), static_cast<gid_t>(arg3));
+            return static_cast<uint64_t>(result);
+        }
+        case SYS_FCHMOD:
+            return static_cast<uint64_t>(vfs_fchmod(static_cast<int>(arg1), static_cast<mode_t>(arg2)));
+        case SYS_FCHOWN:
+            return static_cast<uint64_t>(
+                vfs_fchown(static_cast<int>(arg1), static_cast<uid_t>(arg2), static_cast<gid_t>(arg3)));
+        case SYS_UTIMENSAT:
+        case SYS_FUTIMENS: {
+            // The two times, or a NULL pointer for the current time.
+            struct timespec times[2];
+            struct timespec *requested = nullptr;
+            if (arg2 != 0) {
+                if (!validate_user_ptr(reinterpret_cast<const void *>(arg2), sizeof(times), false))
+                    return static_cast<uint64_t>(-EFAULT);
+                KSTAC();
+                const bool copied = safe_copy_from_user(times, reinterpret_cast<const void *>(arg2), sizeof(times));
+                KCLAC();
+                if (!copied)
+                    return static_cast<uint64_t>(-EFAULT);
+                requested = times;
+            }
+            if (syscall_num == SYS_FUTIMENS)
+                return static_cast<uint64_t>(vfs_futimens(static_cast<int>(arg1), requested));
+            // Paths are resolved from the working directory. There are no
+            // symbolic links, so AT_SYMLINK_NOFOLLOW is accepted and ignored.
+            if (arg3 != 0 && arg3 != static_cast<uint64_t>(AT_SYMLINK_NOFOLLOW))
+                return static_cast<uint64_t>(-EINVAL);
+            char path[512];
+            if (!copy_string_from_user(reinterpret_cast<const char *>(arg1), path, sizeof(path) - 1))
+                return static_cast<uint64_t>(-EFAULT);
+            Process *current = process_get_current();
+            if (!current)
+                return static_cast<uint64_t>(-EPERM);
+            char resolved[512];
+            vfs_resolve_relative_path(current->cwd, path, resolved);
+            return static_cast<uint64_t>(vfs_utimens(resolved, requested));
+        }
         case SYS_IOCTL:
             return static_cast<uint64_t>(sys_ioctl(static_cast<int>(arg1), arg2, arg3));
         case SYS_SIGACTION:

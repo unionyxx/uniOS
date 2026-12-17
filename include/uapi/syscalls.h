@@ -27,6 +27,17 @@
 #define SYS_CLOCK_GETTIME 304
 #define SYS_GETITIMER 305
 #define SYS_SETITIMER 306
+/* File attributes (extended: return negative errno). UTIMENSAT and FUTIMENS
+ * take two struct timespec whose tv_nsec may be UTIME_NOW or UTIME_OMIT, or
+ * NULL for the current time; the times are stored with FAT32's two-second
+ * resolution. */
+#define SYS_TRUNCATE 307
+#define SYS_CHMOD 308
+#define SYS_FCHMOD 309
+#define SYS_CHOWN 310
+#define SYS_FCHOWN 311
+#define SYS_UTIMENSAT 312
+#define SYS_FUTIMENS 313
 
 /* Sockets: Linux x86-64 numbers. A socket is a file descriptor. */
 #define SYS_SOCKET 41

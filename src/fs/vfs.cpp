@@ -1011,7 +1011,7 @@ int vfs_get_mount_info(uint64_t index, VfsMountInfo *out)
 static constexpr mode_t VFS_DEFAULT_FILE_MODE = S_IFREG | 0644;
 static constexpr mode_t VFS_DEFAULT_DIR_MODE = S_IFDIR | 0755;
 
-static int64_t vfs_now()
+int64_t vfs_now()
 {
     return static_cast<int64_t>(wallclock_utc_epoch());
 }
@@ -2288,6 +2288,36 @@ int vfs_rename(const char *oldpath, const char *newpath)
     return res;
 }
 
+// ---- stored attributes ------------------------------------------------------
+
+// Sends an attribute change to the node's filesystem. The filesystem updates
+// the node when it succeeds; the change time is the VFS's to keep.
+static int vfs_setattr(VNode *node, const VfsAttrs *attrs, uint32_t mask)
+{
+    if (!node->ops || !node->ops->setattr)
+        return -EPERM;
+    const int result = node->ops->setattr(node, attrs, mask);
+    if (result == 0)
+        node->ctime = vfs_now();
+    return result;
+}
+
+// Root, a kernel task, or the owner of the file: the permission model knows
+// one owner and no groups.
+static bool vfs_caller_owns(const VNode *node)
+{
+    const Process *p = process_get_current();
+    return !p || p->uid == 0 || p->uid == node->uid;
+}
+
+static int vfs_chmod_node(VNode *node, mode_t mode)
+{
+    if (!vfs_caller_owns(node))
+        return -EPERM;
+    const VfsAttrs attrs = {static_cast<uint32_t>(mode) & 07777u, 0, 0};
+    return vfs_setattr(node, &attrs, VFS_ATTR_MODE);
+}
+
 int vfs_chmod(const char *path, mode_t mode)
 {
     char resolved[512];
@@ -2296,16 +2326,32 @@ int vfs_chmod(const char *path, mode_t mode)
     VNode *node = vfs_lookup_vnode_ex(resolved, &err);
     if (!node)
         return -err;
-
-    Process *p = process_get_current();
-    int res = -EPERM;
-    if (!p || p->uid == 0 || p->uid == node->uid) {
-        node->mode = (node->mode & S_IFMT) | (mode & 07777u);
-        node->ctime = vfs_now();
-        res = 0;
-    }
+    const int res = vfs_chmod_node(node, mode);
     vfs_close_vnode(node);
     return res;
+}
+
+int vfs_fchmod(int fd, mode_t mode)
+{
+    File *file = fd_get(fd);
+    if (!file)
+        return -EBADF;
+    const int res = file->vnode ? vfs_chmod_node(file->vnode, mode) : -EBADF;
+    file_release(file);
+    return res;
+}
+
+// No filesystem stores an owner, and the permission model has one owner, so
+// only the owner every file already has can be set.
+static int vfs_chown_node(VNode *node, uid_t uid, gid_t gid)
+{
+    const Process *p = process_get_current();
+    if (p && p->uid != 0)
+        return -EPERM;
+    if ((uid != static_cast<uid_t>(-1) && uid != node->uid) || (gid != static_cast<gid_t>(-1) && gid != node->gid))
+        return -EPERM;
+    node->ctime = vfs_now();
+    return 0;
 }
 
 int vfs_chown(const char *path, uid_t uid, gid_t gid)
@@ -2316,18 +2362,18 @@ int vfs_chown(const char *path, uid_t uid, gid_t gid)
     VNode *node = vfs_lookup_vnode_ex(resolved, &err);
     if (!node)
         return -err;
-
-    Process *p = process_get_current();
-    int res = -EPERM;
-    if (p && p->uid == 0) {
-        if (uid != static_cast<uid_t>(-1))
-            node->uid = uid;
-        if (gid != static_cast<gid_t>(-1))
-            node->gid = gid;
-        node->ctime = vfs_now();
-        res = 0;
-    }
+    const int res = vfs_chown_node(node, uid, gid);
     vfs_close_vnode(node);
+    return res;
+}
+
+int vfs_fchown(int fd, uid_t uid, gid_t gid)
+{
+    File *file = fd_get(fd);
+    if (!file)
+        return -EBADF;
+    const int res = file->vnode ? vfs_chown_node(file->vnode, uid, gid) : -EBADF;
+    file_release(file);
     return res;
 }
 
@@ -2376,6 +2422,55 @@ int vfs_truncate(const char *path, uint64_t length)
     return res;
 }
 
+// A time request is valid when each given nanosecond field is in range or
+// is UTIME_NOW or UTIME_OMIT.
+static bool vfs_times_valid(const struct timespec *times)
+{
+    for (int i = 0; i < 2; i++) {
+        const long nsec = times[i].tv_nsec;
+        if (nsec != UTIME_NOW && nsec != UTIME_OMIT && (nsec < 0 || nsec >= 1000000000L))
+            return false;
+    }
+    return true;
+}
+
+// The owner may set any time. Anyone else may only set both times to the
+// current time, and only on a file that is writable for them.
+static int vfs_set_times(VNode *node, const struct timespec *times)
+{
+    if (times && !vfs_times_valid(times))
+        return -EINVAL;
+
+    const int64_t now = vfs_now();
+    VfsAttrs attrs = {0, 0, 0};
+    uint32_t mask = 0;
+    bool only_now = true;
+    if (!times) {
+        attrs.atime = attrs.mtime = now;
+        mask = VFS_ATTR_ATIME | VFS_ATTR_MTIME;
+    } else {
+        if (times[0].tv_nsec != UTIME_OMIT) {
+            mask |= VFS_ATTR_ATIME;
+            attrs.atime = times[0].tv_nsec == UTIME_NOW ? now : times[0].tv_sec;
+            only_now = only_now && times[0].tv_nsec == UTIME_NOW;
+        }
+        if (times[1].tv_nsec != UTIME_OMIT) {
+            mask |= VFS_ATTR_MTIME;
+            attrs.mtime = times[1].tv_nsec == UTIME_NOW ? now : times[1].tv_sec;
+            only_now = only_now && times[1].tv_nsec == UTIME_NOW;
+        }
+    }
+    if (!vfs_caller_owns(node)) {
+        if (!only_now)
+            return -EPERM;
+        if (mask != 0 && !vfs_check_permission(node, 2))
+            return -EACCES;
+    }
+    if (mask == 0)
+        return 0;
+    return vfs_setattr(node, &attrs, mask);
+}
+
 int vfs_utimens(const char *path, const struct timespec *times)
 {
     char resolved[512];
@@ -2384,19 +2479,19 @@ int vfs_utimens(const char *path, const struct timespec *times)
     VNode *node = vfs_lookup_vnode_ex(resolved, &err);
     if (!node)
         return -err;
-
-    const int64_t now = vfs_now();
-    if (!times) {
-        node->atime = node->mtime = now;
-    } else {
-        if (times[0].tv_nsec != UTIME_OMIT)
-            node->atime = times[0].tv_nsec == UTIME_NOW ? now : times[0].tv_sec;
-        if (times[1].tv_nsec != UTIME_OMIT)
-            node->mtime = times[1].tv_nsec == UTIME_NOW ? now : times[1].tv_sec;
-    }
-    node->ctime = now;
+    const int res = vfs_set_times(node, times);
     vfs_close_vnode(node);
-    return 0;
+    return res;
+}
+
+int vfs_futimens(int fd, const struct timespec *times)
+{
+    File *file = fd_get(fd);
+    if (!file)
+        return -EBADF;
+    const int res = file->vnode ? vfs_set_times(file->vnode, times) : -EBADF;
+    file_release(file);
+    return res;
 }
 
 bool is_file_open(const char *path)

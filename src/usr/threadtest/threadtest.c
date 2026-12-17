@@ -41,6 +41,7 @@
 #include <uapi/fs.h>
 #include <uapi/syscalls.h>
 #include <uapi/tcb.h>
+#include <utime.h>
 
 #include "../libc/config_utils.h"
 #include "../libc/err.h"
@@ -4573,6 +4574,190 @@ static bool scenario_accounts(void)
     return ok;
 }
 
+/* ---- file attributes: truncation, times, modes and owners through libc. ---- */
+
+// Makes the same requests without privileges: each one must be refused, and
+// with the error the permission model prescribes. Returns 0 when all five
+// were, or 100 plus the number that were not.
+static int file_attribute_child(const char *path)
+{
+    int refused = 0;
+    if (setuid(5) != 0)
+        return 99;
+    if (chmod(path, 0644) == -1 && errno == EPERM)
+        refused++;
+    if (chown(path, 0, 0) == -1 && errno == EPERM)
+        refused++;
+    struct timespec times[2] = {{946684800, 0}, {946684800, 0}};
+    if (utimensat(AT_FDCWD, path, times, 0) == -1 && errno == EPERM)
+        refused++;
+    // Setting both times to the current time only needs write permission,
+    // which this user does not have on a file that belongs to root.
+    if (utimensat(AT_FDCWD, path, NULL, 0) == -1 && errno == EACCES)
+        refused++;
+    if (truncate(path, 1) == -1 && errno == EACCES)
+        refused++;
+    return refused == 5 ? 0 : 100 + refused;
+}
+
+static bool scenario_file_attributes(void)
+{
+    static char ram_path[] = "/attr-ram-test";
+    static char fat_path[] = "/data/attr-test.bin";
+    bool ok = true;
+    unlink(ram_path);
+
+    int fd = open(ram_path, O_RDWR | O_CREAT | O_TRUNC, 0644);
+    struct stat info;
+    // Truncation through the descriptor and through the path.
+    if (fd < 0 || write(fd, "abc", 3) != 3 || ftruncate(fd, 2) != 0 || fstat(fd, &info) != 0 || info.st_size != 2) {
+        LOG_ERROR(LOG_SCOPE, "scenario fattr: could not truncate %s by descriptor (errno %d)", ram_path, errno);
+        ok = false;
+    }
+    if (fd >= 0)
+        close(fd);
+    if (truncate(ram_path, 5) != 0 || stat(ram_path, &info) != 0 || info.st_size != 5) {
+        LOG_ERROR(LOG_SCOPE, "scenario fattr: could not truncate %s by path (errno %d)", ram_path, errno);
+        ok = false;
+    }
+
+    // Known times, both at once and then one at a time.
+    struct timespec times[2] = {{946684800, 0}, {946771200, 0}};
+    if (utimensat(AT_FDCWD, ram_path, times, 0) != 0 || stat(ram_path, &info) != 0 || info.st_atime != 946684800 ||
+        info.st_mtime != 946771200) {
+        LOG_ERROR(LOG_SCOPE, "scenario fattr: setting both times failed (errno %d)", errno);
+        ok = false;
+    }
+    times[0].tv_nsec = UTIME_OMIT;
+    times[1].tv_sec = 946857600;
+    if (utimensat(AT_FDCWD, ram_path, times, 0) != 0 || stat(ram_path, &info) != 0 || info.st_atime != 946684800 ||
+        info.st_mtime != 946857600) {
+        LOG_ERROR(LOG_SCOPE, "scenario fattr: UTIME_OMIT did not leave the access time alone (errno %d)", errno);
+        ok = false;
+    }
+    times[0].tv_nsec = 1000000000L;
+    errno = 0;
+    if (utimensat(AT_FDCWD, ram_path, times, 0) != -1 || errno != EINVAL) {
+        LOG_ERROR(LOG_SCOPE, "scenario fattr: an out-of-range time was accepted (errno %d)", errno);
+        ok = false;
+    }
+
+    // The current time, through a descriptor.
+    times[0].tv_nsec = UTIME_NOW;
+    times[1].tv_nsec = UTIME_NOW;
+    fd = open(ram_path, O_RDONLY);
+    if (fd < 0 || futimens(fd, times) != 0 || fstat(fd, &info) != 0 || info.st_atime != info.st_mtime ||
+        info.st_mtime <= 946857600) {
+        LOG_ERROR(LOG_SCOPE, "scenario fattr: futimens did not set the current time (errno %d)", errno);
+        ok = false;
+    }
+    if (fd >= 0)
+        close(fd);
+
+    // The older whole-second and microsecond forms.
+    struct utimbuf legacy = {123456789, 123456790};
+    if (utime(ram_path, &legacy) != 0 || stat(ram_path, &info) != 0 || info.st_atime != 123456789 ||
+        info.st_mtime != 123456790) {
+        LOG_ERROR(LOG_SCOPE, "scenario fattr: utime failed (errno %d)", errno);
+        ok = false;
+    }
+    struct timeval finer[2] = {{123456800, 500000}, {123456801, 0}};
+    if (utimes(ram_path, finer) != 0 || stat(ram_path, &info) != 0 || info.st_mtime != 123456801) {
+        LOG_ERROR(LOG_SCOPE, "scenario fattr: utimes failed (errno %d)", errno);
+        ok = false;
+    }
+
+    // A file that is not a program has the mode 0644: it can be confirmed,
+    // not changed. Every file belongs to root and to the root group.
+    errno = 0;
+    if (chmod(ram_path, 0644) != 0 || chmod(ram_path, 0755) != -1 || errno != EPERM) {
+        LOG_ERROR(LOG_SCOPE, "scenario fattr: the mode of a plain file was changed (errno %d)", errno);
+        ok = false;
+    }
+    fd = open(ram_path, O_RDONLY);
+    errno = 0;
+    if (fd < 0 || fchmod(fd, 0600) != -1 || errno != EPERM) {
+        LOG_ERROR(LOG_SCOPE, "scenario fattr: fchmod changed the mode (errno %d)", errno);
+        ok = false;
+    }
+    errno = 0;
+    if (chown(ram_path, 0, 0) != 0 || chown(ram_path, 1, -1) != -1 || errno != EPERM || chown(ram_path, -1, 2) != -1 ||
+        fchown(fd, 0, 0) != 0 || lchown(ram_path, 0, 0) != 0) {
+        LOG_ERROR(LOG_SCOPE, "scenario fattr: an owner other than root was accepted (errno %d)", errno);
+        ok = false;
+    }
+    if (fd >= 0)
+        close(fd);
+
+    // A file of the boot image has no stored form to change, and bad
+    // arguments are refused before anything is touched.
+    errno = 0;
+    if (utimensat(AT_FDCWD, "/etc/passwd", NULL, 0) != -1 || errno != EROFS || chmod("/etc/passwd", 0644) != -1 ||
+        errno != EROFS || utimensat(AT_FDCWD, ram_path, NULL, 0x4000) != -1 || errno != EINVAL ||
+        utimensat(5, ram_path, NULL, 0) != -1 || errno != ENOTSUP) {
+        LOG_ERROR(LOG_SCOPE, "scenario fattr: an image file or a bad argument was accepted (errno %d)", errno);
+        ok = false;
+    }
+
+    // Without privilege none of it is allowed.
+    const pid_t child = fork();
+    if (child == 0)
+        _exit(file_attribute_child(ram_path));
+    int status = 0;
+    pid_t waited;
+    do {
+        waited = waitpid(child, &status, 0);
+    } while (waited < 0 && errno == EINTR);
+    if (waited != child || !WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+        LOG_ERROR(LOG_SCOPE, "scenario fattr: the unprivileged requests gave status %x", status);
+        ok = false;
+    }
+
+    // The FAT32 data volume, when one is mounted: it stores times with
+    // two-second resolution and keeps read-only as its one other mode.
+    struct stat root_info;
+    struct stat data_info;
+    if (stat("/", &root_info) == 0 && stat("/data", &data_info) == 0 && data_info.st_dev != root_info.st_dev) {
+        unlink(fat_path);
+        fd = open(fat_path, O_RDWR | O_CREAT | O_TRUNC, 0644);
+        // Creation applies the open mode and umask, and stamps the time;
+        // FAT's own modes are what later lookups report.
+        if (fd < 0 || write(fd, "abc", 3) != 3 || fstat(fd, &info) != 0 || !S_ISREG(info.st_mode) ||
+            (info.st_mode & 07777) != 0644 || info.st_mtime < 946684800) {
+            LOG_ERROR(LOG_SCOPE, "scenario fattr: a new file on the data volume is wrong (errno %d)", errno);
+            ok = false;
+        }
+        if (fd >= 0)
+            close(fd);
+        times[0].tv_nsec = 0;
+        times[1].tv_nsec = 0;
+        times[0].tv_sec = 946684800;
+        times[1].tv_sec = 946771200;
+        if (utimensat(AT_FDCWD, fat_path, times, 0) != 0 || stat(fat_path, &info) != 0 || info.st_atime != 946684800 ||
+            info.st_mtime != 946771200) {
+            LOG_ERROR(LOG_SCOPE, "scenario fattr: times were not stored on the data volume (errno %d)", errno);
+            ok = false;
+        }
+        times[1].tv_sec = 946771201;
+        if (utimensat(AT_FDCWD, fat_path, times, 0) != 0 || stat(fat_path, &info) != 0 || info.st_mtime != 946771200) {
+            LOG_ERROR(LOG_SCOPE, "scenario fattr: the data volume did not round to its resolution (errno %d)", errno);
+            ok = false;
+        }
+        errno = 0;
+        if (chmod(fat_path, 0555) != 0 || stat(fat_path, &info) != 0 || (info.st_mode & 07777) != 0555 ||
+            chmod(fat_path, 0644) != -1 || errno != EPERM || chmod(fat_path, 0755) != 0 || stat(fat_path, &info) != 0 ||
+            (info.st_mode & 07777) != 0755 || truncate(fat_path, 1) != 0 || stat(fat_path, &info) != 0 ||
+            info.st_size != 1) {
+            LOG_ERROR(LOG_SCOPE, "scenario fattr: the data volume's modes are wrong (errno %d)", errno);
+            ok = false;
+        }
+        unlink(fat_path);
+    }
+
+    unlink(ram_path);
+    return ok;
+}
+
 static bool scenario_libc(void)
 {
     errno = 0;
@@ -4581,6 +4766,8 @@ static bool scenario_libc(void)
         return false;
     }
     if (!scenario_accounts())
+        return false;
+    if (!scenario_file_attributes())
         return false;
 
     static const unsigned char bytes[] = {0x00, 0x7f, 0x80, 0xff};

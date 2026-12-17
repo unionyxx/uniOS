@@ -19,6 +19,7 @@ PUBLIC_HEADERS = (
     "include/errno.h",
     "include/fcntl.h",
     "include/netdb.h",
+    "include/utime.h",
     "include/poll.h",
     "include/sys/auxv.h",
     "include/sys/epoll.h",

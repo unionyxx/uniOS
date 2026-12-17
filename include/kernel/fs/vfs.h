@@ -15,6 +15,22 @@ struct VfsDirent
     char name[256];
 };
 
+// Which stored attributes a setattr call changes. UTIME_NOW and UTIME_OMIT
+// are resolved by the VFS before the filesystem sees the attributes.
+enum VfsAttrMask : uint32_t
+{
+    VFS_ATTR_MODE = 1u << 0,
+    VFS_ATTR_ATIME = 1u << 1,
+    VFS_ATTR_MTIME = 1u << 2,
+};
+
+struct VfsAttrs
+{
+    uint32_t mode; // permission bits, 07777
+    int64_t atime; // seconds since the epoch
+    int64_t mtime;
+};
+
 struct VNodeOps
 {
     // Positioned I/O. `offset` is the file position the caller wants
@@ -36,6 +52,11 @@ struct VNodeOps
     int (*unlink)(struct VNode *dir, const char *name);
     int (*rename)(struct VNode *old_dir, const char *old_name, struct VNode *new_dir, const char *new_name);
     int (*truncate)(struct VNode *node, uint64_t size);
+    // Stores the attributes selected by `mask` and updates the node to match.
+    // Returns 0 or -errno: -EPERM when the filesystem cannot represent a
+    // requested value, -EROFS when it cannot be stored. A filesystem without
+    // this operation has no stored attributes to change.
+    int (*setattr)(struct VNode *node, const struct VfsAttrs *attrs, uint32_t mask);
     int (*sync)(struct VNode *node);
     void (*close)(struct VNode *node);
     int (*create_socket)(struct VNode *dir, const char *name, void *socket);
@@ -86,6 +107,9 @@ extern VNodeOps unifs_dir_ops;
 // The kernel console device (stdin/stdout/stderr of every new process).
 // Returns the shared console vnode with a reference taken.
 [[nodiscard]] VNode *console_open_vnode();
+
+// The wall-clock time in seconds, as filesystems timestamp with.
+[[nodiscard]] int64_t vfs_now();
 
 void vfs_init();
 int vfs_mount(const char *path, VNode *root);
@@ -175,10 +199,19 @@ int vfs_create_socket(const char *path, mode_t mode, void *socket);
 int vfs_unlink(const char *path);
 int vfs_rmdir(const char *path);
 int vfs_rename(const char *oldpath, const char *newpath);
+// Attribute changes reach the filesystem, which stores what it can and
+// refuses what it cannot represent (EPERM) or store (EROFS).
 int vfs_chmod(const char *path, mode_t mode);
+int vfs_fchmod(int fd, mode_t mode);
+// No filesystem stores an owner: only root may call these, and only the
+// owner every file already has can be requested.
 int vfs_chown(const char *path, uid_t uid, gid_t gid);
+int vfs_fchown(int fd, uid_t uid, gid_t gid);
 int vfs_access(const char *path, int mode);
 int vfs_truncate(const char *path, uint64_t length);
+// `times` holds the access and modification times; a nanosecond field of
+// UTIME_NOW or UTIME_OMIT selects that special case, and NULL means now for both.
 int vfs_utimens(const char *path, const struct timespec *times);
+int vfs_futimens(int fd, const struct timespec *times);
 [[nodiscard]] bool is_file_open(const char *path);
 [[nodiscard]] uint64_t vfs_next_device_id();
