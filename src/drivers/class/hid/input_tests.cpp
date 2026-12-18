@@ -3,41 +3,63 @@
 #include <uapi/event.h>
 #include <uapi/input.h>
 
-// Verifies the pointer-speed multiplier math (Q8, 256 == 1.0x) and device-id
-// validation. Only pure functions are exercised; no live device state is
-// toggled so the boot-time cursor is unaffected.
-
-KTEST(input_pointer_scaling)
+KTEST(input_pointer_linear_precision_and_clamping)
 {
-    // Default 1.0x: identity.
+    InputPointerAxis axis = {};
     input_set_pointer_speed(256);
-    KTEST_EXPECT_EQ(input_scale_pointer(0), 0);
-    KTEST_EXPECT_EQ(input_scale_pointer(100), 100);
-    KTEST_EXPECT_EQ(input_scale_pointer(-100), -100);
+    input_pointer_axis_init(&axis, 100);
+    KTEST_EXPECT_EQ(input_pointer_axis_move(&axis, 0, 1000), 100);
+    KTEST_EXPECT_EQ(input_pointer_axis_move(&axis, 7, 1000), 107);
+    KTEST_EXPECT_EQ(input_pointer_axis_move(&axis, -20, 1000), 87);
 
-    // 2.0x: deltas double (both signs).
+    // A constant 2x multiplier is linear in both directions; there is no
+    // threshold above which large deltas receive an additional boost.
     input_set_pointer_speed(512);
-    KTEST_EXPECT_EQ(input_scale_pointer(50), 100);
-    KTEST_EXPECT_EQ(input_scale_pointer(-50), -100);
+    input_pointer_axis_init(&axis, 100);
+    KTEST_EXPECT_EQ(input_pointer_axis_move(&axis, 50, 1000), 200);
+    input_pointer_axis_init(&axis, 100);
+    KTEST_EXPECT_EQ(input_pointer_axis_move(&axis, -50, 1000), 0);
 
-    // 0.5x: deltas halve.
     input_set_pointer_speed(128);
-    KTEST_EXPECT_EQ(input_scale_pointer(100), 50);
+    input_pointer_axis_init(&axis, 100);
+    KTEST_EXPECT_EQ(input_pointer_axis_move(&axis, 100, 1000), 150);
 
-    // Out-of-range multipliers clamp to [16, 1024]; the floor keeps the pointer
-    // movable (a delta of 256 still yields 16px at the floor) rather than frozen.
+    // Two half-pixel reports make one pixel. No fraction is discarded between
+    // reports, and negative motion follows the same rule in reverse.
+    input_pointer_axis_init(&axis, 100);
+    KTEST_EXPECT_EQ(input_pointer_axis_move(&axis, 1, 1000), 100);
+    KTEST_EXPECT_EQ(input_pointer_axis_move(&axis, 1, 1000), 101);
+    input_pointer_axis_init(&axis, 100);
+    KTEST_EXPECT_EQ(input_pointer_axis_move(&axis, -1, 1000), 100);
+    KTEST_EXPECT_EQ(input_pointer_axis_move(&axis, -1, 1000), 99);
+
+    // Clamping is on the fixed-point position itself, before integer rounding.
+    input_set_pointer_speed(256);
+    input_pointer_axis_init(&axis, 0);
+    KTEST_EXPECT_EQ(input_pointer_axis_move(&axis, -1, 1920), 0);
+    input_pointer_axis_init(&axis, 1919);
+    KTEST_EXPECT_EQ(input_pointer_axis_move(&axis, 1, 1920), 1919);
+    KTEST_EXPECT_EQ(input_pointer_axis_move(&axis, 100, 1920), 1919);
+    KTEST_EXPECT_EQ(axis.position_q8, 1919LL << 8);
+    KTEST_EXPECT_EQ(input_pointer_axis_move(&axis, 1, 0), 0);
+
+    // Setter limits still provide constant sensitivity, never acceleration.
     input_set_pointer_speed(0);
-    KTEST_EXPECT_EQ(input_scale_pointer(256), 16);
-    input_set_pointer_speed(1);
-    KTEST_EXPECT_EQ(input_scale_pointer(256), 16);
+    KTEST_EXPECT_EQ(input_pointer_speed(), 16);
+    input_pointer_axis_init(&axis, 0);
+    KTEST_EXPECT_EQ(input_pointer_axis_move(&axis, 256, 1000), 16);
     input_set_pointer_speed(100000);
-    KTEST_EXPECT_EQ(input_scale_pointer(1), 4); // 1 * 1024 / 256
+    KTEST_EXPECT_EQ(input_pointer_speed(), 1024);
+    input_pointer_axis_init(&axis, 0);
+    KTEST_EXPECT_EQ(input_pointer_axis_move(&axis, 1, 1000), 4);
 
-    // At the ceiling multiplier a near-max delta overflows int32 and clamps.
-    KTEST_EXPECT_EQ(input_scale_pointer(2000000000), INT32_MAX);
-    KTEST_EXPECT_EQ(input_scale_pointer(-2000000000), INT32_MIN);
+    // Extreme device deltas saturate at the requested screen limits without
+    // overflowing either the fixed-point accumulator or the public coordinate.
+    input_pointer_axis_init(&axis, 0);
+    KTEST_EXPECT_EQ(input_pointer_axis_move(&axis, INT32_MAX, INT32_MAX), INT32_MAX - 1);
+    input_pointer_axis_move(&axis, INT32_MIN, INT32_MAX);
+    KTEST_EXPECT_EQ(axis.position_q8, 0);
 
-    // Restore the default so the live cursor is unaffected after the suite.
     input_set_pointer_speed(256);
 }
 
@@ -78,7 +100,7 @@ KTEST(input_nav_char_mapping)
     KTEST_EXPECT(nav_is(INPUT_NAV_HOME, 0, KEY_HOME));
     KTEST_EXPECT(nav_is(INPUT_NAV_HOME, KEY_MOD_SHIFT, KEY_SHIFT_HOME));
     KTEST_EXPECT(nav_is(INPUT_NAV_HOME, KEY_MOD_CTRL, KEY_CTRL_HOME));
-    KTEST_EXPECT(nav_is(INPUT_NAV_END, KEY_MOD_SHIFT, KEY_SHIFT_END));
+    KTEST_EXPECT(nav_is(INPUT_NAV_END, 0, KEY_END));
     KTEST_EXPECT(nav_is(INPUT_NAV_END, KEY_MOD_CTRL, KEY_CTRL_END));
     KTEST_EXPECT(nav_is(INPUT_NAV_DELETE, 0, KEY_DELETE));
     KTEST_EXPECT(nav_is(INPUT_NAV_DELETE, KEY_MOD_CTRL, KEY_CTRL_DELETE));
@@ -88,7 +110,6 @@ KTEST(input_nav_char_mapping)
     KTEST_EXPECT(nav_is(INPUT_NAV_INSERT, KEY_MOD_SHIFT, KEY_SHIFT_INSERT));
     KTEST_EXPECT(nav_is(INPUT_NAV_PAGEUP, KEY_MOD_SHIFT, KEY_PAGEUP));
     KTEST_EXPECT(nav_is(INPUT_NAV_PAGEDOWN, KEY_MOD_CTRL, KEY_PAGEDOWN));
-    // Alt alone never changes the navigation code.
     KTEST_EXPECT(nav_is(INPUT_NAV_LEFT, KEY_MOD_ALT, KEY_LEFT_ARROW));
 }
 

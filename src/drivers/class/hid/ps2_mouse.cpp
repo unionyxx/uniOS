@@ -12,6 +12,8 @@ extern const BootFramebuffer *g_framebuffer;
 
 static Spinlock g_mouse_lock = SPINLOCK_INIT;
 static MouseState state = {0, 0, false, false, false, 0};
+static InputPointerAxis mouse_x_axis = {};
+static InputPointerAxis mouse_y_axis = {};
 static uint8_t mouse_cycle = 0;
 static uint8_t mouse_packet_size = 3;
 static int8_t mouse_byte[4];
@@ -111,6 +113,8 @@ void ps2_mouse_init()
         state.x = g_framebuffer->width / 2;
         state.y = g_framebuffer->height / 2;
     }
+    input_pointer_axis_init(&mouse_x_axis, state.x);
+    input_pointer_axis_init(&mouse_y_axis, state.y);
 
     if (apic_is_enabled() && ioapic_is_ready()) {
         ioapic_set_entry(12, irq_isa_to_vector(12));
@@ -120,21 +124,6 @@ void ps2_mouse_init()
     // Unmask IRQ2 (cascade) and IRQ12 (mouse) in PIC
     pic_clear_mask(2);  // Enable cascade from slave PIC
     pic_clear_mask(12); // Enable mouse IRQ
-}
-
-// Pointer acceleration: small moves stay 1:1 for precision; faster moves are
-// amplified so the cursor crosses the screen without many swipes.
-static constexpr int32_t ACCEL_THRESHOLD = 6;
-static constexpr uint32_t ACCEL_GAIN = 384; // /256 -> 1.5x above threshold
-
-static int32_t accelerate_delta(int32_t raw)
-{
-    int32_t magnitude = raw < 0 ? -raw : raw;
-    if (magnitude <= ACCEL_THRESHOLD)
-        return raw;
-    int32_t excess = magnitude - ACCEL_THRESHOLD;
-    int32_t boosted = ACCEL_THRESHOLD + (int32_t)((uint32_t)excess * ACCEL_GAIN / 256u);
-    return raw < 0 ? -boosted : boosted;
 }
 
 void ps2_mouse_handler()
@@ -188,29 +177,16 @@ void ps2_mouse_handler()
             if (mouse_byte[0] & 0x20)
                 dy |= 0xFFFFFF00;
 
-            dx = input_scale_pointer(accelerate_delta(dx));
-            dy = input_scale_pointer(accelerate_delta(dy));
-
-            state.x += dx;
-            state.y -= dy; // Y is inverted
+            const int32_t width = g_framebuffer ? static_cast<int32_t>(g_framebuffer->width) : INT32_MAX;
+            const int32_t height = g_framebuffer ? static_cast<int32_t>(g_framebuffer->height) : INT32_MAX;
+            state.x = input_pointer_axis_move(&mouse_x_axis, dx, width);
+            state.y = input_pointer_axis_move(&mouse_y_axis, -dy, height); // Y is inverted
 
             if (mouse_packet_size > 3) {
                 int8_t wheel = mouse_byte[3] & 0x0F;
                 if (wheel & 0x08)
                     wheel |= (int8_t)0xF0;
                 state.scroll_delta += wheel;
-            }
-
-            // Clamp to screen bounds
-            if (g_framebuffer) {
-                if (state.x < 0)
-                    state.x = 0;
-                if (state.y < 0)
-                    state.y = 0;
-                if (state.x >= (int32_t)g_framebuffer->width)
-                    state.x = g_framebuffer->width - 1;
-                if (state.y >= (int32_t)g_framebuffer->height)
-                    state.y = g_framebuffer->height - 1;
             }
             spinlock_release_irqrestore(&g_mouse_lock, flags);
             scheduler_notify_input_waiters();

@@ -62,7 +62,14 @@ void input_set_screen_size(int32_t width, int32_t height);
 // path. Per-device enable flags gate whether a source contributes events; a
 // disabled device is enumerated but its movement/keys are dropped at the merge
 // layer.
-int32_t input_scale_pointer(int32_t raw);
+struct InputPointerAxis
+{
+    int64_t position_q8;
+};
+void input_pointer_axis_init(InputPointerAxis *axis, int32_t position);
+// Linear sensitivity only. Fractional deltas stay in position_q8 instead of
+// being truncated, and no speed- or time-dependent acceleration is applied.
+int32_t input_pointer_axis_move(InputPointerAxis *axis, int32_t raw_delta, int32_t limit);
 uint32_t input_pointer_speed(void);
 uint32_t input_repeat_delay_ms(void);
 uint32_t input_repeat_rate_ms(void);

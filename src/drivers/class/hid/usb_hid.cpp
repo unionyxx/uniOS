@@ -22,7 +22,7 @@ static bool keyboard_available = false;
 static bool keyboard_preferred = false;
 static UsbDeviceInfo *keyboard_device = nullptr;
 static HidKeyboardReport last_kbd_report = {0, 0, {0}};
-static HidKeyboardReportLayout keyboard_report_layout = {};
+static HidKeyboardReportSet keyboard_report_set = {};
 static HidDecodedKeyboardReport last_decoded_report = {};
 static bool keyboard_boot_protocol = false;
 static bool keyboard_warned_unsupported = false;
@@ -41,10 +41,14 @@ static bool mouse_data_received = false;
 static UsbDeviceInfo *mouse_device = nullptr;
 static int32_t mouse_x = 0;
 static int32_t mouse_y = 0;
+static InputPointerAxis mouse_x_axis = {};
+static InputPointerAxis mouse_y_axis = {};
 static bool mouse_left = false;
 static bool mouse_right = false;
 static bool mouse_middle = false;
 static int8_t mouse_scroll = 0;
+static HidMouseReportSet mouse_report_set = {};
+static bool mouse_boot_protocol = false;
 
 // Screen dimensions
 static int32_t screen_width = 1024;
@@ -120,7 +124,7 @@ static void reset_keyboard_decoder_state()
     spinlock_release_irqrestore(&g_kb_lock, sl_flags);
 
     last_kbd_report = {0, 0, {0}};
-    hid_reset_keyboard_report_layout(&keyboard_report_layout);
+    hid_reset_keyboard_report_set(&keyboard_report_set);
     hid_reset_decoded_keyboard_report(&last_decoded_report);
     keyboard_boot_protocol = false;
     keyboard_warned_unsupported = false;
@@ -343,29 +347,47 @@ static bool hid_set_idle(UsbDeviceInfo *dev, uint8_t iface, uint8_t duration)
                                  nullptr, &transferred, false);
 }
 
+static bool fetch_hid_report_descriptor(UsbDeviceInfo *dev, uint8_t interface, uint16_t length,
+                                        kstd::unique_ptr<uint8_t[]> &descriptor, uint16_t *transferred)
+{
+    if (!dev || length == 0 || length > 1024 || !transferred)
+        return false;
+    descriptor.reset(new uint8_t[length]);
+    if (!descriptor)
+        return false;
+    *transferred = 0;
+    return usb_get_hid_report_descriptor(dev->slot_id, interface, descriptor.get(), length, transferred) &&
+           *transferred != 0;
+}
+
 static bool load_keyboard_report_layout(UsbDeviceInfo *dev)
 {
-    if (!dev || dev->kbd_report_desc_length == 0 || dev->kbd_report_desc_length > 1024)
-        return false;
-
-    kstd::unique_ptr<uint8_t[]> report_desc(new uint8_t[dev->kbd_report_desc_length]);
-    if (!report_desc)
-        return false;
-
+    kstd::unique_ptr<uint8_t[]> descriptor;
     uint16_t transferred = 0;
-    if (!usb_get_hid_report_descriptor(dev->slot_id, dev->kbd_interface, report_desc.get(), dev->kbd_report_desc_length,
-                                       &transferred)) {
-        return false;
-    }
-    if (transferred == 0)
+    if (!fetch_hid_report_descriptor(dev, dev->kbd_interface, dev->kbd_report_desc_length, descriptor, &transferred))
         return false;
 
-    hid_reset_keyboard_report_layout(&keyboard_report_layout);
-    if (!hid_parse_keyboard_report_descriptor(report_desc.get(), transferred, &keyboard_report_layout)) {
-        hid_reset_keyboard_report_layout(&keyboard_report_layout);
+    hid_reset_keyboard_report_set(&keyboard_report_set);
+    if (!hid_parse_keyboard_report_descriptor(descriptor.get(), transferred, &keyboard_report_set)) {
+        hid_reset_keyboard_report_set(&keyboard_report_set);
         return false;
     }
+    return true;
+}
 
+static bool load_mouse_report_layout(UsbDeviceInfo *dev)
+{
+    kstd::unique_ptr<uint8_t[]> descriptor;
+    uint16_t transferred = 0;
+    if (!fetch_hid_report_descriptor(dev, dev->mouse_interface, dev->mouse_report_desc_length, descriptor,
+                                     &transferred))
+        return false;
+
+    hid_reset_mouse_report_set(&mouse_report_set);
+    if (!hid_parse_mouse_report_descriptor(descriptor.get(), transferred, &mouse_report_set)) {
+        hid_reset_mouse_report_set(&mouse_report_set);
+        return false;
+    }
     return true;
 }
 
@@ -396,7 +418,7 @@ static void keyboard_interrupt_cb(uint8_t slot_id, uint8_t ep_num, void *data, u
         return;
     }
 
-    if (!keyboard_report_layout.valid) {
+    if (keyboard_report_set.count == 0) {
         if (!keyboard_warned_unsupported) {
             KLOG(LogModule::Usb, LogLevel::Warn, "hid: unsupported keyboard report format, ignoring input safely");
             keyboard_warned_unsupported = true;
@@ -407,14 +429,14 @@ static void keyboard_interrupt_cb(uint8_t slot_id, uint8_t ep_num, void *data, u
     }
 
     HidDecodedKeyboardReport decoded = {};
-    switch (hid_decode_keyboard_report(&keyboard_report_layout, reinterpret_cast<const uint8_t *>(data), length,
-                                       &decoded)) {
-        case HidKeyboardDecodeStatus::Match:
+    switch (
+        hid_decode_keyboard_report(&keyboard_report_set, reinterpret_cast<const uint8_t *>(data), length, &decoded)) {
+        case HidDecodeStatus::Match:
             process_decoded_keyboard_report(&decoded);
             break;
-        case HidKeyboardDecodeStatus::Ignore:
+        case HidDecodeStatus::Ignore:
             break;
-        case HidKeyboardDecodeStatus::Invalid:
+        case HidDecodeStatus::Invalid:
         default:
             clear_repeat_state();
             break;
@@ -423,57 +445,40 @@ static void keyboard_interrupt_cb(uint8_t slot_id, uint8_t ep_num, void *data, u
     scheduler_notify_input_waiters();
 }
 
-static void process_mouse_report(uint8_t *data, uint16_t length)
+static void apply_mouse_report(uint8_t buttons, int32_t dx, int32_t dy, int32_t wheel)
 {
-    if (length < 3)
-        return;
-
-    uint8_t btn = 0;
-    int16_t dx = 0;
-    int16_t dy = 0;
-    int8_t wheel = 0;
-
-    const bool has_report_id = length >= 5;
-    if (has_report_id) {
-        btn = data[1];
-        if (length >= 6) {
-            dx = static_cast<int16_t>(data[2] | (data[3] << 8));
-            dy = static_cast<int16_t>(data[4] | (data[5] << 8));
-            if (length >= 7)
-                wheel = static_cast<int8_t>(data[6]);
-        } else {
-            dx = static_cast<int8_t>(data[2]);
-            dy = static_cast<int8_t>(data[3]);
-            wheel = static_cast<int8_t>(data[4]);
-        }
-    } else {
-        btn = data[0];
-        dx = static_cast<int8_t>(data[1]);
-        dy = static_cast<int8_t>(data[2]);
-        if (length >= 4)
-            wheel = static_cast<int8_t>(data[3]);
-    }
-
     uint64_t sl_flags = spinlock_acquire_irqsave(&g_mouse_lock);
-    mouse_left = (btn & HID_MOUSE_LEFT) != 0;
-    mouse_right = (btn & HID_MOUSE_RIGHT) != 0;
-    mouse_middle = (btn & HID_MOUSE_MIDDLE) != 0;
-    mouse_scroll += wheel;
-    mouse_x += input_scale_pointer(dx);
-    mouse_y += input_scale_pointer(dy);
-
-    if (mouse_x < 0)
-        mouse_x = 0;
-    if (mouse_y < 0)
-        mouse_y = 0;
-    if (mouse_x >= screen_width)
-        mouse_x = screen_width - 1;
-    if (mouse_y >= screen_height)
-        mouse_y = screen_height - 1;
+    mouse_left = (buttons & HID_MOUSE_LEFT) != 0;
+    mouse_right = (buttons & HID_MOUSE_RIGHT) != 0;
+    mouse_middle = (buttons & HID_MOUSE_MIDDLE) != 0;
+    const int64_t scroll = static_cast<int64_t>(mouse_scroll) + wheel;
+    mouse_scroll = static_cast<int8_t>(scroll > INT8_MAX ? INT8_MAX : (scroll < INT8_MIN ? INT8_MIN : scroll));
+    mouse_x = input_pointer_axis_move(&mouse_x_axis, dx, screen_width);
+    mouse_y = input_pointer_axis_move(&mouse_y_axis, dy, screen_height);
 
     mouse_available = true;
     mouse_data_received = true;
     spinlock_release_irqrestore(&g_mouse_lock, sl_flags);
+}
+
+static void process_mouse_report(const uint8_t *data, uint16_t length)
+{
+    if (!data || length == 0)
+        return;
+
+    if (mouse_report_set.count != 0) {
+        HidDecodedMouseReport decoded = {};
+        if (hid_decode_mouse_report(&mouse_report_set, data, length, &decoded) == HidDecodeStatus::Match)
+            apply_mouse_report(decoded.buttons, decoded.x, decoded.y, decoded.wheel);
+        return;
+    }
+
+    // Boot protocol has no report ID and guarantees buttons/X/Y. The fourth
+    // byte is the widely implemented wheel extension, not a layout heuristic.
+    if (mouse_boot_protocol && length >= 3) {
+        apply_mouse_report(data[0], static_cast<int8_t>(data[1]), static_cast<int8_t>(data[2]),
+                           length >= 4 ? static_cast<int8_t>(data[3]) : 0);
+    }
 }
 
 static void mouse_interrupt_cb(uint8_t slot_id, uint8_t ep_num, void *data, uint16_t length)
@@ -484,8 +489,8 @@ static void mouse_interrupt_cb(uint8_t slot_id, uint8_t ep_num, void *data, uint
     // cursor to the origin).
     if (!input_usb_slot_enabled(slot_id))
         return;
-    if (length >= 3)
-        process_mouse_report(reinterpret_cast<uint8_t *>(data), length);
+    if (data && length != 0)
+        process_mouse_report(static_cast<const uint8_t *>(data), length);
     scheduler_notify_input_waiters();
 }
 
@@ -498,18 +503,20 @@ static void attach_keyboard(UsbDeviceInfo *dev)
     keyboard_device = dev;
     reset_keyboard_decoder_state();
 
-    if (dev->kbd_is_boot) {
-        keyboard_boot_protocol = hid_set_protocol(dev, dev->kbd_interface, HID_PROTOCOL_BOOT);
+    // Report protocol covers NKRO bitmaps, report IDs, and combo devices. Boot
+    // protocol remains a fallback for devices with an unusable descriptor.
+    if (!load_keyboard_report_layout(dev)) {
+        if (dev->kbd_is_boot)
+            keyboard_boot_protocol = hid_set_protocol(dev, dev->kbd_interface, HID_PROTOCOL_BOOT);
         if (!keyboard_boot_protocol) {
-            KLOG(LogModule::Usb, LogLevel::Info,
-                 "hid: keyboard boot protocol unavailable, falling back to report descriptor decoding");
-        }
-    }
-
-    if (!keyboard_boot_protocol) {
-        if (!load_keyboard_report_layout(dev)) {
             KLOG(LogModule::Usb, LogLevel::Warn,
                  "hid: failed to parse keyboard report descriptor, ignoring unsupported input safely");
+        }
+    } else if (dev->kbd_is_boot && !hid_set_protocol(dev, dev->kbd_interface, HID_PROTOCOL_REPORT)) {
+        hid_reset_keyboard_report_set(&keyboard_report_set);
+        keyboard_boot_protocol = hid_set_protocol(dev, dev->kbd_interface, HID_PROTOCOL_BOOT);
+        if (!keyboard_boot_protocol) {
+            KLOG(LogModule::Usb, LogLevel::Warn, "hid: keyboard report protocol unavailable and boot fallback failed");
         }
     }
 
@@ -517,9 +524,14 @@ static void attach_keyboard(UsbDeviceInfo *dev)
     xhci_register_interrupt_callback(dev->slot_id, dev->kbd_endpoint, keyboard_interrupt_cb);
 
     uint16_t packet_size = dev->kbd_max_packet ? dev->kbd_max_packet : sizeof(HidKeyboardReport);
-    if (keyboard_report_layout.valid && keyboard_report_layout.report_bytes != 0) {
-        packet_size = static_cast<uint16_t>(keyboard_report_layout.report_bytes +
-                                            (keyboard_report_layout.uses_report_id ? 1u : 0u));
+    if (!keyboard_boot_protocol && keyboard_report_set.count != 0) {
+        packet_size = 0;
+        for (uint8_t i = 0; i < keyboard_report_set.count; i++) {
+            const uint16_t size = static_cast<uint16_t>(keyboard_report_set.layouts[i].report_bytes +
+                                                        (keyboard_report_set.uses_report_id ? 1u : 0u));
+            if (size > packet_size)
+                packet_size = size;
+        }
     }
     if (packet_size > 64)
         packet_size = 64;
@@ -542,22 +554,43 @@ static void attach_mouse(UsbDeviceInfo *dev)
     mouse_available = true;
     mouse_device = dev;
     mouse_data_received = false;
+    mouse_boot_protocol = false;
+    hid_reset_mouse_report_set(&mouse_report_set);
 
-    if (dev->mouse_is_boot) {
-        if (hid_set_protocol(dev, dev->mouse_interface, HID_PROTOCOL_BOOT)) {
-            KLOG(LogModule::Usb, LogLevel::Info, "hid: set mouse boot protocol ok");
+    // Boot mouse has no standard wheel field. Prefer the real report layout so
+    // wheels, report IDs, wider axes, and fractional sensitivity work on native
+    // hardware; fall back to boot protocol only if that layout is unavailable.
+    bool report_protocol = load_mouse_report_layout(dev);
+    if (report_protocol && dev->mouse_is_boot && !hid_set_protocol(dev, dev->mouse_interface, HID_PROTOCOL_REPORT)) {
+        hid_reset_mouse_report_set(&mouse_report_set);
+        report_protocol = false;
+    }
+    if (!report_protocol) {
+        if (dev->mouse_is_boot && hid_set_protocol(dev, dev->mouse_interface, HID_PROTOCOL_BOOT)) {
+            mouse_boot_protocol = true;
+            KLOG(LogModule::Usb, LogLevel::Info, "hid: mouse report protocol unavailable; using boot protocol");
         } else {
-            KLOG(LogModule::Usb, LogLevel::Info,
-                 "hid: mouse boot protocol unavailable, continuing with device default protocol");
+            KLOG(LogModule::Usb, LogLevel::Warn, "hid: no supported mouse report layout");
         }
     }
 
     hid_set_idle(dev, dev->mouse_interface, 0);
     mouse_x = screen_width / 2;
     mouse_y = screen_height / 2;
+    input_pointer_axis_init(&mouse_x_axis, mouse_x);
+    input_pointer_axis_init(&mouse_y_axis, mouse_y);
 
     xhci_register_interrupt_callback(dev->slot_id, dev->mouse_endpoint, mouse_interrupt_cb);
     uint16_t packet_size = dev->mouse_max_packet ? dev->mouse_max_packet : 64;
+    if (mouse_report_set.count != 0) {
+        packet_size = 0;
+        for (uint8_t i = 0; i < mouse_report_set.count; i++) {
+            const uint16_t size = static_cast<uint16_t>(mouse_report_set.layouts[i].report_bytes +
+                                                        (mouse_report_set.uses_report_id ? 1u : 0u));
+            if (size > packet_size)
+                packet_size = size;
+        }
+    }
     if (packet_size > 64)
         packet_size = 64;
     if (!xhci_submit_interrupt_transfer(dev->slot_id, dev->mouse_endpoint, packet_size)) {
@@ -688,6 +721,8 @@ void usb_hid_set_screen_size(int32_t width, int32_t height)
     screen_height = height;
     mouse_x = width / 2;
     mouse_y = height / 2;
+    input_pointer_axis_init(&mouse_x_axis, mouse_x);
+    input_pointer_axis_init(&mouse_y_axis, mouse_y);
 }
 
 void usb_hid_set_debug(bool enabled)

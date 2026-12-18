@@ -4,7 +4,12 @@
 namespace {
 constexpr uint16_t HID_USAGE_PAGE_GENERIC_DESKTOP = 0x01;
 constexpr uint16_t HID_USAGE_PAGE_KEYBOARD = 0x07;
+constexpr uint16_t HID_USAGE_PAGE_BUTTON = 0x09;
+constexpr uint8_t HID_USAGE_MOUSE = 0x02;
 constexpr uint8_t HID_USAGE_KEYBOARD = 0x06;
+constexpr uint16_t HID_USAGE_X = 0x30;
+constexpr uint16_t HID_USAGE_Y = 0x31;
+constexpr uint16_t HID_USAGE_WHEEL = 0x38;
 constexpr uint8_t HID_COLLECTION_APPLICATION = 0x01;
 constexpr uint8_t HID_ITEM_TYPE_MAIN = 0;
 constexpr uint8_t HID_ITEM_TYPE_GLOBAL = 1;
@@ -51,11 +56,18 @@ struct ReportCursor
     uint16_t bits;
 };
 
+enum class CollectionKind : uint8_t
+{
+    None,
+    Keyboard,
+    Mouse,
+};
+
 [[nodiscard]] static int32_t hid_sign_extend(uint32_t value, uint8_t bits)
 {
     if (bits == 0 || bits >= 32)
         return static_cast<int32_t>(value);
-    const uint32_t sign_bit = 1u << (bits - 1);
+    const uint32_t sign_bit = 1u << static_cast<uint32_t>(bits - 1);
     if ((value & sign_bit) == 0)
         return static_cast<int32_t>(value);
     const uint32_t mask = ~((1u << bits) - 1u);
@@ -64,9 +76,8 @@ struct ReportCursor
 
 [[nodiscard]] static uint32_t hid_extract_bits(const uint8_t *data, uint16_t bit_offset, uint8_t bit_size)
 {
-    // Consume the remainder of each byte per iteration (up to 8 bits) instead
-    // of one bit: a boot-protocol report decode drops from ~56 iterations to
-    // ~8 in IRQ context. Only bytes the field actually spans are read.
+    // Consume complete byte chunks rather than individual bits. Descriptors
+    // bound bit_size to 32, so no shift here can reach the C++ word width.
     uint32_t value = 0;
     uint8_t produced = 0;
     while (produced < bit_size) {
@@ -99,10 +110,27 @@ static void hid_reset_local_state(HidLocalState *local)
     if (local.usage_count == 0)
         return false;
     for (uint8_t i = 1; i < local.usage_count; i++) {
-        if (static_cast<uint32_t>(local.usages[i]) != static_cast<uint32_t>(local.usages[0]) + static_cast<uint32_t>(i))
+        if (static_cast<uint32_t>(local.usages[i]) != static_cast<uint32_t>(local.usages[0]) + i)
             return false;
     }
     return true;
+}
+
+[[nodiscard]] static uint16_t hid_local_usage(const HidLocalState &local, uint16_t index, bool *present)
+{
+    if (index < local.usage_count) {
+        *present = true;
+        return local.usages[index];
+    }
+    if (local.has_usage_min && local.has_usage_max && local.usage_max >= local.usage_min) {
+        const uint32_t usage = static_cast<uint32_t>(local.usage_min) + index;
+        if (usage <= local.usage_max) {
+            *present = true;
+            return static_cast<uint16_t>(usage);
+        }
+    }
+    *present = false;
+    return 0;
 }
 
 static ReportCursor *hid_get_report_cursor(ReportCursor *cursors, uint8_t report_id)
@@ -115,16 +143,49 @@ static ReportCursor *hid_get_report_cursor(ReportCursor *cursors, uint8_t report
         if (!cursors[i].used) {
             cursors[i].used = true;
             cursors[i].report_id = report_id;
-            cursors[i].bits = 0;
             return &cursors[i];
         }
     }
     return nullptr;
 }
 
-static bool hid_add_usage(HidDecodedKeyboardReport *report, uint8_t usage)
+static HidKeyboardReportLayout *hid_get_keyboard_layout(HidKeyboardReportSet *set, uint8_t report_id, bool create)
 {
-    if (!report || usage == 0 || usage == 1 || usage == 2 || usage == 3)
+    if (!set)
+        return nullptr;
+    for (uint8_t i = 0; i < set->count; i++) {
+        if (set->layouts[i].report_id == report_id)
+            return &set->layouts[i];
+    }
+    if (!create || set->count >= HID_MAX_REPORT_LAYOUTS)
+        return nullptr;
+    HidKeyboardReportLayout *layout = &set->layouts[set->count++];
+    layout->report_id = report_id;
+    return layout;
+}
+
+static HidMouseReportLayout *hid_get_mouse_layout(HidMouseReportSet *set, uint8_t report_id, bool create)
+{
+    if (!set)
+        return nullptr;
+    for (uint8_t i = 0; i < set->count; i++) {
+        if (set->layouts[i].report_id == report_id)
+            return &set->layouts[i];
+    }
+    if (!create || set->count >= HID_MAX_REPORT_LAYOUTS)
+        return nullptr;
+    HidMouseReportLayout *layout = &set->layouts[set->count++];
+    layout->report_id = report_id;
+    return layout;
+}
+
+static bool hid_add_usage(HidDecodedKeyboardReport *report, uint32_t usage)
+{
+    if (!report || usage <= 3)
+        return true;
+    // The input layer currently maps the one-byte HID keyboard usage space.
+    // Extended usages are not truncated into unrelated keys.
+    if (usage > 0xFF)
         return true;
     for (uint8_t i = 0; i < report->usage_count; i++) {
         if (report->usages[i] == usage)
@@ -132,43 +193,150 @@ static bool hid_add_usage(HidDecodedKeyboardReport *report, uint8_t usage)
     }
     if (report->usage_count >= sizeof(report->usages))
         return false;
-    report->usages[report->usage_count++] = usage;
+    report->usages[report->usage_count++] = static_cast<uint8_t>(usage);
     return true;
 }
-} // namespace
 
-void hid_reset_keyboard_report_layout(HidKeyboardReportLayout *layout)
+static bool hid_parse_keyboard_field(HidKeyboardReportSet *set, const HidGlobalState &global,
+                                     const HidLocalState &local, uint16_t bit_offset, bool variable)
 {
+    HidKeyboardReportLayout *layout = hid_get_keyboard_layout(set, global.report_id, true);
     if (!layout)
-        return;
-    kstring::zero_memory(layout, sizeof(HidKeyboardReportLayout));
-}
+        return true; // Extra layouts are ignored without discarding supported ones.
 
-void hid_reset_decoded_keyboard_report(HidDecodedKeyboardReport *report)
-{
-    if (!report)
-        return;
-    kstring::zero_memory(report, sizeof(HidDecodedKeyboardReport));
-}
+    if (!variable) {
+        if (global.report_size == 0 || global.report_size > 16 || global.report_count == 0 ||
+            layout->array_count >= sizeof(layout->arrays) / sizeof(layout->arrays[0])) {
+            return false;
+        }
+        auto &field = layout->arrays[layout->array_count++];
+        field.bit_offset = bit_offset;
+        field.report_size = global.report_size;
+        field.report_count = global.report_count;
+        return true;
+    }
 
-bool hid_parse_keyboard_report_descriptor(const uint8_t *data, uint16_t length, HidKeyboardReportLayout *out)
-{
-    if (!data || !out)
+    uint16_t usage_min = 0;
+    uint32_t usage_count = 0;
+    if (local.has_usage_min && local.has_usage_max && local.usage_max >= local.usage_min) {
+        usage_min = local.usage_min;
+        usage_count = static_cast<uint32_t>(local.usage_max) - local.usage_min + 1;
+    } else if (hid_usages_are_contiguous(local)) {
+        usage_min = local.usages[0];
+        usage_count = local.usage_count;
+    } else if (local.usage_count == 1) {
+        usage_min = local.usages[0];
+        usage_count = 1;
+    }
+    if (usage_count == 0 || usage_count > 0xFFFF || global.report_size == 0 || global.report_size > 32 ||
+        global.report_count == 0) {
         return false;
+    }
 
-    hid_reset_keyboard_report_layout(out);
+    if (global.report_size == 1 && usage_min >= 0xE0 && usage_min + usage_count - 1 <= 0xE7) {
+        if (layout->modifier_count + usage_count > sizeof(layout->modifiers) / sizeof(layout->modifiers[0]))
+            return false;
+        for (uint32_t i = 0; i < usage_count; i++) {
+            auto &field = layout->modifiers[layout->modifier_count++];
+            field.bit_offset = static_cast<uint16_t>(bit_offset + i);
+            field.bit_size = 1;
+            field.usage = static_cast<uint8_t>(usage_min + i);
+        }
+        return true;
+    }
 
-    HidGlobalState global = {0, 0, 0, 0, 0, 0};
+    if (layout->variable_count >= sizeof(layout->variables) / sizeof(layout->variables[0]))
+        return false;
+    auto &field = layout->variables[layout->variable_count++];
+    field.bit_offset = bit_offset;
+    field.report_size = global.report_size;
+    field.report_count = global.report_count;
+    field.usage_min = usage_min;
+    field.usage_count = static_cast<uint16_t>(usage_count);
+    return true;
+}
+
+static void hid_set_mouse_value(HidMouseValueField &field, uint16_t bit_offset, const HidGlobalState &global)
+{
+    if (field.present)
+        return;
+    field.present = true;
+    field.is_signed = global.logical_min < 0 || (global.report_count != 0 && global.logical_max < 0);
+    field.bit_offset = bit_offset;
+    field.bit_size = global.report_size;
+}
+
+static bool hid_parse_mouse_field(HidMouseReportSet *set, const HidGlobalState &global, const HidLocalState &local,
+                                  uint16_t bit_offset, bool variable, bool relative)
+{
+    if (!variable || global.report_size == 0 || global.report_size > 32 || global.report_count == 0)
+        return true;
+
+    HidMouseReportLayout *layout = hid_get_mouse_layout(set, global.report_id, true);
+    if (!layout)
+        return true;
+
+    for (uint16_t i = 0; i < global.report_count; i++) {
+        bool has_usage = false;
+        const uint16_t usage = hid_local_usage(local, i, &has_usage);
+        if (!has_usage)
+            break;
+        const uint16_t offset = static_cast<uint16_t>(bit_offset + i * global.report_size);
+        if (global.usage_page == HID_USAGE_PAGE_BUTTON && global.report_size == 1 && usage >= 1 && usage <= 3) {
+            auto &button = layout->buttons[usage - 1];
+            if (!button.present) {
+                button.present = true;
+                button.bit_offset = offset;
+            }
+        } else if (global.usage_page == HID_USAGE_PAGE_GENERIC_DESKTOP && relative) {
+            if (usage == HID_USAGE_X)
+                hid_set_mouse_value(layout->x, offset, global);
+            else if (usage == HID_USAGE_Y)
+                hid_set_mouse_value(layout->y, offset, global);
+            else if (usage == HID_USAGE_WHEEL)
+                hid_set_mouse_value(layout->wheel, offset, global);
+        }
+    }
+    return true;
+}
+
+static void hid_update_report_sizes(HidKeyboardReportSet *keyboard, HidMouseReportSet *mouse, uint8_t report_id,
+                                    uint16_t report_bits)
+{
+    if (keyboard) {
+        for (uint8_t i = 0; i < keyboard->count; i++) {
+            auto &layout = keyboard->layouts[i];
+            if (layout.report_id == report_id && report_bits > layout.report_bits)
+                layout.report_bits = report_bits;
+        }
+    }
+    if (mouse) {
+        for (uint8_t i = 0; i < mouse->count; i++) {
+            auto &layout = mouse->layouts[i];
+            if (layout.report_id == report_id && ((report_bits + 7) / 8) > layout.report_bytes)
+                layout.report_bytes = static_cast<uint16_t>((report_bits + 7) / 8);
+        }
+    }
+}
+
+static bool hid_parse_report_descriptor(const uint8_t *data, uint16_t length, HidKeyboardReportSet *keyboard,
+                                        HidMouseReportSet *mouse)
+{
+    if (!data || (!keyboard && !mouse))
+        return false;
+    if (keyboard)
+        hid_reset_keyboard_report_set(keyboard);
+    if (mouse)
+        hid_reset_mouse_report_set(mouse);
+
+    HidGlobalState global = {};
     HidGlobalState global_stack[8];
     uint8_t global_depth = 0;
     HidLocalState local = {};
-    hid_reset_local_state(&local);
-
     ReportCursor cursors[8] = {};
-    bool collection_stack[8] = {};
+    CollectionKind collection_stack[8] = {};
     uint8_t collection_depth = 0;
-    bool inside_keyboard_collection = false;
-    bool saw_field = false;
+    CollectionKind collection_kind = CollectionKind::None;
 
     uint16_t offset = 0;
     while (offset < length) {
@@ -184,118 +352,68 @@ bool hid_parse_keyboard_report_descriptor(const uint8_t *data, uint16_t length, 
             continue;
         }
 
-        uint8_t item_size = prefix & 0x3;
+        uint8_t item_size = static_cast<uint8_t>(prefix & 0x3u);
         if (item_size == 3)
             item_size = 4;
         if (offset + item_size > length)
             return false;
 
         uint32_t value = 0;
-        for (uint8_t i = 0; i < item_size; i++) {
-            value |= static_cast<uint32_t>(data[offset + i]) << (i * 8);
-        }
+        for (uint8_t i = 0; i < item_size; i++)
+            value |= static_cast<uint32_t>(data[offset + i]) << static_cast<uint32_t>(i * 8);
         offset = static_cast<uint16_t>(offset + item_size);
 
-        const uint8_t type = static_cast<uint8_t>((prefix >> 2) & 0x3);
-        const uint8_t tag = static_cast<uint8_t>((prefix >> 4) & 0xF);
+        const uint32_t unsigned_prefix = prefix;
+        const uint8_t type = static_cast<uint8_t>((unsigned_prefix >> 2) & 0x3u);
+        const uint8_t tag = static_cast<uint8_t>((unsigned_prefix >> 4) & 0xFu);
 
         if (type == HID_ITEM_TYPE_MAIN) {
             if (tag == HID_MAIN_COLLECTION) {
                 uint16_t usage = 0;
                 if (local.usage_count > 0)
-                    usage = local.usages[local.usage_count - 1];
+                    usage = local.usages[0];
                 else if (local.has_usage_min)
                     usage = local.usage_min;
 
-                const bool is_keyboard_app = value == HID_COLLECTION_APPLICATION &&
-                                             global.usage_page == HID_USAGE_PAGE_GENERIC_DESKTOP &&
-                                             usage == HID_USAGE_KEYBOARD;
-
-                if (collection_depth >= sizeof(collection_stack))
+                CollectionKind application = CollectionKind::None;
+                if (value == HID_COLLECTION_APPLICATION && global.usage_page == HID_USAGE_PAGE_GENERIC_DESKTOP) {
+                    if (usage == HID_USAGE_KEYBOARD)
+                        application = CollectionKind::Keyboard;
+                    else if (usage == HID_USAGE_MOUSE)
+                        application = CollectionKind::Mouse;
+                }
+                if (collection_depth >= sizeof(collection_stack) / sizeof(collection_stack[0]))
                     return false;
-                collection_stack[collection_depth++] = static_cast<bool>(inside_keyboard_collection || is_keyboard_app);
-                inside_keyboard_collection = collection_stack[collection_depth - 1];
+                collection_kind = collection_kind == CollectionKind::None ? application : collection_kind;
+                collection_stack[collection_depth++] = collection_kind;
             } else if (tag == HID_MAIN_END_COLLECTION) {
                 if (collection_depth == 0)
                     return false;
                 collection_depth--;
-                inside_keyboard_collection = collection_depth ? collection_stack[collection_depth - 1] : false;
+                collection_kind = collection_depth ? collection_stack[collection_depth - 1] : CollectionKind::None;
             } else if (tag == HID_MAIN_INPUT) {
                 ReportCursor *cursor = hid_get_report_cursor(cursors, global.report_id);
                 if (!cursor)
                     return false;
-
-                const uint16_t field_bits = static_cast<uint16_t>(global.report_size * global.report_count);
+                const uint32_t field_bits = static_cast<uint32_t>(global.report_size) * global.report_count;
+                if (field_bits > 0xFFFF || cursor->bits > 0xFFFF - field_bits)
+                    return false;
                 const uint16_t bit_offset = cursor->bits;
+                cursor->bits = static_cast<uint16_t>(cursor->bits + field_bits);
 
-                if (inside_keyboard_collection && (value & 0x01) == 0) {
-                    if (out->modifier_count == 0 && out->array_count == 0 && out->variable_count == 0) {
-                        out->report_id = global.report_id;
-                    } else if (out->report_id != global.report_id) {
-                        return false;
-                    }
-
-                    const bool variable = (value & 0x02) != 0;
-                    if (global.usage_page == HID_USAGE_PAGE_KEYBOARD) {
-                        if (!variable) {
-                            if (global.report_size == 0 || global.report_size > 16 ||
-                                out->array_count >= sizeof(out->arrays) / sizeof(out->arrays[0])) {
-                                return false;
-                            }
-                            auto &field = out->arrays[out->array_count++];
-                            field.bit_offset = bit_offset;
-                            field.report_size = global.report_size;
-                            field.report_count = global.report_count;
-                            saw_field = true;
-                        } else {
-                            uint16_t usage_min = 0;
-                            uint8_t usage_count = 0;
-
-                            if (local.has_usage_min && local.has_usage_max && local.usage_max >= local.usage_min) {
-                                usage_min = local.usage_min;
-                                usage_count = static_cast<uint8_t>(local.usage_max - local.usage_min + 1);
-                            } else if (hid_usages_are_contiguous(local)) {
-                                usage_min = local.usages[0];
-                                usage_count = local.usage_count;
-                            } else if (local.usage_count == 1) {
-                                usage_min = local.usages[0];
-                                usage_count = 1;
-                            }
-
-                            if (usage_count == 0)
-                                return false;
-
-                            if (global.report_size == 1 && usage_min >= 0xE0 && usage_min + usage_count - 1 <= 0xE7) {
-                                if (out->modifier_count + usage_count >
-                                    sizeof(out->modifiers) / sizeof(out->modifiers[0]))
-                                    return false;
-                                for (uint8_t i = 0; i < usage_count; i++) {
-                                    auto &field = out->modifiers[out->modifier_count++];
-                                    field.bit_offset = static_cast<uint16_t>(bit_offset + i);
-                                    field.bit_size = 1;
-                                    field.usage = static_cast<uint8_t>(usage_min + i);
-                                }
-                                saw_field = true;
-                            } else {
-                                if (out->variable_count >= sizeof(out->variables) / sizeof(out->variables[0]))
-                                    return false;
-                                auto &field = out->variables[out->variable_count++];
-                                field.bit_offset = bit_offset;
-                                field.report_size = global.report_size;
-                                field.report_count = global.report_count;
-                                field.usage_min = usage_min;
-                                field.usage_count = usage_count;
-                                saw_field = true;
-                            }
-                        }
+                if ((value & 0x01u) == 0) {
+                    const bool variable = (value & 0x02u) != 0;
+                    const bool relative = (value & 0x04u) != 0;
+                    if (collection_kind == CollectionKind::Keyboard && global.usage_page == HID_USAGE_PAGE_KEYBOARD) {
+                        if (!hid_parse_keyboard_field(keyboard, global, local, bit_offset, variable))
+                            return false;
+                    } else if (collection_kind == CollectionKind::Mouse) {
+                        if (!hid_parse_mouse_field(mouse, global, local, bit_offset, variable, relative))
+                            return false;
                     }
                 }
-
-                cursor->bits = static_cast<uint16_t>(cursor->bits + field_bits);
-                if (out->report_id == global.report_id && cursor->bits > out->report_bits)
-                    out->report_bits = cursor->bits;
+                hid_update_report_sizes(keyboard, mouse, global.report_id, cursor->bits);
             }
-
             hid_reset_local_state(&local);
             continue;
         }
@@ -312,16 +430,20 @@ bool hid_parse_keyboard_report_descriptor(const uint8_t *data, uint16_t length, 
                     global.logical_max = hid_sign_extend(value, static_cast<uint8_t>(item_size * 8));
                     break;
                 case HID_GLOBAL_REPORT_SIZE:
+                    if (value > 0xFF)
+                        return false;
                     global.report_size = static_cast<uint8_t>(value);
                     break;
                 case HID_GLOBAL_REPORT_ID:
-                    global.report_id = static_cast<uint8_t>(value);
-                    if (global.report_id == 0)
+                    if (value == 0 || value > 0xFF)
                         return false;
+                    global.report_id = static_cast<uint8_t>(value);
                     if (!hid_get_report_cursor(cursors, global.report_id))
                         return false;
                     break;
                 case HID_GLOBAL_REPORT_COUNT:
+                    if (value > 0xFF)
+                        return false;
                     global.report_count = static_cast<uint8_t>(value);
                     break;
                 case HID_GLOBAL_PUSH:
@@ -361,74 +483,185 @@ bool hid_parse_keyboard_report_descriptor(const uint8_t *data, uint16_t length, 
         }
     }
 
-    if (!saw_field || out->report_bits == 0)
+    if (collection_depth != 0)
         return false;
-    out->uses_report_id = out->report_id != 0;
-    out->report_bytes = static_cast<uint16_t>((out->report_bits + 7) / 8);
-    out->valid = true;
-    return true;
-}
 
-HidKeyboardDecodeStatus hid_decode_keyboard_report(const HidKeyboardReportLayout *layout, const uint8_t *data,
-                                                   uint16_t length, HidDecodedKeyboardReport *out)
-{
-    if (!layout || !layout->valid || !data || !out)
-        return HidKeyboardDecodeStatus::Invalid;
-
-    hid_reset_decoded_keyboard_report(out);
-
-    const uint8_t *payload = data;
-    uint16_t payload_length = length;
-    if (layout->uses_report_id) {
-        if (length < 1)
-            return HidKeyboardDecodeStatus::Invalid;
-        if (data[0] != layout->report_id)
-            return HidKeyboardDecodeStatus::Ignore;
-        payload = data + 1;
-        payload_length--;
+    uint8_t keyboard_valid = 0;
+    if (keyboard) {
+        for (uint8_t i = 0; i < keyboard->count; i++) {
+            auto &layout = keyboard->layouts[i];
+            layout.report_bytes = static_cast<uint16_t>((layout.report_bits + 7) / 8);
+            layout.valid = layout.report_bytes != 0 &&
+                           (layout.modifier_count != 0 || layout.array_count != 0 || layout.variable_count != 0);
+            if (!layout.valid)
+                continue;
+            if (keyboard_valid != i)
+                keyboard->layouts[keyboard_valid] = layout;
+            keyboard_valid++;
+            keyboard->uses_report_id |= layout.report_id != 0;
+        }
+        keyboard->count = keyboard_valid;
     }
 
+    uint8_t mouse_valid = 0;
+    if (mouse) {
+        for (uint8_t i = 0; i < mouse->count; i++) {
+            auto &layout = mouse->layouts[i];
+            layout.valid = layout.report_bytes != 0 && layout.x.present && layout.y.present;
+            if (!layout.valid)
+                continue;
+            if (mouse_valid != i)
+                mouse->layouts[mouse_valid] = layout;
+            mouse_valid++;
+            mouse->uses_report_id |= layout.report_id != 0;
+        }
+        mouse->count = mouse_valid;
+    }
+
+    return (keyboard && keyboard->count != 0) || (mouse && mouse->count != 0);
+}
+
+static const HidKeyboardReportLayout *hid_keyboard_report_for_data(const HidKeyboardReportSet *set, const uint8_t *data,
+                                                                   uint16_t length, const uint8_t **payload,
+                                                                   uint16_t *payload_length)
+{
+    const uint8_t report_id = set->uses_report_id ? (length != 0 ? data[0] : 0) : 0;
+    if (set->uses_report_id && length == 0)
+        return nullptr;
+    for (uint8_t i = 0; i < set->count; i++) {
+        const auto &layout = set->layouts[i];
+        if (layout.report_id != report_id)
+            continue;
+        *payload = data + (set->uses_report_id ? 1 : 0);
+        *payload_length = static_cast<uint16_t>(length - (set->uses_report_id ? 1 : 0));
+        return &layout;
+    }
+    return nullptr;
+}
+
+static const HidMouseReportLayout *hid_mouse_report_for_data(const HidMouseReportSet *set, const uint8_t *data,
+                                                             uint16_t length, const uint8_t **payload,
+                                                             uint16_t *payload_length)
+{
+    const uint8_t report_id = set->uses_report_id ? (length != 0 ? data[0] : 0) : 0;
+    if (set->uses_report_id && length == 0)
+        return nullptr;
+    for (uint8_t i = 0; i < set->count; i++) {
+        const auto &layout = set->layouts[i];
+        if (layout.report_id != report_id)
+            continue;
+        *payload = data + (set->uses_report_id ? 1 : 0);
+        *payload_length = static_cast<uint16_t>(length - (set->uses_report_id ? 1 : 0));
+        return &layout;
+    }
+    return nullptr;
+}
+
+[[nodiscard]] static int32_t hid_decode_mouse_value(const HidMouseValueField &field, const uint8_t *payload)
+{
+    if (!field.present)
+        return 0;
+    const uint32_t value = hid_extract_bits(payload, field.bit_offset, field.bit_size);
+    return field.is_signed ? hid_sign_extend(value, field.bit_size) : static_cast<int32_t>(value);
+}
+} // namespace
+
+void hid_reset_keyboard_report_set(HidKeyboardReportSet *set)
+{
+    if (set)
+        kstring::zero_memory(set, sizeof(HidKeyboardReportSet));
+}
+
+void hid_reset_mouse_report_set(HidMouseReportSet *set)
+{
+    if (set)
+        kstring::zero_memory(set, sizeof(HidMouseReportSet));
+}
+
+void hid_reset_decoded_keyboard_report(HidDecodedKeyboardReport *report)
+{
+    if (report)
+        kstring::zero_memory(report, sizeof(HidDecodedKeyboardReport));
+}
+
+bool hid_parse_keyboard_report_descriptor(const uint8_t *data, uint16_t length, HidKeyboardReportSet *out)
+{
+    return out && hid_parse_report_descriptor(data, length, out, nullptr) && out->count != 0;
+}
+
+bool hid_parse_mouse_report_descriptor(const uint8_t *data, uint16_t length, HidMouseReportSet *out)
+{
+    return out && hid_parse_report_descriptor(data, length, nullptr, out) && out->count != 0;
+}
+
+HidDecodeStatus hid_decode_keyboard_report(const HidKeyboardReportSet *set, const uint8_t *data, uint16_t length,
+                                           HidDecodedKeyboardReport *out)
+{
+    if (!set || set->count == 0 || !data || !out)
+        return HidDecodeStatus::Invalid;
+    hid_reset_decoded_keyboard_report(out);
+
+    const uint8_t *payload = nullptr;
+    uint16_t payload_length = 0;
+    const HidKeyboardReportLayout *layout = hid_keyboard_report_for_data(set, data, length, &payload, &payload_length);
+    if (!layout)
+        return set->uses_report_id && length != 0 ? HidDecodeStatus::Ignore : HidDecodeStatus::Invalid;
     if (payload_length < layout->report_bytes)
-        return HidKeyboardDecodeStatus::Invalid;
+        return HidDecodeStatus::Invalid;
 
     for (uint8_t i = 0; i < layout->modifier_count; i++) {
         const auto &field = layout->modifiers[i];
         const uint32_t value = hid_extract_bits(payload, field.bit_offset, field.bit_size);
-        if (value != 0 && field.usage >= 0xE0 && field.usage <= 0xE7) {
-            out->modifiers |= static_cast<uint8_t>(1u << (field.usage - 0xE0));
-        }
+        if (value != 0 && field.usage >= 0xE0 && field.usage <= 0xE7)
+            out->modifiers |= static_cast<uint8_t>(1u << static_cast<uint32_t>(field.usage - 0xE0));
     }
 
     for (uint8_t i = 0; i < layout->array_count; i++) {
         const auto &field = layout->arrays[i];
-        for (uint8_t index = 0; index < field.report_count; index++) {
+        for (uint16_t index = 0; index < field.report_count; index++) {
             const uint16_t offset = static_cast<uint16_t>(field.bit_offset + index * field.report_size);
             const uint32_t value = hid_extract_bits(payload, offset, field.report_size);
-            if (value > 0xFF)
-                return HidKeyboardDecodeStatus::Invalid;
-            if (!hid_add_usage(out, static_cast<uint8_t>(value)))
-                return HidKeyboardDecodeStatus::Invalid;
+            if (value > 0xFF || !hid_add_usage(out, value))
+                return HidDecodeStatus::Invalid;
         }
     }
 
     for (uint8_t i = 0; i < layout->variable_count; i++) {
         const auto &field = layout->variables[i];
-        for (uint8_t index = 0; index < field.report_count && index < field.usage_count; index++) {
+        const uint16_t count = field.report_count < field.usage_count ? field.report_count : field.usage_count;
+        for (uint16_t index = 0; index < count; index++) {
             const uint16_t offset = static_cast<uint16_t>(field.bit_offset + index * field.report_size);
             const uint32_t value = hid_extract_bits(payload, offset, field.report_size);
-            if (field.report_size == 1) {
-                if (value != 0) {
-                    if (!hid_add_usage(out, static_cast<uint8_t>(field.usage_min + index)))
-                        return HidKeyboardDecodeStatus::Invalid;
-                }
-            } else if (value != 0) {
-                if (!hid_add_usage(out, static_cast<uint8_t>(field.usage_min + index)))
-                    return HidKeyboardDecodeStatus::Invalid;
-            }
+            if (value != 0 && !hid_add_usage(out, static_cast<uint32_t>(field.usage_min) + index))
+                return HidDecodeStatus::Invalid;
         }
     }
+    return HidDecodeStatus::Match;
+}
 
-    return HidKeyboardDecodeStatus::Match;
+HidDecodeStatus hid_decode_mouse_report(const HidMouseReportSet *set, const uint8_t *data, uint16_t length,
+                                        HidDecodedMouseReport *out)
+{
+    if (!set || set->count == 0 || !data || !out)
+        return HidDecodeStatus::Invalid;
+    *out = {};
+
+    const uint8_t *payload = nullptr;
+    uint16_t payload_length = 0;
+    const HidMouseReportLayout *layout = hid_mouse_report_for_data(set, data, length, &payload, &payload_length);
+    if (!layout)
+        return set->uses_report_id && length != 0 ? HidDecodeStatus::Ignore : HidDecodeStatus::Invalid;
+    if (payload_length < layout->report_bytes)
+        return HidDecodeStatus::Invalid;
+
+    for (uint8_t i = 0; i < 3; i++) {
+        if (layout->buttons[i].present && hid_extract_bits(payload, layout->buttons[i].bit_offset, 1) != 0)
+            out->buttons |= static_cast<uint8_t>(1u << i);
+    }
+    out->x = hid_decode_mouse_value(layout->x, payload);
+    out->y = hid_decode_mouse_value(layout->y, payload);
+    out->wheel = hid_decode_mouse_value(layout->wheel, payload);
+    return HidDecodeStatus::Match;
 }
 
 bool hid_keyboard_report_has_usage(const HidDecodedKeyboardReport *report, uint8_t usage)

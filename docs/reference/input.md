@@ -18,12 +18,20 @@ Both keyboard drivers normalize their navigation scancodes to `InputNavKey` and 
 `src/drivers/class/hid/ps2_mouse.cpp` enables the auxiliary device, then runs the IntelliMouse magic sequence (sample rates 200, 100, 80) and reads the device ID:
 
 - ID 3 or 4: 4-byte packets with scroll wheel; otherwise 3-byte packets.
-- Packet validation (bit 3), sign extension, Y inversion, scroll accumulation, pointer acceleration (small moves stay 1:1, faster moves amplified ~1.5×), cursor clamping to the framebuffer; position starts at screen center. IRQ12 (vector 44).
-- The wheel is vertical-only: the 4th byte is a single signed Z axis (typically -1/0/+1). Neither the PS/2 IntelliMouse nor the USB HID boot-mouse report a horizontal/pan axis, so `EventMouseData.scroll_x` is never generated and horizontal wheel scroll is inert; supporting it would require HID report-protocol pan-usage parsing (future work).
+- Packet validation (bit 3), sign extension, Y inversion, scroll accumulation, linear pointer sensitivity, and cursor clamping to the framebuffer; position starts at screen center. IRQ12 (vector 44).
+- The wheel is vertical-only: the 4th byte is a single signed Z axis (typically -1/0/+1). PS/2 IntelliMouse and USB HID report protocol do not currently produce a horizontal/pan axis, so `EventMouseData.scroll_x` is never generated and horizontal wheel scroll is inert.
 
 ## USB HID Keyboard
 
-`src/drivers/class/hid/usb_hid.cpp` decodes boot-protocol and report-descriptor keyboards through the same shared mapping as PS/2, so Shift/Ctrl navigation, Alt+Space and Ctrl+[ behave identically on both. Software key repeat (`handle_key_repeat`, delay/rate from `SYS_INPUT_SET_REPEAT_RATE`) re-decodes the held key with its stored modifiers, so arrows, Backspace and Ctrl combos repeat exactly as first pressed.
+`src/drivers/class/hid/usb_hid.cpp` decodes boot-protocol and report-descriptor keyboards through the same shared mapping as PS/2, so Shift/Ctrl navigation, Alt+Space and Ctrl+[ behave identically on both. Report protocol is preferred when its descriptor is usable, with boot protocol as the fallback. The shared parser supports independent keyboard report IDs, six-key arrays, and NKRO bitmaps; unrelated consumer-report IDs are ignored without discarding the keyboard layout. Software key repeat (`handle_key_repeat`, delay/rate from `SYS_INPUT_SET_REPEAT_RATE`) re-decodes the held key with its stored modifiers, so arrows, Backspace and Ctrl combos repeat exactly as first pressed.
+
+## USB HID Mouse
+
+USB mice also prefer report protocol and fall back to the three-byte boot protocol (plus its common wheel byte) only when the report path is unavailable. `hid_report_parser.cpp` locates buttons, relative X/Y, and the vertical wheel from the descriptor instead of inferring a layout from packet length. It handles report IDs, separate or grouped fields, signed values up to 32 bits, and trailing padding; unrelated report IDs and unsupported absolute/vendor fields are ignored. Wheel deltas accumulate with saturation until userspace drains them.
+
+## Pointer Precision
+
+PS/2 and USB use the same `InputPointerAxis` fixed-point accumulator. Each raw delta receives exactly one linear sensitivity multiplication; there is no speed-dependent acceleration or timing curve. Fractional motion survives individual reports and coordinates use nearest-pixel, ties-to-even rounding, so slow movement is not lost to repeated integer truncation. The fixed-point position is clamped to `0 .. framebuffer_dimension - 1` on every report before conversion to an integer coordinate.
 
 ## Merging
 
@@ -69,7 +77,7 @@ Producers wake blocked consumers through the scheduler's input wait queues.
 
 USB combo devices yield one entry per stream (mouse + keyboard). Names are synthesized (`"PS/2 Mouse"`, `"USB Mouse"`, ...) since USB string descriptors are not fetched; the Settings app shows `vendor:product` as a secondary line. The call always lists the two PS/2 devices and one entry per connected USB HID stream.
 
-- `SYS_INPUT_SET_POINTER_SPEED` (Q8 multiplier, 256 = 1.0x, clamped 16-1024) scales raw mouse deltas **before** position accumulation in `ps2_mouse.cpp` (`accelerate_delta` site) and `usb_hid.cpp` (`process_mouse_report`). It is orthogonal to the PS/2 acceleration curve.
+- `SYS_INPUT_SET_POINTER_SPEED` (Q8 multiplier, 256 = 1.0x, clamped 16-1024) is a constant linear sensitivity multiplier for both PS/2 and USB. The shared fixed-point axis preserves fractional deltas and always enforces framebuffer bounds; neither driver applies acceleration.
 - `SYS_INPUT_SET_REPEAT_RATE` (delay_ms, rate_ms) drives the USB HID software key-repeat path in `usb_hid.cpp` (`handle_key_repeat`); PS/2 keyboard repeat is hardware-typematic and not tuned here.
 - `SYS_INPUT_SET_DEVICE_ENABLED` freezes a source **at the driver** (`ps2_mouse_handler`/`ps2_keyboard_handler` drop packets; `usb_hid` interrupt callbacks return early) so its accumulated state is preserved rather than zeroed — disabling the only active mouse does not snap the cursor to the origin.
 

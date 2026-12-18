@@ -156,14 +156,34 @@ void input_set_screen_size(int32_t width, int32_t height)
 // Globals live at the top of the file so the merge functions can gate PS/2
 // sources. Setters clamp + fence; getters return the volatile scalar.
 
-int32_t input_scale_pointer(int32_t raw)
+void input_pointer_axis_init(InputPointerAxis *axis, int32_t position)
 {
-    int64_t scaled = (int64_t)raw * (int64_t)g_pointer_speed / 256;
-    if (scaled > 0x7fffffffLL)
-        scaled = 0x7fffffffLL;
-    if (scaled < (-0x7fffffffLL - 1))
-        scaled = -0x7fffffffLL - 1;
-    return (int32_t)scaled;
+    if (axis)
+        axis->position_q8 = static_cast<int64_t>(position) * 256;
+}
+
+int32_t input_pointer_axis_move(InputPointerAxis *axis, int32_t raw_delta, int32_t limit)
+{
+    if (!axis || limit <= 0)
+        return 0;
+
+    // position_q8 and the sensitivity multiplier have the same 1/256 unit, so
+    // this is the exact linear transformation with no per-report truncation.
+    axis->position_q8 += static_cast<int64_t>(raw_delta) * g_pointer_speed;
+    const int64_t maximum = static_cast<int64_t>(limit - 1) * 256;
+    if (axis->position_q8 < 0)
+        axis->position_q8 = 0;
+    else if (axis->position_q8 > maximum)
+        axis->position_q8 = maximum;
+
+    // Screen coordinates are integral, but the fractional position remains
+    // stored for the next report. Ties-to-even avoids biasing exact half-pixel
+    // steps in either direction.
+    int64_t rounded = axis->position_q8 / 256;
+    const uint8_t fraction = static_cast<uint8_t>(axis->position_q8 % 256);
+    if (fraction > 128 || (fraction == 128 && rounded % 2 != 0))
+        rounded++;
+    return static_cast<int32_t>(rounded);
 }
 
 uint32_t input_pointer_speed(void)
