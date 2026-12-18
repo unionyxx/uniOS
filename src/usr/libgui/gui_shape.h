@@ -36,7 +36,7 @@ uint16_t gui_corner_smoothing_q15(int w, int h, int r, uint32_t rounded_edges);
 // consistent with the antialiased fill without solving curves in render loops.
 GuiShapeDistance gui_rounded_rect_signed_distance(float qx, float qy, float half_w, float half_h, float radius);
 
-// Geometry, cache-key, symmetry, distance-field and capsule-regression checks.
+// Geometry, cache-key/LRU, symmetry, distance-field interpolation and capsule-regression checks.
 // Returns true on success; used by the compositor's rendering self-tests.
 bool gui_shape_self_test(void);
 

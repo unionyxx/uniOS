@@ -15,6 +15,7 @@ constexpr uint16_t kDefaultSmoothingQ15 = 19661; // 0.6
 constexpr float kPi = 3.14159265358979323846f;
 
 GuiRoundedCornerMask g_corner_mask_cache[kCornerMaskCacheEntries] = {};
+GuiRoundedCornerMask *g_corner_mask_cache_mru = nullptr;
 uint32_t g_corner_mask_cache_age = 1;
 
 struct CornerSpec
@@ -222,12 +223,15 @@ GuiShapeDistance corner_path_distance(const GuiCornerPath &path, float extent, f
     return out;
 }
 
-uint8_t build_corner_coverage(int col, int row, int radius, uint16_t smoothing_q15, const GuiCornerPath &path)
+uint8_t build_corner_coverage(int col, int row, int radius, uint16_t smoothing_q15, const GuiCornerPath &path,
+                              GuiShapeDistance *center_out)
 {
     const float x = static_cast<float>(col) + 0.5f;
     const float y = static_cast<float>(row) + 0.5f;
     const GuiShapeDistance center = smoothing_q15 == 0 ? circular_local_distance(x, y, static_cast<float>(radius))
                                                        : corner_path_distance(path, static_cast<float>(radius), x, y);
+    if (center_out)
+        *center_out = center;
     if (center.distance <= -0.75f)
         return 255;
     if (center.distance >= 0.75f)
@@ -274,15 +278,20 @@ int8_t gradient_to_q7(float gradient)
 
 uint8_t direct_corner_coverage(int local_x, int local_y, int radius, uint16_t smoothing_q15)
 {
-    const CornerSpec spec = corner_spec(static_cast<float>(radius), smoothing_q15);
-    const GuiCornerPath path = build_corner_path(spec);
-    return build_corner_coverage(local_x, local_y, radius, smoothing_q15, path);
+    GuiCornerPath path = {};
+    if (smoothing_q15 != 0) {
+        const CornerSpec spec = corner_spec(static_cast<float>(radius), smoothing_q15);
+        path = build_corner_path(spec);
+    }
+    return build_corner_coverage(local_x, local_y, radius, smoothing_q15, path, nullptr);
 }
 
 GuiShapeDistance sample_mask_distance(const GuiRoundedCornerMask *mask, float x, float y)
 {
     if (!mask)
         return {};
+    if (mask->smoothing_q15 == 0)
+        return circular_local_distance(x, y, static_cast<float>(mask->radius));
     if (!mask->distance_q8 || x < 0.5f || y < 0.5f || x > static_cast<float>(mask->radius) - 0.5f ||
         y > static_cast<float>(mask->radius) - 0.5f)
         return corner_path_distance(mask->path, static_cast<float>(mask->radius), x, y);
@@ -291,24 +300,30 @@ GuiShapeDistance sample_mask_distance(const GuiRoundedCornerMask *mask, float x,
     const float fy = y - 0.5f;
     const int x0 = static_cast<int>(fx);
     const int y0 = static_cast<int>(fy);
-    const int x1 = x0 + 1 < mask->radius ? x0 + 1 : x0;
-    const int y1 = y0 + 1 < mask->radius ? y0 + 1 : y0;
     const float tx = fx - static_cast<float>(x0);
     const float ty = fy - static_cast<float>(y0);
     const size_t i00 = static_cast<size_t>(y0) * mask->radius + x0;
-    const size_t i10 = static_cast<size_t>(y0) * mask->radius + x1;
-    const size_t i01 = static_cast<size_t>(y1) * mask->radius + x0;
-    const size_t i11 = static_cast<size_t>(y1) * mask->radius + x1;
-
-    auto interpolate = [i00, i10, i01, i11, tx, ty](const auto *values) {
-        const float top = values[i00] + (values[i10] - values[i00]) * tx;
-        const float bottom = values[i01] + (values[i11] - values[i01]) * tx;
-        return top + (bottom - top) * ty;
-    };
     GuiShapeDistance out = {};
-    out.distance = interpolate(mask->distance_q8) * (1.0f / 256.0f);
-    out.gradient_x = interpolate(mask->gradient_x) * (1.0f / 127.0f);
-    out.gradient_y = interpolate(mask->gradient_y) * (1.0f / 127.0f);
+    if (tx == 0.0f && ty == 0.0f) {
+        out.distance = mask->distance_q8[i00] * (1.0f / 256.0f);
+        out.gradient_x = mask->gradient_x[i00] * (1.0f / 127.0f);
+        out.gradient_y = mask->gradient_y[i00] * (1.0f / 127.0f);
+    } else {
+        const int x1 = x0 + 1 < mask->radius ? x0 + 1 : x0;
+        const int y1 = y0 + 1 < mask->radius ? y0 + 1 : y0;
+        const size_t i10 = static_cast<size_t>(y0) * mask->radius + x1;
+        const size_t i01 = static_cast<size_t>(y1) * mask->radius + x0;
+        const size_t i11 = static_cast<size_t>(y1) * mask->radius + x1;
+
+        auto interpolate = [i00, i10, i01, i11, tx, ty](const auto *values) {
+            const float top = values[i00] + (values[i10] - values[i00]) * tx;
+            const float bottom = values[i01] + (values[i11] - values[i01]) * tx;
+            return top + (bottom - top) * ty;
+        };
+        out.distance = interpolate(mask->distance_q8) * (1.0f / 256.0f);
+        out.gradient_x = interpolate(mask->gradient_x) * (1.0f / 127.0f);
+        out.gradient_y = interpolate(mask->gradient_y) * (1.0f / 127.0f);
+    }
     const float length = shape_sqrt(out.gradient_x * out.gradient_x + out.gradient_y * out.gradient_y);
     if (length > 0.000001f) {
         out.gradient_x /= length;
@@ -341,6 +356,43 @@ GuiShapeDistance circular_distance(float qx, float qy, float half_w, float half_
     }
     return out;
 }
+
+// Return 0 or 255 for trivial pixels, or -1 with a canonical corner lookup.
+int classify_rounded_rect_pixel(int32_t col, int32_t row, int32_t w, int32_t h, int32_t r, uint32_t rounded_edges,
+                                int &local_x, int &local_y, int &clamped_radius)
+{
+    if (w <= 0 || h <= 0 || col < 0 || row < 0 || col >= w || row >= h)
+        return 0;
+    if ((rounded_edges & GUI_ROUNDED_EDGE_ALL) == 0)
+        return 255;
+    if (r < 0)
+        r = 0;
+    if (r > w / 2)
+        r = w / 2;
+    if (r > h / 2)
+        r = h / 2;
+    if (r <= 0)
+        return 255;
+
+    const bool top_band = (rounded_edges & GUI_ROUNDED_EDGE_TOP) && row < r;
+    const bool bottom_band = (rounded_edges & GUI_ROUNDED_EDGE_BOTTOM) && row >= h - r;
+    if (!top_band && !bottom_band)
+        return 255;
+    if (col >= r && col < w - r)
+        return 255;
+
+    local_x = col < r ? col : w - 1 - col;
+    local_y = top_band ? row : h - 1 - row;
+    clamped_radius = r;
+    return -1;
+}
+
+uint8_t corner_coverage(int local_x, int local_y, int radius, uint16_t smoothing_q15)
+{
+    const GuiRoundedCornerMask *mask = gui_rounded_corner_mask_acquire(radius, smoothing_q15);
+    return mask ? gui_rounded_corner_mask_alpha(mask, local_x, local_y)
+                : direct_corner_coverage(local_x, local_y, radius, smoothing_q15);
+}
 } // namespace
 
 uint16_t gui_corner_smoothing_q15(int w, int h, int r, uint32_t rounded_edges)
@@ -366,11 +418,18 @@ const GuiRoundedCornerMask *gui_rounded_corner_mask_acquire(int radius, uint16_t
     if (radius <= 0 || radius > kCornerMaskMaxRadius)
         return nullptr;
 
+    if (g_corner_mask_cache_mru && g_corner_mask_cache_mru->fill && g_corner_mask_cache_mru->radius == radius &&
+        g_corner_mask_cache_mru->smoothing_q15 == smoothing_q15) {
+        g_corner_mask_cache_mru->age = ++g_corner_mask_cache_age;
+        return g_corner_mask_cache_mru;
+    }
+
     GuiRoundedCornerMask *victim = &g_corner_mask_cache[0];
     for (int i = 0; i < kCornerMaskCacheEntries; ++i) {
         GuiRoundedCornerMask &entry = g_corner_mask_cache[i];
         if (entry.fill && entry.radius == radius && entry.smoothing_q15 == smoothing_q15) {
             entry.age = ++g_corner_mask_cache_age;
+            g_corner_mask_cache_mru = &entry;
             return &entry;
         }
         if (!entry.fill) {
@@ -381,12 +440,18 @@ const GuiRoundedCornerMask *gui_rounded_corner_mask_acquire(int radius, uint16_t
             victim = &entry;
     }
 
+    const bool smoothed = smoothing_q15 != 0;
     const size_t count = static_cast<size_t>(radius) * static_cast<size_t>(radius);
     uint8_t *fill = static_cast<uint8_t *>(malloc(count));
-    int16_t *distance = static_cast<int16_t *>(malloc(count * sizeof(int16_t)));
-    int8_t *gradient_x = static_cast<int8_t *>(malloc(count));
-    int8_t *gradient_y = static_cast<int8_t *>(malloc(count));
-    if (!fill || !distance || !gradient_x || !gradient_y) {
+    int16_t *distance = nullptr;
+    int8_t *gradient_x = nullptr;
+    int8_t *gradient_y = nullptr;
+    if (smoothed) {
+        distance = static_cast<int16_t *>(malloc(count * sizeof(int16_t)));
+        gradient_x = static_cast<int8_t *>(malloc(count));
+        gradient_y = static_cast<int8_t *>(malloc(count));
+    }
+    if (!fill || (smoothed && (!distance || !gradient_x || !gradient_y))) {
         free(fill);
         free(distance);
         free(gradient_x);
@@ -394,21 +459,21 @@ const GuiRoundedCornerMask *gui_rounded_corner_mask_acquire(int radius, uint16_t
         return nullptr;
     }
 
-    const CornerSpec spec = corner_spec(static_cast<float>(radius), smoothing_q15);
-    const GuiCornerPath path = build_corner_path(spec);
+    GuiCornerPath path = {};
+    if (smoothed) {
+        const CornerSpec spec = corner_spec(static_cast<float>(radius), smoothing_q15);
+        path = build_corner_path(spec);
+    }
     for (int row = 0; row < radius; ++row) {
         for (int col = 0; col < radius; ++col) {
             const size_t index = static_cast<size_t>(row) * static_cast<size_t>(radius) + static_cast<size_t>(col);
-            fill[index] = build_corner_coverage(col, row, radius, smoothing_q15, path);
-            const GuiShapeDistance shape =
-                smoothing_q15 == 0
-                    ? circular_local_distance(static_cast<float>(col) + 0.5f, static_cast<float>(row) + 0.5f,
-                                              static_cast<float>(radius))
-                    : corner_path_distance(path, static_cast<float>(radius), static_cast<float>(col) + 0.5f,
-                                           static_cast<float>(row) + 0.5f);
-            distance[index] = distance_to_q8(shape.distance);
-            gradient_x[index] = gradient_to_q7(shape.gradient_x);
-            gradient_y[index] = gradient_to_q7(shape.gradient_y);
+            GuiShapeDistance shape = {};
+            fill[index] = build_corner_coverage(col, row, radius, smoothing_q15, path, &shape);
+            if (smoothed) {
+                distance[index] = distance_to_q8(shape.distance);
+                gradient_x[index] = gradient_to_q7(shape.gradient_x);
+                gradient_y[index] = gradient_to_q7(shape.gradient_y);
+            }
         }
     }
 
@@ -424,44 +489,31 @@ const GuiRoundedCornerMask *gui_rounded_corner_mask_acquire(int radius, uint16_t
     victim->gradient_x = gradient_x;
     victim->gradient_y = gradient_y;
     victim->path = path;
+    g_corner_mask_cache_mru = victim;
     return victim;
 }
 
 uint8_t gui_rounded_rect_coverage_ex(int32_t col, int32_t row, int32_t w, int32_t h, int32_t r, uint32_t rounded_edges,
                                      uint16_t smoothing_q15)
 {
-    if (w <= 0 || h <= 0 || col < 0 || row < 0 || col >= w || row >= h)
-        return 0;
-    if ((rounded_edges & GUI_ROUNDED_EDGE_ALL) == 0)
-        return 255;
-    if (r < 0)
-        r = 0;
-    if (r > w / 2)
-        r = w / 2;
-    if (r > h / 2)
-        r = h / 2;
-    if (r <= 0)
-        return 255;
-
-    const bool top_band = (rounded_edges & GUI_ROUNDED_EDGE_TOP) && row < r;
-    const bool bottom_band = (rounded_edges & GUI_ROUNDED_EDGE_BOTTOM) && row >= h - r;
-    if (!top_band && !bottom_band)
-        return 255;
-    if (col >= r && col < w - r)
-        return 255;
-
-    const int local_x = col < r ? col : w - 1 - col;
-    const int local_y = top_band ? row : h - 1 - row;
-    const GuiRoundedCornerMask *mask = gui_rounded_corner_mask_acquire(r, smoothing_q15);
-    return mask ? gui_rounded_corner_mask_alpha(mask, local_x, local_y)
-                : direct_corner_coverage(local_x, local_y, r, smoothing_q15);
+    int local_x = 0;
+    int local_y = 0;
+    int clamped_radius = 0;
+    const int trivial = classify_rounded_rect_pixel(col, row, w, h, r, rounded_edges, local_x, local_y, clamped_radius);
+    return trivial >= 0 ? static_cast<uint8_t>(trivial)
+                        : corner_coverage(local_x, local_y, clamped_radius, smoothing_q15);
 }
 
 uint8_t gui_rounded_rect_coverage_local(int32_t col, int32_t row, int32_t w, int32_t h, int32_t r,
                                         uint32_t rounded_edges)
 {
-    return gui_rounded_rect_coverage_ex(col, row, w, h, r, rounded_edges,
-                                        gui_corner_smoothing_q15(w, h, r, rounded_edges));
+    int local_x = 0;
+    int local_y = 0;
+    int clamped_radius = 0;
+    const int trivial = classify_rounded_rect_pixel(col, row, w, h, r, rounded_edges, local_x, local_y, clamped_radius);
+    if (trivial >= 0)
+        return static_cast<uint8_t>(trivial);
+    return corner_coverage(local_x, local_y, clamped_radius, gui_corner_smoothing_q15(w, h, r, rounded_edges));
 }
 
 GuiShapeDistance gui_rounded_rect_signed_distance(float qx, float qy, float half_w, float half_h, float radius)
@@ -477,18 +529,13 @@ GuiShapeDistance gui_rounded_rect_signed_distance(float qx, float qy, float half
     if (radius <= 0.0f)
         return circular_distance(qx, qy, half_w, half_h, 0.0f);
 
-    float smoothing = maximum / radius - 1.0f;
-    smoothing = shape_max(0.0f, shape_min(0.6f, smoothing));
-    const uint16_t smoothing_q15 =
-        static_cast<uint16_t>(shape_min(static_cast<float>(kDefaultSmoothingQ15), smoothing * 32768.0f + 0.5f));
-    if (smoothing_q15 == 0)
-        return circular_distance(qx, qy, half_w, half_h, radius);
-
     const float ax = shape_abs(qx);
     const float ay = shape_abs(qy);
     const float dx = ax - (half_w - radius);
     const float dy = ay - (half_h - radius);
     if (dx <= 0.0f || dy <= 0.0f) {
+        // This is exactly the straight-edge case of circular_distance too,
+        // including full-height capsule ends.
         GuiShapeDistance straight = {};
         if (dx > dy) {
             straight.distance = dx - radius;
@@ -499,6 +546,13 @@ GuiShapeDistance gui_rounded_rect_signed_distance(float qx, float qy, float half
         }
         return straight;
     }
+
+    float smoothing = maximum / radius - 1.0f;
+    smoothing = shape_max(0.0f, shape_min(0.6f, smoothing));
+    const uint16_t smoothing_q15 =
+        static_cast<uint16_t>(shape_min(static_cast<float>(kDefaultSmoothingQ15), smoothing * 32768.0f + 0.5f));
+    if (smoothing_q15 == 0)
+        return circular_distance(qx, qy, half_w, half_h, radius);
 
     const float local_x = radius - dx;
     const float local_y = radius - dy;
@@ -548,7 +602,18 @@ bool gui_shape_self_test(void)
     const uint16_t surface_smoothing = gui_corner_smoothing_q15(80, 60, 20, GUI_ROUNDED_EDGE_ALL);
     const GuiRoundedCornerMask *surface_mask = gui_rounded_corner_mask_acquire(20, surface_smoothing);
     if (!smooth_mask || !capsule_mask || !surface_mask || smooth_mask == capsule_mask ||
-        gui_rounded_corner_mask_acquire(20, kDefaultSmoothingQ15) != smooth_mask)
+        gui_rounded_corner_mask_acquire(20, kDefaultSmoothingQ15) != smooth_mask || !smooth_mask->distance_q8 ||
+        !smooth_mask->gradient_x || !smooth_mask->gradient_y || capsule_mask->distance_q8 || capsule_mask->gradient_x ||
+        capsule_mask->gradient_y || capsule_mask->path.count != 0)
+        return false;
+
+    // Capsule masks intentionally have no path or cached SDF planes. Sampling
+    // one must remain safe both inside and outside the corner square.
+    const GuiShapeDistance capsule_sample = sample_mask_distance(capsule_mask, -2.25f, 7.75f);
+    const GuiShapeDistance capsule_expected = circular_local_distance(-2.25f, 7.75f, 20.0f);
+    if (capsule_sample.distance != capsule_expected.distance ||
+        capsule_sample.gradient_x != capsule_expected.gradient_x ||
+        capsule_sample.gradient_y != capsule_expected.gradient_y)
         return false;
 
     for (int row = 0; row < 20; ++row) {
@@ -578,6 +643,50 @@ bool gui_shape_self_test(void)
         }
     }
 
+    if (gui_rounded_rect_coverage_local(-1, 0, 80, 60, 20, GUI_ROUNDED_EDGE_ALL) != 0 ||
+        gui_rounded_rect_coverage_local(0, 30, 80, 60, 20, GUI_ROUNDED_EDGE_ALL) != 255 ||
+        gui_rounded_rect_coverage_local(20, 0, 80, 60, 20, GUI_ROUNDED_EDGE_ALL) != 255 ||
+        gui_rounded_rect_coverage_local(0, 0, 80, 60, 0, GUI_ROUNDED_EDGE_ALL) != 255 ||
+        gui_rounded_rect_coverage_local(0, 0, 80, 60, 20, 0) != 255)
+        return false;
+
+    // Exercise the general interpolation path independently of the exact-center
+    // fast path used by the loop above.
+    constexpr float fractional_points[][2] = {{4.25f, 6.75f}, {18.25f, 18.75f}, {19.5f, 18.25f}};
+    for (const auto &point : fractional_points) {
+        const float fx = point[0] - 0.5f;
+        const float fy = point[1] - 0.5f;
+        const int x0 = static_cast<int>(fx);
+        const int y0 = static_cast<int>(fy);
+        const int x1 = x0 + 1 < smooth_mask->radius ? x0 + 1 : x0;
+        const int y1 = y0 + 1 < smooth_mask->radius ? y0 + 1 : y0;
+        const float tx = fx - static_cast<float>(x0);
+        const float ty = fy - static_cast<float>(y0);
+        const size_t i00 = static_cast<size_t>(y0) * smooth_mask->radius + x0;
+        const size_t i10 = static_cast<size_t>(y0) * smooth_mask->radius + x1;
+        const size_t i01 = static_cast<size_t>(y1) * smooth_mask->radius + x0;
+        const size_t i11 = static_cast<size_t>(y1) * smooth_mask->radius + x1;
+        auto interpolate = [i00, i10, i01, i11, tx, ty](const auto *values) {
+            const float top = values[i00] + (values[i10] - values[i00]) * tx;
+            const float bottom = values[i01] + (values[i11] - values[i01]) * tx;
+            return top + (bottom - top) * ty;
+        };
+        GuiShapeDistance expected = {};
+        expected.distance = interpolate(smooth_mask->distance_q8) * (1.0f / 256.0f);
+        expected.gradient_x = interpolate(smooth_mask->gradient_x) * (1.0f / 127.0f);
+        expected.gradient_y = interpolate(smooth_mask->gradient_y) * (1.0f / 127.0f);
+        const float length =
+            shape_sqrt(expected.gradient_x * expected.gradient_x + expected.gradient_y * expected.gradient_y);
+        if (length > 0.000001f) {
+            expected.gradient_x /= length;
+            expected.gradient_y /= length;
+        }
+        const GuiShapeDistance actual = sample_mask_distance(smooth_mask, point[0], point[1]);
+        if (actual.distance != expected.distance || actual.gradient_x != expected.gradient_x ||
+            actual.gradient_y != expected.gradient_y)
+            return false;
+    }
+
     // Outside the corner square, including the shadow rim, the sign must agree
     // with the actual path rather than forming a rectangular dark region.
     for (int y = -8; y < 30; ++y) {
@@ -599,7 +708,27 @@ bool gui_shape_self_test(void)
         shape_abs(full.gradient_x + mirrored.gradient_x) > epsilon)
         return false;
     const GuiShapeDistance capsule = gui_rounded_rect_signed_distance(30.0f, 0.0f, 30.0f, 12.0f, 12.0f);
-    if (shape_abs(capsule.distance) > epsilon || shape_abs(capsule.gradient_x - 1.0f) > epsilon)
+    const GuiShapeDistance capsule_reference = circular_distance(30.0f, 0.0f, 30.0f, 12.0f, 12.0f);
+    if (shape_abs(capsule.distance) > epsilon || shape_abs(capsule.gradient_x - 1.0f) > epsilon ||
+        capsule.distance != capsule_reference.distance || capsule.gradient_x != capsule_reference.gradient_x ||
+        capsule.gradient_y != capsule_reference.gradient_y)
+        return false;
+
+    // Fill the cache with cheap capsule masks, then prove the seventeenth key
+    // evicts the first while linear and MRU hits remain stable.
+    const GuiRoundedCornerMask *oldest = gui_rounded_corner_mask_acquire(1, 0);
+    const GuiRoundedCornerMask *linear_hit = nullptr;
+    if (!oldest)
+        return false;
+    for (int radius = 2; radius <= kCornerMaskCacheEntries + 1; ++radius) {
+        const GuiRoundedCornerMask *entry = gui_rounded_corner_mask_acquire(radius, 0);
+        if (!entry)
+            return false;
+        if (radius == 2)
+            linear_hit = entry;
+    }
+    if ((oldest->radius == 1 && oldest->smoothing_q15 == 0) || !linear_hit ||
+        gui_rounded_corner_mask_acquire(2, 0) != linear_hit || gui_rounded_corner_mask_acquire(2, 0) != linear_hit)
         return false;
     return true;
 }

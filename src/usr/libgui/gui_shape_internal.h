@@ -23,6 +23,8 @@ struct GuiRoundedCornerMask
     uint16_t smoothing_q15;
     uint32_t age;
     uint8_t *fill;
+    // Smoothed masks cache distance and normals; capsule masks use their
+    // analytic circular distance and leave these fields null and path empty.
     int16_t *distance_q8;
     int8_t *gradient_x;
     int8_t *gradient_y;
