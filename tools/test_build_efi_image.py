@@ -17,6 +17,7 @@ from build_efi_image import (
     FAT32_RESERVED_SECTORS,
     FAT32_ROOT_CLUSTER,
     FAT_COUNT,
+    LIVE_ROOT_HEADROOM,
     LIVE_ROOT_MARKER_CONTENT,
     Fat32Builder,
     allocated_payload_size,
@@ -340,6 +341,11 @@ class FatImageTests(FatTreeAssertions, unittest.TestCase):
         small_allocated = allocated_payload_size(small_files, directories, builder.cluster_size)
         self.assertEqual((builder.next_free_cluster - 2) * builder.cluster_size, small_allocated)
         self.assert_valid_tree(Fat32Reader(image))
+
+        live_size = required_fat32_image_size(small_files, directories, LIVE_ROOT_HEADROOM)
+        live_spc, _, live_clusters = choose_fat32_layout(live_size // BYTES_PER_SECTOR)
+        live_allocated = allocated_payload_size(small_files, directories, live_spc * BYTES_PER_SECTOR)
+        self.assertGreaterEqual(live_clusters * live_spc * BYTES_PER_SECTOR - live_allocated, LIVE_ROOT_HEADROOM)
 
     def test_case_folded_collisions_are_rejected(self) -> None:
         builder = Fat32Builder(36 * 1024 * 1024, "UNI_TEST")

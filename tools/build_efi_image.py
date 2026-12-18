@@ -15,6 +15,7 @@ ROOT_DIR_ENTRIES = 512
 ROOT_DIR_SECTORS = (ROOT_DIR_ENTRIES * 32 + BYTES_PER_SECTOR - 1) // BYTES_PER_SECTOR
 MEDIA_DESCRIPTOR = 0xF8
 DEFAULT_HEADROOM = 4 * 1024 * 1024
+LIVE_ROOT_HEADROOM = 128 * 1024 * 1024
 MIN_IMAGE_SIZE = 64 * 1024 * 1024
 DEFAULT_DATA_IMAGE_SIZE = 128 * 1024 * 1024
 MIN_FAT16_CLUSTERS = 4085
@@ -258,7 +259,8 @@ def allocated_payload_size(files: dict[tuple[str, ...], bytes], directories: set
     return file_bytes + directory_bytes
 
 
-def required_fat32_image_size(files: dict[tuple[str, ...], bytes], directories: set[tuple[str, ...]]) -> int:
+def required_fat32_image_size(files: dict[tuple[str, ...], bytes], directories: set[tuple[str, ...]],
+                              headroom: int = DEFAULT_HEADROOM) -> int:
     # Start with the historical estimate, then account for cluster rounding,
     # directory chains, both FATs, and the requested free-space headroom.
     total_bytes = required_image_size(list(files.values()))
@@ -268,7 +270,7 @@ def required_fat32_image_size(files: dict[tuple[str, ...], bytes], directories: 
         cluster_size = sectors_per_cluster * BYTES_PER_SECTOR
         allocated = allocated_payload_size(files, directories, cluster_size)
         available = cluster_count * cluster_size
-        required = allocated + DEFAULT_HEADROOM
+        required = allocated + headroom
         if available >= required:
             return total_bytes
         total_bytes += max(1024 * 1024, align_up(required - available, 1024 * 1024))
@@ -763,7 +765,7 @@ def create_fat_image(output: Path, bootloader: Path, kernel: Path, unifs: Path, 
             files[path] = data
         files[(LIVE_ROOT_MARKER_NAME,)] = LIVE_ROOT_MARKER_CONTENT
 
-    image_size = required_fat32_image_size(files, directories)
+    image_size = required_fat32_image_size(files, directories, LIVE_ROOT_HEADROOM if rootfs is not None else DEFAULT_HEADROOM)
     builder = Fat32Builder(image_size, label)
     for components in sorted(directories):
         builder.ensure_dir(list(components))
