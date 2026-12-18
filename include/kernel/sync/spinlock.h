@@ -1,6 +1,6 @@
 #pragma once
-#include <stdint.h>
 #include <stdbool.h>
+#include <stdint.h>
 
 void preempt_disable();
 void preempt_enable();
@@ -11,6 +11,12 @@ struct Spinlock
 };
 
 #define SPINLOCK_INIT {0}
+
+// Implemented by the VMM. A CPU that cannot take a shootdown IPI while waiting
+// for a contended lock still services its own queue before the lock owner can
+// finish an invalidation and release that lock. No VMM headers are included
+// here: vmm.cpp itself uses spinlocks.
+void vmm_tlb_poll_this_cpu();
 
 /* Save RFLAGS and disable interrupts on local core */
 static inline uint64_t interrupts_save_disable()
@@ -60,6 +66,7 @@ static inline uint64_t spinlock_acquire_irqsave(Spinlock *sl)
 
     while (__sync_lock_test_and_set(&sl->locked, 1)) {
         while (sl->locked) {
+            vmm_tlb_poll_this_cpu();
             asm volatile("pause" ::: "memory");
         }
     }
@@ -91,6 +98,7 @@ static inline void spinlock_acquire(Spinlock *sl)
 
     while (__sync_lock_test_and_set(&sl->locked, 1)) {
         while (sl->locked) {
+            vmm_tlb_poll_this_cpu();
             asm volatile("pause" ::: "memory");
         }
     }

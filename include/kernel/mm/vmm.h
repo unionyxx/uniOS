@@ -159,6 +159,8 @@ void vmm_debug_set_dirty_hook(void (*hook)(uint64_t));
 #endif
 void vmm_invalidate_tlb(uint64_t virt);
 void vmm_invalidate_tlb_range(uint64_t virt_start, size_t pages);
+// Interrupt-disabled spinlock waits call this to service pending shootdowns.
+void vmm_tlb_poll_this_cpu();
 
 // Overwrites an already-present mapping (COW, mprotect, cache-type remap).
 // vmm_map_page_in() refuses present slots; this variant is the escape hatch.

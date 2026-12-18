@@ -132,7 +132,7 @@ static void tlb_drain_queue(PerCpu *cpu)
     interrupts_restore(irq_flags);
 }
 
-static inline void tlb_drain_local_queue()
+void vmm_tlb_poll_this_cpu()
 {
     tlb_drain_queue(cpu_get_local());
 }
@@ -141,7 +141,7 @@ static void tlb_shootdown_handler(uint8_t vector, void *ctx)
 {
     (void)vector;
     (void)ctx;
-    tlb_drain_local_queue();
+    vmm_tlb_poll_this_cpu();
 }
 
 static bool tlb_shootdown_acked(uint64_t sequence, uint32_t sender_id)
