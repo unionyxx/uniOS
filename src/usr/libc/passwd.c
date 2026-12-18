@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "grp.h"
 #include "pwd.h"
@@ -317,6 +318,14 @@ struct passwd *getpwuid(uid_t uid)
     struct passwd *found = NULL;
     getpwuid_r(uid, &g_passwd, g_passwd_buffer, sizeof(g_passwd_buffer), &found);
     return found;
+}
+
+char *getlogin(void)
+{
+    // uniOS has no login-session database: the current account is the passwd
+    // entry for the effective uid, so do not consult LOGNAME or a terminal.
+    struct passwd *account = getpwuid(geteuid());
+    return account ? account->pw_name : NULL;
 }
 
 void setpwent(void)

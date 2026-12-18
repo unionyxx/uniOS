@@ -33,6 +33,7 @@ pid_t fork(void);
 pid_t vfork(void);
 uid_t getuid(void);
 uid_t geteuid(void);
+char *getlogin(void);
 // There is one uid per thread group: real, effective and saved are the same.
 int setuid(uid_t uid);
 gid_t getgid(void);

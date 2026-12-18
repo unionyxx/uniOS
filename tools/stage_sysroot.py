@@ -60,6 +60,7 @@ PUBLIC_HEADERS = (
     "include/uapi/timeutil.h",
     "include/uapi/uio.h",
     "src/usr/libc/alloca.h",
+    "src/usr/libc/assert.h",
     "src/usr/libc/ctype.h",
     "src/usr/libc/getopt.h",
     "src/usr/libc/grp.h",

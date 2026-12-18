@@ -4,6 +4,8 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include "stdio.h"
@@ -566,6 +568,14 @@ int fileno(FILE *file)
     return file->fd;
 }
 
+int remove(const char *path)
+{
+    struct stat info;
+    if (lstat(path, &info) != 0)
+        return -1;
+    return S_ISDIR(info.st_mode) ? rmdir(path) : unlink(path);
+}
+
 static int parse_mode(const char *mode, uint32_t *flags, int *open_flags)
 {
     if (!mode || !mode[0])
@@ -634,6 +644,46 @@ static FILE *file_alloc(int fd, uint32_t flags)
     return file;
 }
 
+int mkstemp(char *path_template)
+{
+    if (!path_template) {
+        errno = EINVAL;
+        return -1;
+    }
+    const size_t length = strlen(path_template);
+    if (length < 6 || memcmp(path_template + length - 6, "XXXXXX", 6) != 0) {
+        errno = EINVAL;
+        return -1;
+    }
+    char *suffix = path_template + length - 6;
+    uint64_t state = get_ticks() ^ ((uint64_t)(uint32_t)getpid() << 32) ^ (uint64_t)(uintptr_t)path_template;
+    uint64_t random = 0;
+    if (getrandom(&random, sizeof(random)) == (ssize_t)sizeof(random))
+        state ^= random;
+
+    static const char alphabet[] = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+    for (unsigned int attempt = 0; attempt < 128; attempt++) {
+        // SplitMix64 advances even when getrandom was unavailable.
+        state += 0x9e3779b97f4a7c15ULL;
+        uint64_t value = state;
+        value = (value ^ (value >> 30)) * 0xbf58476d1ce4e5b9ULL;
+        value = (value ^ (value >> 27)) * 0x94d049bb133111ebULL;
+        value ^= value >> 31;
+        for (size_t i = 0; i < 6; i++) {
+            suffix[i] = alphabet[value % 62];
+            value /= 62;
+        }
+
+        const int fd = open(path_template, O_CREAT | O_EXCL | O_RDWR, 0600);
+        if (fd >= 0)
+            return fd;
+        if (errno != EEXIST)
+            return -1;
+    }
+    errno = EEXIST;
+    return -1;
+}
+
 FILE *fdopen(int fd, const char *mode)
 {
     uint32_t flags = 0;
@@ -667,6 +717,20 @@ FILE *fopen(const char *path, const char *mode)
     if (fd < 0)
         return NULL;
     FILE *file = file_alloc(fd, flags);
+    if (file)
+        return file;
+    const int error = errno;
+    close(fd);
+    errno = error;
+    return NULL;
+}
+
+FILE *tmpfile(void)
+{
+    const int fd = memfd_create("tmpfile", MFD_CLOEXEC);
+    if (fd < 0)
+        return NULL;
+    FILE *file = fdopen(fd, "w+");
     if (file)
         return file;
     const int error = errno;

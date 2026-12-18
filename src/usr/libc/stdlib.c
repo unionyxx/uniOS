@@ -9,6 +9,9 @@
 #include <uapi/syscalls.h>
 #include <unistd.h>
 
+#include "assert.h"
+#include "stdio.h"
+
 #define PAGE_SIZE 4096
 #define ALLOC_ALIGNMENT 16
 #define SMALL_REGION_SIZE (64 * 1024)
@@ -45,6 +48,7 @@ struct AllocRegion
 static AllocRegion *g_regions = NULL;
 static unsigned int g_rand_seed = 1;
 static volatile int g_alloc_lock;
+static volatile int g_env_lock;
 
 static void alloc_lock(void)
 {
@@ -57,9 +61,21 @@ static void alloc_unlock(void)
     __sync_lock_release(&g_alloc_lock);
 }
 
+static void env_lock(void)
+{
+    while (__sync_lock_test_and_set(&g_env_lock, 1)) {
+    }
+}
+
+static void env_unlock(void)
+{
+    __sync_lock_release(&g_env_lock);
+}
+
 void __libc_malloc_fork_child(void)
 {
     g_alloc_lock = 0;
+    g_env_lock = 0;
 }
 
 static size_t align_up(size_t value, size_t alignment)
@@ -651,6 +667,11 @@ double strtod(const char *nptr, char **endptr)
     return converted;
 }
 
+double atof(const char *str)
+{
+    return strtod(str, NULL);
+}
+
 long atol(const char *str)
 {
     return strtol(str, NULL, 10);
@@ -671,6 +692,12 @@ int atoi(const char *str)
     return (int)value;
 }
 
+_Noreturn void __assert_fail(const char *assertion, const char *file, unsigned int line, const char *function)
+{
+    fprintf(stderr, "%s:%u: %s: Assertion `%s' failed.\n", file, line, function, assertion);
+    abort();
+}
+
 void srand(unsigned int seed)
 {
     g_rand_seed = seed;
@@ -686,19 +713,20 @@ int rand(void)
 
 // environ starts out pointing into the initial stack, where the kernel placed
 // borrowed strings. The first modifying call deep-copies the array and its
-// entries. Once g_env_capacity is nonzero, every string in the array is owned
-// by this process and can be released on replacement or removal.
+// entries. putenv adds borrowed strings, so each entry has its own ownership
+// flag; only strings allocated by setenv or env_own may be freed here.
 static size_t g_env_count;
 static size_t g_env_capacity; // entries the owned array holds, terminator included
+static unsigned char *g_env_owned;
 
 static bool env_names(const char *entry, const char *name, size_t name_len)
 {
     return strncmp(entry, name, name_len) == 0 && entry[name_len] == '=';
 }
 
-char *getenv(const char *name)
+static char *getenv_locked(const char *name)
 {
-    if (!environ || !name || !*name)
+    if (!environ)
         return NULL;
     const size_t name_len = strlen(name);
     for (char **entry = environ; *entry; entry++) {
@@ -708,6 +736,16 @@ char *getenv(const char *name)
     return NULL;
 }
 
+char *getenv(const char *name)
+{
+    if (!name || !*name)
+        return NULL;
+    env_lock();
+    char *value = getenv_locked(name);
+    env_unlock();
+    return value;
+}
+
 static int env_own(void)
 {
     if (g_env_capacity != 0)
@@ -715,23 +753,37 @@ static int env_own(void)
     size_t count = 0;
     while (environ && environ[count])
         count++;
-    char **owned = malloc((count + 16) * sizeof(char *));
+    if (count > SIZE_MAX / sizeof(char *) - 16) {
+        errno = ENOMEM;
+        return -1;
+    }
+    const size_t capacity = count + 16;
+    char **owned = malloc(capacity * sizeof(char *));
     if (!owned)
         return -1;
+    unsigned char *owned_flags = malloc(capacity);
+    if (!owned_flags) {
+        free(owned);
+        return -1;
+    }
     for (size_t i = 0; i < count; i++) {
         const size_t length = strlen(environ[i]) + 1;
         owned[i] = malloc(length);
         if (!owned[i]) {
             for (size_t j = 0; j < i; j++)
                 free(owned[j]);
+            free(owned_flags);
             free(owned);
             return -1;
         }
         memcpy(owned[i], environ[i], length);
+        owned_flags[i] = 1;
     }
     owned[count] = NULL;
+    owned_flags[count] = 0;
     g_env_count = count;
-    g_env_capacity = count + 16;
+    g_env_capacity = capacity;
+    g_env_owned = owned_flags;
     environ = owned;
     return 0;
 }
@@ -739,6 +791,34 @@ static int env_own(void)
 static bool env_valid_name(const char *name)
 {
     return name && *name && !strchr(name, '=');
+}
+
+static void env_release(size_t index)
+{
+    if (g_env_owned[index])
+        free(environ[index]);
+}
+
+// Make room for one more entry and the null terminator.
+static int env_grow(void)
+{
+    if (g_env_count + 1 < g_env_capacity)
+        return 0;
+    if (g_env_capacity > SIZE_MAX / (2 * sizeof(char *))) {
+        errno = ENOMEM;
+        return -1;
+    }
+    const size_t capacity = g_env_capacity * 2;
+    char **grown = realloc(environ, capacity * sizeof(char *));
+    if (!grown)
+        return -1;
+    environ = grown;
+    unsigned char *grown_flags = realloc(g_env_owned, capacity);
+    if (!grown_flags)
+        return -1;
+    g_env_owned = grown_flags;
+    g_env_capacity = capacity;
+    return 0;
 }
 
 // A fresh "name=value" string.
@@ -761,66 +841,132 @@ int setenv(const char *name, const char *value, int overwrite)
         return -1;
     }
 
-    if (!overwrite && getenv(name))
+    env_lock();
+    if (!overwrite && getenv_locked(name)) {
+        env_unlock();
         return 0;
+    }
     if (env_own() != 0) {
+        env_unlock();
         errno = ENOMEM;
         return -1;
     }
 
-    // Replace an owned entry without retaining the old allocation.
     const size_t name_len = strlen(name);
-    for (size_t i = 0; environ && environ[i]; i++) {
+    for (size_t i = 0; i < g_env_count; i++) {
         if (!env_names(environ[i], name, name_len))
             continue;
-        if (!overwrite)
+        if (!overwrite) {
+            env_unlock();
             return 0;
+        }
         char *entry = env_join(name, value);
         if (!entry) {
+            env_unlock();
             errno = ENOMEM;
             return -1;
         }
-        free(environ[i]);
+        env_release(i);
         environ[i] = entry;
+        g_env_owned[i] = 1;
+        env_unlock();
         return 0;
     }
 
-    // A new entry needs room in the owned array.
-    if (g_env_count + 1 >= g_env_capacity) {
-        char **grown = realloc(environ, g_env_capacity * 2 * sizeof(char *));
-        if (!grown) {
-            errno = ENOMEM;
-            return -1;
-        }
-        environ = grown;
-        g_env_capacity *= 2;
+    if (env_grow() != 0) {
+        env_unlock();
+        errno = ENOMEM;
+        return -1;
     }
     char *entry = env_join(name, value);
     if (!entry) {
+        env_unlock();
         errno = ENOMEM;
         return -1;
     }
-    environ[g_env_count++] = entry;
+    environ[g_env_count] = entry;
+    g_env_owned[g_env_count++] = 1;
     environ[g_env_count] = NULL;
+    g_env_owned[g_env_count] = 0;
+    env_unlock();
+    return 0;
+}
+
+int putenv(char *string)
+{
+    if (!string || !*string) {
+        errno = EINVAL;
+        return -1;
+    }
+    const char *equals = strchr(string, '=');
+    if (!equals)
+        return unsetenv(string);
+    if (equals == string) {
+        errno = EINVAL;
+        return -1;
+    }
+    const size_t name_len = (size_t)(equals - string);
+
+    env_lock();
+    if (env_own() != 0) {
+        env_unlock();
+        errno = ENOMEM;
+        return -1;
+    }
+    for (size_t i = 0; i < g_env_count; i++) {
+        if (!env_names(environ[i], string, name_len))
+            continue;
+        // The pointer putenv supplies stays owned by the caller.
+        if (environ[i] != string) {
+            env_release(i);
+            environ[i] = string;
+            g_env_owned[i] = 0;
+        }
+        env_unlock();
+        return 0;
+    }
+    if (env_grow() != 0) {
+        env_unlock();
+        errno = ENOMEM;
+        return -1;
+    }
+    environ[g_env_count] = string;
+    g_env_owned[g_env_count++] = 0;
+    environ[g_env_count] = NULL;
+    g_env_owned[g_env_count] = 0;
+    env_unlock();
     return 0;
 }
 
 int clearenv(void)
 {
+    env_lock();
     char **empty = malloc(sizeof(char *));
     if (!empty) {
+        env_unlock();
+        errno = ENOMEM;
+        return -1;
+    }
+    unsigned char *empty_owned = malloc(1);
+    if (!empty_owned) {
+        free(empty);
+        env_unlock();
         errno = ENOMEM;
         return -1;
     }
     empty[0] = NULL;
+    empty_owned[0] = 0;
     if (g_env_capacity) {
         for (size_t i = 0; i < g_env_count; i++)
-            free(environ[i]);
+            env_release(i);
+        free(g_env_owned);
         free(environ);
     }
     environ = empty;
+    g_env_owned = empty_owned;
     g_env_count = 0;
     g_env_capacity = 1;
+    env_unlock();
     return 0;
 }
 
@@ -830,20 +976,26 @@ int unsetenv(const char *name)
         errno = EINVAL;
         return -1;
     }
+    env_lock();
     const size_t name_len = strlen(name);
     for (size_t i = 0; environ && environ[i]; i++) {
         if (!env_names(environ[i], name, name_len))
             continue;
         if (env_own() != 0) {
+            env_unlock();
             errno = ENOMEM;
             return -1;
         }
-        free(environ[i]);
+        env_release(i);
         // The entries after it, terminator included, move down one slot.
-        for (size_t j = i; j < g_env_count; j++)
+        for (size_t j = i; j < g_env_count; j++) {
             environ[j] = environ[j + 1];
+            g_env_owned[j] = g_env_owned[j + 1];
+        }
         g_env_count--;
+        env_unlock();
         return 0;
     }
+    env_unlock();
     return 0; // an unknown name is not an error
 }

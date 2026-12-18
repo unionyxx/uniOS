@@ -10,6 +10,7 @@ extern "C" {
 #define EOF (-1)
 #define BUFSIZ 4096UL
 #define FOPEN_MAX 16
+#define P_tmpdir "/private/tmp"
 #define _IOFBF 0
 #define _IOLBF 1
 #define _IONBF 2
@@ -29,8 +30,10 @@ int snprintf(char *str, size_t size, const char *format, ...);
 int vsprintf(char *str, const char *format, va_list ap);
 int vsnprintf(char *str, size_t size, const char *format, va_list ap);
 void perror(const char *s);
+int remove(const char *path);
 
 FILE *fopen(const char *path, const char *mode);
+FILE *tmpfile(void);
 FILE *fdopen(int fd, const char *mode);
 int fclose(FILE *stream);
 int fflush(FILE *stream);
