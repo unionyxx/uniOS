@@ -290,9 +290,10 @@ static bool fat32_live_root_valid(VNode *root)
     if (!marker)
         return false;
     char actual[sizeof(signature) - 1];
-    const int64_t read_size = S_ISREG(marker->mode) && marker->size == sizeof(actual) && marker->ops && marker->ops->read
-                                  ? marker->ops->read(marker, actual, sizeof(actual), 0, nullptr)
-                                  : -1;
+    const int64_t read_size =
+        S_ISREG(marker->mode) && marker->size == sizeof(actual) && marker->ops && marker->ops->read
+            ? marker->ops->read(marker, actual, sizeof(actual), 0, nullptr)
+            : -1;
     vfs_close_vnode(marker);
     if (read_size != static_cast<int64_t>(sizeof(actual)) || kstring::memcmp(actual, signature, sizeof(actual)) != 0)
         return false;
