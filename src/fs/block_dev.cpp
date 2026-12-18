@@ -53,9 +53,14 @@ BlockDevice *block_dev_first(void)
 
 int block_dev_flush(BlockDevice *dev)
 {
-    if (!dev || !dev->flush)
+    if (!dev)
         return 0;
-    if (!dev->cache_dirty)
+    // Partitions forward writes to their parent and keep no independent
+    // hardware cache. Flush the parent even though the partition has no flush
+    // callback of its own (last-close FAT flushing uses the partition device).
+    if (dev->is_partition && dev->parent)
+        return block_dev_flush(dev->parent);
+    if (!dev->flush || !dev->cache_dirty)
         return 0;
     int res = dev->flush(dev);
     if (res == 0)
