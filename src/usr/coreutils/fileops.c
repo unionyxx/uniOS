@@ -293,7 +293,52 @@ static bool copy_file(const char *source, const char *destination, bool preserve
     return ok;
 }
 
-static bool copy_directory(const char *source, const char *destination, bool preserve, bool force, unsigned int depth)
+static bool copy_symlink(const char *source, const char *destination, bool preserve, bool force,
+                         const struct stat *info)
+{
+    char target[CU_PATH_MAX + 1];
+    const ssize_t length = readlink(source, target, CU_PATH_MAX);
+    if (length < 0) {
+        cu_fail(source);
+        return false;
+    }
+    if (length == CU_PATH_MAX) {
+        errno = ENAMETOOLONG;
+        cu_fail(source);
+        return false;
+    }
+    target[length] = '\0';
+
+    struct stat destination_info;
+    const bool existed = lstat(destination, &destination_info) == 0;
+    if (existed && cu_same_file(source, destination, info, &destination_info))
+        return identical_error(source, destination);
+    if (!existed && errno != ENOENT) {
+        cu_fail(destination);
+        return false;
+    }
+    if (force && !cu_remove_entry(destination, false, true, 0))
+        return false;
+    if (symlink(target, destination) != 0) {
+        cu_fail(destination);
+        return false;
+    }
+    if (preserve) {
+        const struct timespec times[2] = {info->st_atim, info->st_mtim};
+        if (utimensat(AT_FDCWD, destination, times, AT_SYMLINK_NOFOLLOW) != 0) {
+            cu_fail(destination);
+            unlink(destination);
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool copy_entry(const char *source, const char *destination, bool preserve, bool force, bool nofollow,
+                       unsigned int depth);
+
+static bool copy_directory(const char *source, const char *destination, bool preserve, bool force, bool nofollow,
+                           unsigned int depth)
 {
     if (depth > CU_TREE_MAX_DEPTH) {
         errno = ELOOP;
@@ -362,7 +407,7 @@ static bool copy_directory(const char *source, const char *destination, bool pre
             ok = false;
             continue;
         }
-        if (!cu_copy_entry(child_source, child_destination, preserve, force, depth + 1))
+        if (!copy_entry(child_source, child_destination, preserve, force, nofollow, depth + 1))
             ok = false;
     }
     if (closedir(dir) != 0) {
@@ -374,20 +419,35 @@ static bool copy_directory(const char *source, const char *destination, bool pre
     return ok;
 }
 
-bool cu_copy_entry(const char *source, const char *destination, bool preserve, bool force, unsigned int depth)
+static bool copy_entry(const char *source, const char *destination, bool preserve, bool force, bool nofollow,
+                       unsigned int depth)
 {
     struct stat info;
-    if (stat(source, &info) != 0) {
+    if ((nofollow ? lstat(source, &info) : stat(source, &info)) != 0) {
         cu_fail(source);
         return false;
     }
+    if (nofollow && S_ISLNK(info.st_mode))
+        return copy_symlink(source, destination, preserve, force, &info);
     if (S_ISDIR(info.st_mode))
-        return copy_directory(source, destination, preserve, force, depth);
+        return copy_directory(source, destination, preserve, force, nofollow, depth);
     if (S_ISREG(info.st_mode))
         return copy_file(source, destination, preserve, force);
     errno = EINVAL;
     cu_error("%s: unsupported file type", source);
     return false;
+}
+
+bool cu_copy_entry(const char *source, const char *destination, bool preserve, bool force, unsigned int depth)
+{
+    return copy_entry(source, destination, preserve, force, false, depth);
+}
+
+// mv preserves link objects throughout its cross-volume fallback. cp keeps
+// its existing dereferencing behavior through cu_copy_entry above.
+bool cu_move_entry(const char *source, const char *destination, bool preserve, bool force, unsigned int depth)
+{
+    return copy_entry(source, destination, preserve, force, true, depth);
 }
 
 bool cu_remove_entry(const char *path, bool recursive, bool force, unsigned int depth)

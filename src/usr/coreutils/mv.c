@@ -6,6 +6,8 @@
 
 static const char synopsis[] = "[-f] source ... target";
 
+bool cu_move_entry(const char *source, const char *destination, bool preserve, bool force, unsigned int depth);
+
 static bool move_one(const char *source, const char *destination)
 {
     struct stat source_info;
@@ -48,7 +50,7 @@ static bool move_one(const char *source, const char *destination)
             cu_fail(destination);
             return false;
         }
-        if (!cu_copy_entry(source, destination, true, true, 0))
+        if (!cu_move_entry(source, destination, true, true, 0))
             return false;
         if (!cu_remove_entry(source, true, false, 0))
             return false;
