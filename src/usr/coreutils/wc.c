@@ -139,13 +139,15 @@ COREUTIL_COMMAND(wc)
     const int count = argc - optind;
     const size_t rows = count > 0 ? (size_t)count : 1;
     Counts *table = cu_alloc(sizeof(Counts) * rows);
+    memset(table, 0, sizeof(Counts) * rows);
     int status = 0;
     if (count == 0) {
         if (!wc_file("", STDIN_FILENO, &table[0]))
             status = 1;
     } else {
         for (int i = 0; i < count; i++) {
-            const int fd = open(argv[optind + i], O_RDONLY);
+            const bool standard_input = strcmp(argv[optind + i], "-") == 0;
+            const int fd = standard_input ? STDIN_FILENO : open(argv[optind + i], O_RDONLY);
             if (fd < 0) {
                 cu_fail(argv[optind + i]);
                 status = 1;
@@ -153,7 +155,8 @@ COREUTIL_COMMAND(wc)
             }
             if (!wc_file(argv[optind + i], fd, &table[i]))
                 status = 1;
-            close(fd);
+            if (!standard_input)
+                close(fd);
         }
     }
 

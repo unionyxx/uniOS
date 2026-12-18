@@ -22,13 +22,29 @@ typedef struct
     uint64_t count;
 } TailOptions;
 
+typedef struct
+{
+    bool multiple;
+    bool lazy_headers;
+    int last_input;
+    bool wrote_header;
+} TailOutput;
+
+typedef struct
+{
+    TailOutput *output;
+    int input;
+    const char *path;
+    const char *operand;
+} TailContext;
+
 // An input that stays open after -f printed what was there.
 typedef struct
 {
     int fd; // negative once the input is gone
-    const char *operand;
     bool regular;
-    off_t offset; // regular files: how much has been printed
+    off_t offset; // regular files: how much has been consumed
+    TailContext context;
 } Followed;
 
 static bool put(int fd, const uint8_t *data, size_t size)
@@ -55,6 +71,20 @@ static bool print_header(const char *path, bool leading_newline)
     return ok;
 }
 
+static bool emit(TailContext *context, const uint8_t *data, size_t size)
+{
+    if (size == 0)
+        return true;
+    TailOutput *output = context->output;
+    if (output->multiple && output->lazy_headers && output->last_input != context->input) {
+        if (!print_header(context->path, output->wrote_header))
+            return false;
+        output->last_input = context->input;
+        output->wrote_header = true;
+    }
+    return put(STDOUT_FILENO, data, size);
+}
+
 // Where the output starts inside a complete input of `size` bytes.
 static size_t tail_start(const TailOptions *options, const uint8_t *data, size_t size)
 {
@@ -65,11 +95,8 @@ static size_t tail_start(const TailOptions *options, const uint8_t *data, size_t
         }
         return size > options->count ? size - (size_t)options->count : 0;
     }
-    if (options->count == 0)
-        return size;
-
     if (options->from_start) {
-        // Skip count - 1 complete lines.
+        // Skip count - 1 complete lines. Like +1, +0 starts at the beginning.
         size_t position = 0;
         for (uint64_t skipped = 1; skipped < options->count && position < size; skipped++) {
             const uint8_t *newline = memchr(data + position, '\n', size - position);
@@ -79,6 +106,8 @@ static size_t tail_start(const TailOptions *options, const uint8_t *data, size_t
         }
         return position;
     }
+    if (options->count == 0)
+        return size;
 
     // The last `count` lines. A final newline ends its line instead of
     // starting another, so the output starts right after the count-th
@@ -97,26 +126,26 @@ static size_t tail_start(const TailOptions *options, const uint8_t *data, size_t
 }
 
 // Reads one chunk, retrying EINTR. Returns 0 at end of file and -1 after
-// reporting a read error against `operand`.
-static ssize_t read_chunk(int fd, uint8_t *buffer, const char *operand)
+// reporting a read error against the context's operand.
+static ssize_t read_chunk(int fd, uint8_t *buffer, const TailContext *context)
 {
     for (;;) {
         const ssize_t got = read(fd, buffer, CU_IO_BYTES);
         if (got >= 0)
             return got;
         if (errno != EINTR) {
-            cu_fail(operand);
+            cu_fail(context->operand);
             return -1;
         }
     }
 }
 
-static bool tail_stream_bytes_last(int fd, uint64_t count, const char *operand)
+static bool tail_stream_bytes_last(int fd, uint64_t count, TailContext *context)
 {
     const size_t capacity = (size_t)count;
     uint8_t *ring = capacity ? malloc(capacity) : NULL;
     if (capacity && !ring) {
-        cu_fail(operand);
+        cu_fail(context->operand);
         return false;
     }
     uint8_t *chunk = cu_alloc(CU_IO_BYTES);
@@ -124,7 +153,7 @@ static bool tail_stream_bytes_last(int fd, uint64_t count, const char *operand)
     size_t position = 0; // next slot to write
     bool ok = true;
     for (;;) {
-        const ssize_t got = read_chunk(fd, chunk, operand);
+        const ssize_t got = read_chunk(fd, chunk, context);
         if (got < 0) {
             ok = false;
             break;
@@ -146,21 +175,21 @@ static bool tail_stream_bytes_last(int fd, uint64_t count, const char *operand)
     if (ok && filled > 0) {
         const size_t start = (position + capacity - filled) % capacity;
         const size_t first = capacity - start < filled ? capacity - start : filled;
-        ok = put(STDOUT_FILENO, ring + start, first) && put(STDOUT_FILENO, ring, filled - first);
+        ok = emit(context, ring + start, first) && emit(context, ring, filled - first);
     }
     free(ring);
     free(chunk);
     return ok;
 }
 
-static bool tail_stream_bytes_from(int fd, uint64_t count, const char *operand)
+static bool tail_stream_bytes_from(int fd, uint64_t count, TailContext *context)
 {
     const uint64_t skip = count > 0 ? count - 1 : 0;
     uint64_t skipped = 0;
     uint8_t *chunk = cu_alloc(CU_IO_BYTES);
     bool ok = true;
     for (;;) {
-        const ssize_t got = read_chunk(fd, chunk, operand);
+        const ssize_t got = read_chunk(fd, chunk, context);
         if (got < 0) {
             ok = false;
             break;
@@ -173,9 +202,8 @@ static bool tail_stream_bytes_from(int fd, uint64_t count, const char *operand)
             dropped = wanted < (uint64_t)got ? (size_t)wanted : (size_t)got;
             skipped += dropped;
         }
-        if (dropped < (size_t)got) {
-            ok = put(STDOUT_FILENO, chunk + dropped, (size_t)got - dropped) &&
-                 cu_stream(STDOUT_FILENO, fd) == CU_COPY_OK;
+        if (dropped < (size_t)got && !emit(context, chunk + dropped, (size_t)got - dropped)) {
+            ok = false;
             break;
         }
     }
@@ -183,14 +211,14 @@ static bool tail_stream_bytes_from(int fd, uint64_t count, const char *operand)
     return ok;
 }
 
-static bool tail_stream_lines_from(int fd, uint64_t count, const char *operand)
+static bool tail_stream_lines_from(int fd, uint64_t count, TailContext *context)
 {
     const uint64_t need = count > 0 ? count - 1 : 0;
     uint64_t skipped = 0; // complete lines crossed
     uint8_t *chunk = cu_alloc(CU_IO_BYTES);
     bool ok = true;
     for (;;) {
-        const ssize_t got = read_chunk(fd, chunk, operand);
+        const ssize_t got = read_chunk(fd, chunk, context);
         if (got < 0) {
             ok = false;
             break;
@@ -209,8 +237,8 @@ static bool tail_stream_lines_from(int fd, uint64_t count, const char *operand)
             left -= (size_t)(newline - next) + 1;
             next = newline + 1;
         }
-        if (skipped >= need) {
-            ok = put(STDOUT_FILENO, next, left) && cu_stream(STDOUT_FILENO, fd) == CU_COPY_OK;
+        if (skipped >= need && !emit(context, next, left)) {
+            ok = false;
             break;
         }
     }
@@ -236,14 +264,14 @@ static uint64_t count_newlines(const uint8_t *data, size_t size)
 // the buffer holds more than the wanted lines it is trimmed to start exactly
 // where tail_start says, so memory follows the size of those lines, not of
 // the whole input.
-static bool tail_stream_lines_last(int fd, const TailOptions *options, const char *operand)
+static bool tail_stream_lines_last(int fd, const TailOptions *options, TailContext *context)
 {
     CuBuf pending = {NULL, 0, 0};
     uint64_t buffered = 0; // newlines currently buffered
     uint8_t *chunk = cu_alloc(CU_IO_BYTES);
     bool ok = true;
     for (;;) {
-        const ssize_t got = read_chunk(fd, chunk, operand);
+        const ssize_t got = read_chunk(fd, chunk, context);
         if (got < 0) {
             ok = false;
             break;
@@ -261,22 +289,47 @@ static bool tail_stream_lines_last(int fd, const TailOptions *options, const cha
             }
         }
     }
-    if (ok) {
+    if (ok && pending.size > 0) {
         const size_t start = tail_start(options, pending.data, pending.size);
-        ok = put(STDOUT_FILENO, pending.data + start, pending.size - start);
+        ok = emit(context, pending.data + start, pending.size - start);
     }
     free(pending.data);
     free(chunk);
     return ok;
 }
 
-static bool tail_stream(int fd, const TailOptions *options, const char *operand)
+static bool tail_stream(int fd, const TailOptions *options, TailContext *context)
 {
     if (!options->lines)
-        return options->from_start ? tail_stream_bytes_from(fd, options->count, operand)
-                                   : tail_stream_bytes_last(fd, options->count, operand);
-    return options->from_start ? tail_stream_lines_from(fd, options->count, operand)
-                               : tail_stream_lines_last(fd, options, operand);
+        return options->from_start ? tail_stream_bytes_from(fd, options->count, context)
+                                   : tail_stream_bytes_last(fd, options->count, context);
+    return options->from_start ? tail_stream_lines_from(fd, options->count, context)
+                               : tail_stream_lines_last(fd, options, context);
+}
+
+static bool tail_regular(int fd, off_t size, const TailOptions *options, TailContext *context, off_t *offset)
+{
+    const off_t position = lseek(fd, 0, SEEK_CUR);
+    if (position < 0) {
+        cu_fail(context->operand);
+        return false;
+    }
+    *offset = position;
+    if (position >= size)
+        return true;
+
+    CuView view;
+    if (!cu_view_file(fd, (size_t)size, &view)) {
+        cu_fail(context->operand);
+        return false;
+    }
+    const size_t start = tail_start(options, view.data, view.size);
+    const bool ok = emit(context, view.data + start, view.size - start);
+
+    // cu_view_file consumed the suffix even when tail selected none of it.
+    *offset = position + (off_t)view.size;
+    cu_view_release(&view);
+    return ok;
 }
 
 // Prints what a followed regular file has gained since the last pass.
@@ -284,7 +337,7 @@ static bool follow_regular(Followed *file, uint8_t *buffer)
 {
     struct stat info;
     if (fstat(file->fd, &info) != 0) {
-        cu_fail(file->operand);
+        cu_fail(file->context.operand);
         return false;
     }
     // A file that shrank was replaced or truncated: continue from its new end.
@@ -294,11 +347,20 @@ static bool follow_regular(Followed *file, uint8_t *buffer)
     while (ok && info.st_size > file->offset) {
         const size_t want =
             (size_t)(info.st_size - file->offset) < CU_IO_BYTES ? (size_t)(info.st_size - file->offset) : CU_IO_BYTES;
-        const ssize_t got = pread(file->fd, buffer, want, file->offset);
-        if (got <= 0)
+        ssize_t got;
+        do {
+            got = pread(file->fd, buffer, want, file->offset);
+        } while (got < 0 && errno == EINTR);
+        if (got < 0) {
+            cu_fail(file->context.operand);
+            ok = false;
             break;
-        ok = put(STDOUT_FILENO, buffer, (size_t)got);
-        file->offset += got;
+        }
+        if (got == 0)
+            break;
+        ok = emit(&file->context, buffer, (size_t)got);
+        if (ok)
+            file->offset += got;
     }
     return ok;
 }
@@ -308,21 +370,33 @@ static bool follow_regular(Followed *file, uint8_t *buffer)
 static bool follow_stream(Followed *file, uint8_t *buffer)
 {
     struct pollfd ready = {file->fd, POLLIN, 0};
-    if (poll(&ready, 1, 0) <= 0)
+    int polled;
+    do {
+        polled = poll(&ready, 1, 0);
+    } while (polled < 0 && errno == EINTR);
+    if (polled < 0) {
+        cu_fail(file->context.operand);
+        return false;
+    }
+    if (polled == 0)
         return true;
-    const ssize_t got = read(file->fd, buffer, CU_IO_BYTES);
+
+    ssize_t got;
+    do {
+        got = read(file->fd, buffer, CU_IO_BYTES);
+    } while (got < 0 && errno == EINTR);
     if (got < 0) {
-        if (errno == EINTR)
-            return true;
-        cu_fail(file->operand);
+        cu_fail(file->context.operand);
         return false;
     }
     if (got == 0) {
-        close(file->fd);
+        const bool ok = close(file->fd) == 0;
+        if (!ok)
+            cu_fail(file->context.operand);
         file->fd = -1;
-        return true;
+        return ok;
     }
-    return put(STDOUT_FILENO, buffer, (size_t)got);
+    return emit(&file->context, buffer, (size_t)got);
 }
 
 COREUTIL_COMMAND(tail)
@@ -345,6 +419,8 @@ COREUTIL_COMMAND(tail)
                 options.follow = true;
             } else if (*text == 'b') {
                 options.lines = false;
+                if (options.count > UINT64_MAX / 512)
+                    cu_bad_number("byte count", digits);
                 options.count *= 512;
             } else if (*text == 'c') {
                 options.lines = false;
@@ -375,20 +451,18 @@ COREUTIL_COMMAND(tail)
 
     const int count = argc - optind;
     const int inputs = count > 0 ? count : 1;
+    TailOutput output = {count > 1, options.follow, -1, false};
     Followed *followed = options.follow ? cu_alloc(sizeof(Followed) * (size_t)inputs) : NULL;
     int followed_count = 0;
     int status = 0;
-    // While following, output that moves to another file is announced.
-    const char *last_printed = NULL;
 
     for (int i = 0; i < inputs; i++) {
         const char *path = count > 0 ? argv[optind + i] : "-";
         const bool standard_input = strcmp(path, "-") == 0;
         const char *operand = standard_input ? "stdin" : path;
-        if (count > 1) {
-            (void)print_header(path, false);
-            last_printed = path;
-        }
+        TailContext context = {&output, i, path, operand};
+        if (count > 1 && !options.follow && !print_header(path, false))
+            status = 1;
 
         int fd = STDIN_FILENO;
         bool opened = true;
@@ -403,32 +477,22 @@ COREUTIL_COMMAND(tail)
             struct stat info;
             const bool regular = fstat(fd, &info) == 0 && S_ISREG(info.st_mode);
             off_t offset = 0;
-            bool ok = true;
-            if (regular && info.st_size > 0) {
-                CuView view;
-                if (cu_view_file(fd, (size_t)info.st_size, &view)) {
-                    const size_t start = tail_start(&options, view.data, view.size);
-                    ok = put(STDOUT_FILENO, view.data + start, view.size - start);
-                    offset = (off_t)view.size;
-                    cu_view_release(&view);
-                } else {
-                    cu_fail(operand);
-                    ok = false;
-                }
-            } else if (!regular) {
-                ok = tail_stream(fd, &options, operand);
-            }
+            const bool ok = regular ? tail_regular(fd, info.st_size, &options, &context, &offset)
+                                    : tail_stream(fd, &options, &context);
             if (!ok)
                 status = 1;
-            if (options.follow)
-                followed[followed_count++] = (Followed){fd, operand, regular, offset};
-            else if (!standard_input)
-                close(fd);
+            if (options.follow && ok) {
+                followed[followed_count++] = (Followed){fd, regular, offset, context};
+            } else if (!standard_input && close(fd) != 0) {
+                cu_fail(path);
+                status = 1;
+            }
         }
 
-        if (count > 1 && i + 1 < inputs)
-            if (cu_write_all(STDOUT_FILENO, "\n", 1) != CU_COPY_OK)
-                cu_fail("stdout");
+        if (count > 1 && !options.follow && i + 1 < inputs && cu_write_all(STDOUT_FILENO, "\n", 1) != CU_COPY_OK) {
+            cu_fail("stdout");
+            status = 1;
+        }
     }
 
     if (options.follow) {
@@ -443,10 +507,6 @@ COREUTIL_COMMAND(tail)
                 if (file->fd < 0)
                     continue;
                 live++;
-                if (count > 1 && file->operand != last_printed) {
-                    (void)print_header(file->operand, true);
-                    last_printed = file->operand;
-                }
                 const bool ok = file->regular ? follow_regular(file, buffer) : follow_stream(file, buffer);
                 if (!ok) {
                     close(file->fd);

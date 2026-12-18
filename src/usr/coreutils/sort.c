@@ -80,6 +80,10 @@ static bool append_line(SortLines *lines, CuBuf *line, bool numeric)
         lines->items = grown;
         lines->capacity = capacity;
     }
+    // Every output record is terminated, including an unterminated final input
+    // record. Otherwise it could merge with the next line after sorting.
+    if (line->data[line->size - 1] != '\n')
+        cu_buf_putc(line, '\n');
     cu_buf_putc(line, '\0');
     SortLine *item = &lines->items[lines->count++];
     item->data = (char *)line->data;
@@ -143,7 +147,12 @@ static int compare(const SortLine *a, const SortLine *b, const SortOptions *opti
 {
     int result;
     if (options->numeric) {
-        result = a->number < b->number ? -1 : (a->number > b->number ? 1 : 0);
+        const bool a_nan = a->number != a->number;
+        const bool b_nan = b->number != b->number;
+        if (a_nan || b_nan)
+            result = a_nan ? (b_nan ? 0 : -1) : 1;
+        else
+            result = a->number < b->number ? -1 : (a->number > b->number ? 1 : 0);
     } else {
         result = text_compare(a, b, options->fold);
     }

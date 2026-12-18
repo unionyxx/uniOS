@@ -18,8 +18,9 @@ typedef struct
 
 // Feeds `size` bytes through the limit and writes what it keeps. Returns
 // false when the output failed; `exhausted` tells whether the limit ran out.
-static bool emit(Limit *limit, const uint8_t *data, size_t size, bool *exhausted)
+static bool emit(Limit *limit, const uint8_t *data, size_t size, bool *exhausted, size_t *consumed)
 {
+    *consumed = 0;
     *exhausted = limit->remaining == 0;
     if (*exhausted || size == 0)
         return true;
@@ -29,6 +30,7 @@ static bool emit(Limit *limit, const uint8_t *data, size_t size, bool *exhausted
         if (cu_write_all(STDOUT_FILENO, data, keep) != CU_COPY_OK)
             return false;
         limit->remaining -= keep;
+        *consumed = keep;
     } else {
         const uint8_t *next = data;
         size_t left = size;
@@ -38,6 +40,7 @@ static bool emit(Limit *limit, const uint8_t *data, size_t size, bool *exhausted
             if (cu_write_all(STDOUT_FILENO, next, line) != CU_COPY_OK)
                 return false;
             limit->remaining--;
+            *consumed += line;
             next += line;
             left -= line;
         }
@@ -50,15 +53,25 @@ static bool emit(Limit *limit, const uint8_t *data, size_t size, bool *exhausted
 static bool head_one(int fd, const char *operand, Limit limit)
 {
     struct stat info;
-    if (fstat(fd, &info) == 0 && S_ISREG(info.st_mode) && info.st_size > 0) {
-        CuView view;
-        if (cu_view_file(fd, (size_t)info.st_size, &view)) {
-            bool exhausted;
-            const bool ok = emit(&limit, view.data, view.size, &exhausted);
-            cu_view_release(&view);
-            if (!ok)
-                cu_fail("stdout");
-            return ok;
+    if (fstat(fd, &info) == 0 && S_ISREG(info.st_mode)) {
+        const off_t offset = lseek(fd, 0, SEEK_CUR);
+        if (offset >= info.st_size && offset >= 0)
+            return true;
+        if (offset >= 0) {
+            CuView view;
+            if (cu_view_file(fd, (size_t)info.st_size, &view)) {
+                bool exhausted;
+                size_t consumed;
+                bool ok = emit(&limit, view.data, view.size, &exhausted, &consumed);
+                if (!ok) {
+                    cu_fail("stdout");
+                } else if (lseek(fd, offset + (off_t)consumed, SEEK_SET) < 0) {
+                    cu_fail(operand);
+                    ok = false;
+                }
+                cu_view_release(&view);
+                return ok;
+            }
         }
     }
 
@@ -76,7 +89,8 @@ static bool head_one(int fd, const char *operand, Limit limit)
         if (got == 0)
             break;
         bool exhausted;
-        if (!emit(&limit, buffer, (size_t)got, &exhausted)) {
+        size_t consumed;
+        if (!emit(&limit, buffer, (size_t)got, &exhausted, &consumed)) {
             cu_fail("stdout");
             ok = false;
             break;
