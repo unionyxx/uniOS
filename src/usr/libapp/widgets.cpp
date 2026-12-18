@@ -654,6 +654,8 @@ void widget_field_draw(Surface *s, WidgetField *f, int x, int y, int w, int h)
 
 // --- Popup menu --------------------------------------------------------------------
 
+static uint32_t g_widget_popup_open_serial = 0;
+
 void widget_popup_reset(WidgetPopup *p)
 {
     if (!p)
@@ -670,6 +672,9 @@ void widget_popup_open(WidgetPopup *p, const GuiMenuItem *items, int count, int 
     widget_popup_reset(p);
     if (!items || count <= 0)
         return;
+    p->open_serial = ++g_widget_popup_open_serial;
+    if (p->open_serial == 0)
+        p->open_serial = ++g_widget_popup_open_serial;
 
     p->items = items;
     p->count = count;
@@ -730,7 +735,12 @@ void widget_popup_draw(Surface *s, const WidgetPopup *p)
 {
     if (!s || !p || !p->open || !p->items || p->count <= 0)
         return;
-    gui_draw_popup_menu(s, p->x, p->y, p->w, p->items, p->count, p->hovered);
+    const Registry *registry = gui_registry();
+    const uint32_t transparency = registry ? registry->transparency_level : 180;
+    const int radius = gui_corner_radius(p->w, p->h, gui_radius_utility());
+    const GuiGlassPanelStyle style = gui_glass_menu_style_for_ui(radius, transparency);
+    gui_draw_popup_menu_material_clipped(s, p->x, p->y, p->w, p->items, p->count, p->hovered, nullptr, nullptr,
+                                         GUI_POPUP_MENU_GLASS, &style, 0, 0, 0, 0);
 }
 
 // --- Modal dialog ---------------------------------------------------------------------
@@ -1129,4 +1139,106 @@ void widget_scroll_view_draw(const WidgetScrollView *sv, Surface *s)
             gui_fill_rounded_rect(s, start + pos, cross, thumb, sb_w, r, thumb_color);
         }
     }
+}
+
+// --- Sidebar splitter -------------------------------------------------------------
+
+static constexpr int WIDGET_SIDEBAR_MIN_W = 140;
+static constexpr int WIDGET_SIDEBAR_MAX_W = 360;
+static constexpr int WIDGET_SIDEBAR_HANDLE_W = 7;
+
+void widget_sidebar_splitter_reset(WidgetSidebarSplitter *s)
+{
+    if (!s)
+        return;
+    s->hovered = false;
+    s->dragging = false;
+}
+
+void widget_sidebar_splitter_configure(WidgetSidebarSplitter *s, int view_w, int view_h, int min_main_w)
+{
+    if (!s)
+        return;
+    if (view_w < 0)
+        view_w = 0;
+    if (view_h < 0)
+        view_h = 0;
+    if (min_main_w < 0)
+        min_main_w = 0;
+
+    int max_width = view_w - min_main_w;
+    if (max_width < 0)
+        max_width = 0;
+    int absolute_max = gui_scaled_metric(WIDGET_SIDEBAR_MAX_W);
+    if (max_width > absolute_max)
+        max_width = absolute_max;
+    int min_width = gui_scaled_metric(WIDGET_SIDEBAR_MIN_W);
+    if (min_width > max_width)
+        min_width = max_width;
+    s->min_width = min_width;
+    s->max_width = max_width;
+    if (s->width < min_width)
+        s->width = min_width;
+    else if (s->width > max_width)
+        s->width = max_width;
+
+    int handle_w = gui_scaled_metric(WIDGET_SIDEBAR_HANDLE_W);
+    if (handle_w < 3)
+        handle_w = 3;
+    s->handle = gui_rect_make(s->width - handle_w / 2, 0, handle_w, view_h);
+}
+
+int widget_sidebar_splitter_event(WidgetSidebarSplitter *s, const Event *ev)
+{
+    if (!s || !ev)
+        return WIDGET_NONE;
+
+    if (event_clears_hover(ev)) {
+        int changed = (s->hovered || s->dragging) ? WIDGET_CHANGED : WIDGET_NONE;
+        widget_sidebar_splitter_reset(s);
+        return changed;
+    }
+
+    if (s->dragging) {
+        if (ev->type == EVT_MOUSE_MOVE) {
+            int next = s->drag_start_width + ev->mouse.x - s->drag_start_x;
+            if (next < s->min_width)
+                next = s->min_width;
+            else if (next > s->max_width)
+                next = s->max_width;
+            if (next == s->width)
+                return WIDGET_NONE;
+            s->width = next;
+            return WIDGET_CHANGED;
+        }
+        if (event_left_up(ev)) {
+            s->dragging = false;
+            s->hovered = widget_contains(s->handle, ev->mouse.x, ev->mouse.y);
+            return WIDGET_CHANGED | WIDGET_CLICKED;
+        }
+        return WIDGET_NONE;
+    }
+
+    if (gui_rect_is_empty(s->handle))
+        return WIDGET_NONE;
+    int changed = widget_hover_track(&s->hovered, s->handle, ev);
+    if (event_left_down(ev) && widget_contains(s->handle, ev->mouse.x, ev->mouse.y)) {
+        s->dragging = true;
+        s->hovered = true;
+        s->drag_start_x = ev->mouse.x;
+        s->drag_start_width = s->width;
+        changed |= WIDGET_CHANGED;
+    }
+    return changed;
+}
+
+void widget_sidebar_splitter_draw(Surface *surface, const WidgetSidebarSplitter *s)
+{
+    if (!surface || !s || gui_rect_is_empty(s->handle))
+        return;
+    if (s->hovered || s->dragging) {
+        gui_fill_rect_blend(surface, s->handle.x, s->handle.y, s->handle.w, s->handle.h, gui_hover_wash_color());
+    }
+    if (s->width > 0)
+        gui_draw_separator_v(surface, s->width - 1, s->handle.y, s->handle.h, gui_hairline_color());
 }

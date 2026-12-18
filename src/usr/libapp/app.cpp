@@ -30,9 +30,12 @@ struct App
     bool first_frame_logged;
 #endif
     bool dirty_full;
+    bool dirty_content;
     int dirty_count;
     Rect dirty_rects[APP_DIRTY_MAX];
+    uint64_t canvas_content_revision;
     uint32_t last_settings_generation;
+    uint32_t last_transparency_level;
     uint64_t next_frame_ticks;
 };
 
@@ -138,6 +141,7 @@ App *app_create(const AppConfig *config, void *user)
 
     Registry *registry = gui_registry();
     app->last_settings_generation = registry ? registry->settings_generation : 0;
+    app->last_transparency_level = registry ? registry->transparency_level : 180;
 
     if (config->on_draw && !app_sync_canvas(app)) {
         LOG_ERROR("app", "canvas allocation failed: %s", config->title);
@@ -213,14 +217,29 @@ bool app_is_active(App *app)
 
 void app_request_draw(App *app)
 {
-    if (app)
+    if (app) {
         app->dirty_full = true;
+        app->dirty_content = true;
+    }
 }
 
 void app_invalidate_all(App *app)
 {
+    if (app) {
+        app->dirty_full = true;
+        app->dirty_content = true;
+    }
+}
+
+void app_invalidate_hover(App *app)
+{
     if (app)
         app->dirty_full = true;
+}
+
+uint64_t app_canvas_content_revision(const App *app)
+{
+    return app ? app->canvas_content_revision : 0;
 }
 
 // True when the rects overlap or share an edge (touching rects merge cleanly).
@@ -260,6 +279,7 @@ void app_invalidate(App *app, int x, int y, int w, int h)
 {
     if (!app)
         return;
+    app->dirty_content = true;
     app_mark_dirty_rect(app, gui_rect_make(x, y, w, h));
 }
 
@@ -352,6 +372,16 @@ static void app_publish(App *app)
         log_first_frame();
 }
 
+static void app_prepare_draw(App *app)
+{
+    if (!app->dirty_content)
+        return;
+    app->dirty_content = false;
+    ++app->canvas_content_revision;
+    if (app->canvas_content_revision == 0)
+        app->canvas_content_revision = 1;
+}
+
 void app_commit(App *app)
 {
     if (!app || !app_needs_draw(app))
@@ -363,6 +393,7 @@ void app_commit(App *app)
             return;
         app->canvas_sync_pending = false;
     }
+    app_prepare_draw(app);
     if (app->config.on_draw && app->canvas.buffer)
         app->config.on_draw(app, &app->canvas);
     app_publish(app);
@@ -421,7 +452,9 @@ static bool app_sync_settings(App *app)
     if (!registry || registry->settings_generation == app->last_settings_generation)
         return false;
     app->last_settings_generation = registry->settings_generation;
-    if (gui_sync_theme_from_registry())
+    const bool transparency_changed = registry->transparency_level != app->last_transparency_level;
+    app->last_transparency_level = registry->transparency_level;
+    if (gui_sync_theme_from_registry() || transparency_changed)
         app_invalidate_all(app);
     if (app->config.on_settings)
         app->config.on_settings(app);
@@ -473,7 +506,11 @@ int app_run(const AppConfig *config, void *user)
 
         if (app->config.frame_ticks > 0) {
             // Continuous mode: draw every frame; the app decides what to
-            // publish by invalidating rects during on_draw.
+            // publish by invalidating rects during on_draw. The backdrop may
+            // animate without an explicit invalidation, so every such draw is
+            // new content for material-cache revision purposes.
+            app->dirty_content = true;
+            app_prepare_draw(app);
             if (app->config.on_draw && app->canvas.buffer)
                 app->config.on_draw(app, &app->canvas);
             app_publish(app);

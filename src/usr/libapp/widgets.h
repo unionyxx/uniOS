@@ -169,6 +169,7 @@ typedef struct WidgetPopup
     int x, y, w, h;
     int hovered;
     int count;
+    uint32_t open_serial;
     const GuiMenuItem *items;
 } WidgetPopup;
 
@@ -181,6 +182,8 @@ void widget_popup_close(WidgetPopup *p);
 // >= 0: selected item index (popup closed). WIDGET_POPUP_* otherwise.
 int widget_popup_event(WidgetPopup *p, const Event *ev);
 void widget_popup_draw(Surface *s, const WidgetPopup *p);
+// backdrop_revision must change for every non-hover canvas redraw.
+void widget_popup_draw_optical(Surface *s, const WidgetPopup *p, uint64_t backdrop_revision);
 
 // --- Modal dialog ---------------------------------------------------------------------
 // Scrim + panel + optional text field + footer buttons, laid out by
@@ -249,6 +252,29 @@ int widget_scroll_view_max_y(const WidgetScrollView *sv);
 void widget_scroll_view_reveal_y(WidgetScrollView *sv, int y, int h);
 int widget_scroll_view_event(WidgetScrollView *sv, const Event *ev);
 void widget_scroll_view_draw(const WidgetScrollView *sv, Surface *s);
+
+// --- Sidebar splitter -------------------------------------------------------------
+// Left-sidebar width and drag state shared by split-view apps. configure clamps
+// the width to the scaled absolute range and leaves at least min_main_w pixels
+// for the app's main pane. The handle spans the full client height so apps can
+// also publish it as header input. WIDGET_CLICKED on release means persist width.
+
+typedef struct WidgetSidebarSplitter
+{
+    int width;
+    Rect handle;
+    int min_width;
+    int max_width;
+    int drag_start_x;
+    int drag_start_width;
+    bool hovered;
+    bool dragging;
+} WidgetSidebarSplitter;
+
+void widget_sidebar_splitter_reset(WidgetSidebarSplitter *s);
+void widget_sidebar_splitter_configure(WidgetSidebarSplitter *s, int view_w, int view_h, int min_main_w);
+int widget_sidebar_splitter_event(WidgetSidebarSplitter *s, const Event *ev);
+void widget_sidebar_splitter_draw(Surface *surface, const WidgetSidebarSplitter *s);
 
 #ifdef __cplusplus
 }

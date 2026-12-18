@@ -100,11 +100,17 @@ bool app_is_active(App *app);
 
 // Redraw and damage. app_invalidate_all marks the whole canvas dirty;
 // app_invalidate adds a rect (bounded list, collapses to full when it
-// overflows). Continuous apps do not need either: every frame redraws.
+// overflows). app_invalidate_hover is the sole exception for a repaint that
+// changes only hover/content above an already-captured backdrop. Continuous
+// apps do not need either: every frame redraws.
 void app_request_draw(App *app);
 void app_invalidate(App *app, int x, int y, int w, int h);
 void app_invalidate_all(App *app);
+void app_invalidate_hover(App *app);
 bool app_needs_draw(App *app);
+// Advances only for non-hover redraws. Material caches can use this to reuse a
+// backdrop across hover-only frames without retaining stale canvas content.
+uint64_t app_canvas_content_revision(const App *app);
 
 // Scrolling is client-owned: apps keep their own offset, draw only the
 // viewport, and handle EVT_MOUSE_SCROLL like any other input event.

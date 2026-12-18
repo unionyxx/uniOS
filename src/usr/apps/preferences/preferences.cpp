@@ -1,9 +1,11 @@
+#include <dir.h>
 #include <errno.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <uapi/display.h>
 #include <uapi/event.h>
 #include <uapi/fs.h>
@@ -24,6 +26,31 @@ static constexpr const char *SYSTEM_CONFIG_PATH = "/data/SYSTEM.CFG";
 static constexpr const char *SYSTEM_BOOTSTRAP_CONFIG_PATH = "/etc/system.conf";
 static constexpr const char *WALLPAPER_CONFIG_PATH = "/data/WALLPAPR.CFG";
 static constexpr const char *WALLPAPER_BOOTSTRAP_CONFIG_PATH = "/etc/wallpaper.conf";
+static constexpr const char *USER_WALLPAPER_DIRECTORY = "/Users/root/Pictures";
+static constexpr int WALLPAPER_CARD_MAX = 49; // Default plus at most 48 user images.
+static constexpr uint32_t WALLPAPER_PREVIEW_MAX_FILE_BYTES = 64u * 1024u * 1024u;
+
+struct AccentChoice
+{
+    const char *name;
+    uint32_t rgb;
+};
+
+static constexpr AccentChoice ACCENT_CHOICES[] = {
+    {"Blue", 0x3584E4u}, {"Purple", 0x9141ACu}, {"Pink", 0xC64692u},
+    {"Red", 0xE01B24u},  {"Orange", 0xE66100u}, {"Green", 0x2EC27Eu},
+};
+static constexpr int ACCENT_CHOICE_COUNT = static_cast<int>(sizeof(ACCENT_CHOICES) / sizeof(ACCENT_CHOICES[0]));
+
+struct WallpaperCard
+{
+    char path[256];
+    char name[256];
+    Surface preview;
+    int preview_w;
+    int preview_h;
+    bool load_tried;
+};
 
 // Menubar command IDs (dispatched through WindowEntry.menu_command_id).
 enum
@@ -99,6 +126,7 @@ struct AboutSnapshot
 struct PreferencesState
 {
     GuiThemeMode theme_mode;
+    uint32_t accent_color;
     uint32_t system_flags;
     int storage_mode;
     bool animations_enabled;
@@ -146,16 +174,19 @@ struct PreferencesApp
 {
     PreferencesState state;
     Rect nav[PREF_SECTION_COUNT];
-    Rect wallpaper_rect;
     int nav_hover;
+    WidgetSidebarSplitter sidebar;
     WidgetSegment theme;
     WidgetSegment storage;
-    WidgetField wallpaper;
-    WidgetButton apply;
-    WidgetButton def;
+    WallpaperCard wallpapers[WALLPAPER_CARD_MAX];
+    Rect wallpaper_card_rects[WALLPAPER_CARD_MAX];
+    int wallpaper_count;
+    WidgetRegions wallpaper_regions;
+    Rect accent_rects[ACCENT_CHOICE_COUNT];
+    WidgetRegions accent_regions;
     WidgetButton renew;
     WidgetToggle animations;
-    WidgetToggle transparency;
+    WidgetSlider transparency;
     WidgetToggle grid;
     WidgetToggle seconds;
     WidgetToggle terminal;
@@ -374,8 +405,8 @@ static void about_collect_snapshot(AboutSnapshot *snapshot)
 }
 
 // --- Section metrics ---------------------------------------------------------
-// The detail pane is laid out as libadwaita-style boxed groups: a continuous
-// rounded card per group, rows separated by inset hairlines. These helpers
+// The detail pane is laid out as boxed groups: a continuous rounded card per
+// group, with rows separated by inset hairlines. These helpers
 // compute row/group heights so content sizing and drawing stay in agreement.
 
 static inline int pref_boxed_row_h(void)
@@ -434,6 +465,62 @@ static Rect pref_group_next(PrefGroup *g, int row_h)
     return r;
 }
 
+static void wallpaper_cards_reset_previews(PreferencesApp *st)
+{
+    for (int i = 0; i < st->wallpaper_count; i++) {
+        gui_destroy_surface(&st->wallpapers[i].preview);
+        st->wallpapers[i].preview_w = 0;
+        st->wallpapers[i].preview_h = 0;
+        st->wallpapers[i].load_tried = false;
+    }
+}
+
+static bool wallpaper_card_add(PreferencesApp *st, const char *path, const char *name)
+{
+    if (st->wallpaper_count >= WALLPAPER_CARD_MAX)
+        return false;
+    WallpaperCard &card = st->wallpapers[st->wallpaper_count];
+    card = {};
+    strlcpy(card.path, path, sizeof(card.path));
+    strlcpy(card.name, name, sizeof(card.name));
+    st->wallpaper_count++;
+    return true;
+}
+
+static void wallpaper_cards_load_catalog(PreferencesApp *st)
+{
+    wallpaper_cards_reset_previews(st);
+    st->wallpaper_count = 0;
+    wallpaper_card_add(st, wallpaper_default_path_for_theme(st->state.theme_mode), "Default");
+
+    Dir dir;
+    if (!dir_open(&dir, USER_WALLPAPER_DIRECTORY))
+        return;
+    while (st->wallpaper_count < WALLPAPER_CARD_MAX && dir_next(&dir)) {
+        if (dir.is_dir || !gui_wallpaper_name_supported(dir.name))
+            continue;
+        char path[256];
+        int n = snprintf(path, sizeof(path), "%s/%s", USER_WALLPAPER_DIRECTORY, dir.name);
+        if (n <= 0 || static_cast<size_t>(n) >= sizeof(path))
+            continue;
+        struct stat file_stat = {};
+        if (stat(path, &file_stat) != 0 || S_ISDIR(file_stat.st_mode))
+            continue;
+        if (!wallpaper_card_add(st, path, dir.name))
+            break;
+
+        // Keep Default first and user choices in deterministic filename order.
+        int index = st->wallpaper_count - 1;
+        while (index > 1 && strcmp(st->wallpapers[index].name, st->wallpapers[index - 1].name) < 0) {
+            WallpaperCard tmp = st->wallpapers[index];
+            st->wallpapers[index] = st->wallpapers[index - 1];
+            st->wallpapers[index - 1] = tmp;
+            index--;
+        }
+    }
+    dir_close(&dir);
+}
+
 // Label/value metric row for boxed groups (label left, value right-aligned).
 static void pref_kv_row(Surface *win, const Rect *r, const char *label, const char *value)
 {
@@ -488,6 +575,7 @@ static void load_preferences_state(PreferencesState *state, Registry *registry)
         return;
     memset(state, 0, sizeof(*state));
     state->theme_mode = GUI_THEME_DARK;
+    state->accent_color = GUI_ACCENT_DEFAULT;
     state->system_flags = SYSTEM_FLAG_SHOW_DESKTOP_GRID;
     state->storage_mode = STORAGE_MODE_READ_ONLY;
     state->animations_enabled = true;
@@ -517,6 +605,12 @@ static void load_preferences_state(PreferencesState *state, Registry *registry)
         char value[64];
         if (cfg_line_value(config, "theme", value, sizeof(value))) {
             state->theme_mode = (strcmp(value, "light") == 0) ? GUI_THEME_LIGHT : GUI_THEME_DARK;
+        }
+        if (cfg_line_value(config, "accent_color", value, sizeof(value))) {
+            char *end = nullptr;
+            const unsigned long accent = strtoul(value, &end, 0);
+            if (end != value && end && *end == '\0' && accent <= 0xFFFFFFul)
+                state->accent_color = static_cast<uint32_t>(accent);
         }
         if (cfg_line_value(config, "show_desktop_grid", value, sizeof(value))) {
             if (cfg_value_enabled(value, (state->system_flags & SYSTEM_FLAG_SHOW_DESKTOP_GRID) != 0))
@@ -624,6 +718,7 @@ static void load_preferences_state(PreferencesState *state, Registry *registry)
 
     if (registry) {
         state->theme_mode = (registry->theme_mode == GUI_THEME_LIGHT) ? GUI_THEME_LIGHT : GUI_THEME_DARK;
+        state->accent_color = registry->accent_color & 0x00FFFFFFu;
         state->system_flags = registry->system_flags;
         state->animations_enabled = registry->animations_enabled;
         state->transparency_level = registry->transparency_level;
@@ -669,6 +764,7 @@ static bool persist_system_settings(const PreferencesState &state)
     char config[768];
     snprintf(config, sizeof(config),
              "theme=%s\n"
+             "accent_color=0x%06X\n"
              "show_desktop_grid=%d\n"
              "clock_show_seconds=%d\n"
              "launch_terminal_on_boot=%d\n"
@@ -684,7 +780,7 @@ static bool persist_system_settings(const PreferencesState &state)
              "tz_country=%s\n"
              "tz_std_offset=%d\n"
              "tz_rule=%s\n",
-             state.theme_mode == GUI_THEME_LIGHT ? "light" : "dark",
+             state.theme_mode == GUI_THEME_LIGHT ? "light" : "dark", state.accent_color & 0x00FFFFFFu,
              (state.system_flags & SYSTEM_FLAG_SHOW_DESKTOP_GRID) ? 1 : 0,
              (state.system_flags & SYSTEM_FLAG_CLOCK_SHOW_SECONDS) ? 1 : 0,
              (state.system_flags & SYSTEM_FLAG_LAUNCH_TERMINAL_ON_BOOT) ? 1 : 0, state.animations_enabled ? 1 : 0,
@@ -701,6 +797,7 @@ static void publish_system_settings(const PreferencesState &state, Registry *reg
     if (!registry)
         return;
     registry->theme_mode = (uint32_t)state.theme_mode;
+    registry->accent_color = state.accent_color & 0x00FFFFFFu;
     registry->system_flags = state.system_flags;
     registry->animations_enabled = state.animations_enabled;
     registry->transparency_level = state.transparency_level;
@@ -739,8 +836,8 @@ static bool apply_wallpaper(PreferencesState *state, Registry *registry, const c
     const char *requested_path = wallpaper_resolve_path_for_theme(path, state->theme_mode);
     strlcpy(resolved_path, requested_path, sizeof(resolved_path));
     Surface image = {};
-    if (!gui_load_uowp(resolved_path, wallpaper_uowp_variant_for_theme(state->theme_mode), 0, 0, &image)) {
-        snprintf(state->status, sizeof(state->status), "Wallpaper is not a readable UOWP");
+    if (!gui_load_wallpaper(resolved_path, wallpaper_uowp_variant_for_theme(state->theme_mode), 64, 64, 0, &image)) {
+        snprintf(state->status, sizeof(state->status), "Wallpaper is not a readable supported image");
         return false;
     }
     gui_destroy_surface(&image);
@@ -796,7 +893,7 @@ static void datetime_select_city(App *app, PreferencesApp *st, int db_index)
     strlcpy(state->tz_country, c->country, sizeof(state->tz_country));
     state->tz_std_offset = c->std_minutes;
     state->tz_rule = c->rule;
-    // Collapse the search back to the current-selection row, like macOS.
+    // Collapse the search back to the current-selection row.
     state->city_query[0] = '\0';
     widget_field_set(&st->city_field, "");
     st->city_field.focused = false;
@@ -842,18 +939,70 @@ static int pref_heading_h(void)
     return gui_font_line_height(gui_font_title()) + gui_space_2();
 }
 
-static int compute_preferences_content_height(PreferencesState *state)
+struct WallpaperGridMetrics
 {
+    int columns;
+    int gap;
+    int card_w;
+    int card_h;
+    int image_h;
+};
+
+static WallpaperGridMetrics wallpaper_grid_metrics(int content_w)
+{
+    WallpaperGridMetrics m = {};
+    m.columns = content_w >= gui_scaled_metric(460) ? 3 : 2;
+    m.gap = gui_space_1_5();
+    m.card_w = (content_w - m.gap * (m.columns - 1)) / m.columns;
+    m.image_h = m.card_w > 0 ? (m.card_w - gui_space_1()) * 9 / 16 : 0;
+    m.card_h = m.image_h + gui_line_height() + gui_space_2();
+    return m;
+}
+
+static int wallpaper_grid_height(int content_w, int count)
+{
+    if (count <= 0)
+        return 0;
+    const WallpaperGridMetrics m = wallpaper_grid_metrics(content_w);
+    const int rows = (count + m.columns - 1) / m.columns;
+    return rows * m.card_h + (rows - 1) * m.gap;
+}
+
+static void wallpaper_card_load_preview(WallpaperCard &card, int width, int height, GuiThemeMode theme_mode)
+{
+    if (card.load_tried && card.preview_w == width && card.preview_h == height)
+        return;
+    gui_destroy_surface(&card.preview);
+    card.preview_w = width;
+    card.preview_h = height;
+    card.load_tried = true;
+    if (width <= 0 || height <= 0)
+        return;
+
+    Surface full = {};
+    if (!gui_load_wallpaper(card.path, wallpaper_uowp_variant_for_theme(theme_mode), width, height,
+                            WALLPAPER_PREVIEW_MAX_FILE_BYTES, &full))
+        return;
+    card.preview = gui_create_surface(width, height);
+    if (card.preview.buffer)
+        gui_blit_scaled_cover(&card.preview, &full);
+    gui_destroy_surface(&full);
+}
+
+static int compute_preferences_content_height(PreferencesApp *st, int content_w)
+{
+    PreferencesState *state = &st->state;
     int gap = pref_group_gap();
     // The section heading lives in the headerbar band, not the scrolling body.
     int section_h = 0;
     int control_row = pref_control_row_h();
 
     if (state->section == PREF_SECTION_APPEARANCE) {
-        section_h += control_row;                  // theme
-        section_h += gap + control_row;            // wallpaper path + actions
-        section_h += gap + 2 * pref_boxed_row_h(); // motion + transparency
-        section_h += gap + gui_line_height();      // status
+        section_h += control_row;       // theme
+        section_h += gap + control_row; // accent
+        section_h += gap + wallpaper_grid_height(content_w, st->wallpaper_count);
+        section_h += gap + pref_boxed_row_h() + pref_boxed_slider_h(); // motion + Glass
+        section_h += gap + gui_line_height();                          // status
     } else if (state->section == PREF_SECTION_DESKTOP) {
         section_h += 2 * pref_boxed_row_h() + pref_boxed_slider_h();
     } else if (state->section == PREF_SECTION_NETWORK) {
@@ -1072,15 +1221,15 @@ static void draw_preferences(App *app, Surface *win)
     int view_h = layout.outer_h + layout.outer_y + gui_app_outer_padding();
     int pad = gui_app_outer_padding();
 
-    // Fixed split view: a glyph nav rail on the left, the detail pane on the
-    // right. The window min size guarantees both fit, so there is no narrow
-    // fallback layout.
-    int nav_w = gui_scaled_metric(200);
+    // The split handle preserves a useful detail pane while allowing the nav
+    // rail to adapt from compact labels to a wide browser.
+    widget_sidebar_splitter_configure(&st->sidebar, view_w, view_h, gui_scaled_metric(480));
+    int nav_w = st->sidebar.width;
     int detail_x = nav_w;
     int detail_w = view_w - nav_w;
     int content_x = detail_x + pad;
     int content_w = detail_w - pad * 2;
-    int detail_content_h = compute_preferences_content_height(state);
+    int detail_content_h = compute_preferences_content_height(st, content_w);
 
     // Client-side scroll: the shared scroll view clamps the offset against this
     // frame's content and owns the wheel/thumb/track input plus the scrollbar
@@ -1099,7 +1248,8 @@ static void draw_preferences(App *app, Surface *win)
     // spans the full visible height; the detail pane fills the rest. No nested
     // floating panels — structure comes from tone + a hairline divider.
     gui_fill_rect(win, 0, 0, nav_w, view_h, g_gui_style.app_surface);
-    gui_draw_separator_v(win, nav_w - 1, 0, view_h, gui_hairline_color());
+    widget_sidebar_splitter_draw(win, &st->sidebar);
+    gui_window_set_header_input(&st->sidebar.handle, 1);
     // Detail content starts below the headerbar deadzone.
     int detail_y = gui_headerbar_h() + pad;
 
@@ -1126,39 +1276,96 @@ static void draw_preferences(App *app, Surface *win)
         }
         y += control_row + gap;
 
-        int apply_w = gui_scaled_metric(72);
-        int default_w = gui_scaled_metric(92);
         {
             int heights[1] = {control_row};
             PrefGroup g;
             pref_group_begin(win, &g, content_x, y, content_w, heights, 1);
             Rect row = pref_group_next(&g, control_row);
-            int cy = row.y + (row.h - gui_app_control_h()) / 2;
-            int right_edge = row.x + row.w - gui_space_2();
-            st->def.rect = gui_rect_make(right_edge - default_w, cy, default_w, gui_app_control_h());
-            st->apply.rect = gui_rect_make(st->def.rect.x - gui_space_1() - apply_w, cy, apply_w, gui_app_control_h());
-            st->wallpaper_rect =
-                gui_rect_make(row.x + gui_space_2(), cy, st->apply.rect.x - gui_space_1() - (row.x + gui_space_2()),
-                              gui_app_control_h());
-            widget_field_draw(win, &st->wallpaper, st->wallpaper_rect.x, st->wallpaper_rect.y, st->wallpaper_rect.w,
-                              st->wallpaper_rect.h);
+            int text_y = gui_align_text_y(gui_font_default(), row.y, row.h);
+            gui_draw_text_clipped(win, gui_font_default(), row.x + gui_space_2(), text_y, row.w / 2, "Accent",
+                                  g_gui_style.text, 0);
+
+            const int hit_size = gui_scaled_metric(28);
+            const int hit_gap = gui_space_0_5();
+            const int total_w = ACCENT_CHOICE_COUNT * hit_size + (ACCENT_CHOICE_COUNT - 1) * hit_gap;
+            int hit_x = row.x + row.w - gui_space_2() - total_w;
+            const int circle_r = gui_scaled_metric(8);
+            for (int i = 0; i < ACCENT_CHOICE_COUNT; i++, hit_x += hit_size + hit_gap) {
+                st->accent_rects[i] = gui_rect_make(hit_x, row.y, hit_size, row.h);
+                const int cx = hit_x + hit_size / 2;
+                const int cy = row.y + row.h / 2;
+                const bool selected = state->accent_color == ACCENT_CHOICES[i].rgb;
+                if (st->accent_regions.hovered == i)
+                    gui_fill_circle(win, cx, cy, circle_r + gui_scaled_metric(5), gui_hover_wash_color());
+                if (selected) {
+                    gui_draw_circle_stroke(win, cx, cy, circle_r + gui_scaled_metric(4), gui_scaled_metric(2),
+                                           g_gui_style.accent);
+                }
+                gui_fill_circle(win, cx, cy, circle_r, 0xFF000000u | ACCENT_CHOICES[i].rgb);
+                gui_draw_circle_stroke(win, cx, cy, circle_r, 1, gui_hairline_color());
+            }
         }
-        widget_button_draw(win, &st->apply, "Apply", true, false);
-        widget_button_draw(win, &st->def, "Default", false, false);
         y += control_row + gap;
 
+        const WallpaperGridMetrics grid = wallpaper_grid_metrics(content_w);
+        const int inset = gui_space_0_5();
+        memset(st->wallpaper_card_rects, 0, sizeof(st->wallpaper_card_rects));
+        for (int i = 0; i < st->wallpaper_count; i++) {
+            const int col = i % grid.columns;
+            const int row = i / grid.columns;
+            Rect card_rect = gui_rect_make(content_x + col * (grid.card_w + grid.gap),
+                                           y + row * (grid.card_h + grid.gap), grid.card_w, grid.card_h);
+            st->wallpaper_card_rects[i] = card_rect;
+            WallpaperCard &card = st->wallpapers[i];
+            const bool selected = (i == 0 && wallpaper_is_default_family_path(state->wallpaper_path)) ||
+                                  (i > 0 && strcmp(card.path, state->wallpaper_path) == 0);
+            const bool hovered = st->wallpaper_regions.hovered == i;
+            const int radius = gui_radius_card();
+            gui_fill_rounded_rect(win, card_rect.x, card_rect.y, card_rect.w, card_rect.h, radius,
+                                  selected ? g_gui_style.accent_soft : g_gui_style.app_surface);
+            if (hovered && !selected) {
+                gui_fill_rounded_rect(win, card_rect.x, card_rect.y, card_rect.w, card_rect.h, radius,
+                                      gui_hover_wash_color());
+            }
+
+            const int image_x = card_rect.x + inset;
+            const int image_y = card_rect.y + inset;
+            const int image_w = card_rect.w - inset * 2;
+            gui_fill_rect(win, image_x, image_y, image_w, grid.image_h, g_gui_style.app_surface_alt);
+            const bool visible =
+                card_rect.y + card_rect.h > detail_viewport.y && card_rect.y < detail_viewport.y + detail_viewport.h;
+            if (visible)
+                wallpaper_card_load_preview(card, image_w, grid.image_h, state->theme_mode);
+            if (card.preview.buffer) {
+                gui_blit_argb(win, card.preview.buffer, card.preview.width, card.preview.height, image_x, image_y);
+            } else {
+                const int glyph_size = gui_scaled_metric(28);
+                gui_draw_glyph(win, image_x + (image_w - glyph_size) / 2, image_y + (grid.image_h - glyph_size) / 2,
+                               glyph_size, GUI_GLYPH_FILE_IMAGE, g_gui_style.text_muted);
+            }
+
+            const int label_area_y = image_y + grid.image_h;
+            const int label_y = label_area_y + (card_rect.y + card_rect.h - label_area_y - gui_line_height()) / 2;
+            gui_draw_text_clipped(win, gui_font_default(), card_rect.x + gui_space_1(), label_y,
+                                  card_rect.w - gui_space_2(), card.name,
+                                  selected ? g_gui_style.text : g_gui_style.text_dim, 0);
+            gui_draw_rounded_rect(win, card_rect.x, card_rect.y, card_rect.w, card_rect.h, radius,
+                                  selected ? g_gui_style.accent
+                                           : (hovered ? g_gui_style.text_muted : g_gui_style.border));
+        }
+        y += wallpaper_grid_height(content_w, st->wallpaper_count) + gap;
+
         {
-            int heights[2] = {tall, tall};
+            int heights[2] = {tall, pref_boxed_slider_h()};
             PrefGroup g;
             pref_group_begin(win, &g, content_x, y, content_w, heights, 2);
             st->animations.rect = pref_group_next(&g, tall);
             widget_toggle_draw(win, &st->animations, "Motion", "Animate window and system transitions",
                                state->animations_enabled);
-            st->transparency.rect = pref_group_next(&g, tall);
-            widget_toggle_draw(win, &st->transparency, "Transparency", "Use transparent menu bar and Dock surfaces",
-                               state->transparency_level < 255);
+            st->transparency.rect = pref_group_next(&g, pref_boxed_slider_h());
+            widget_slider_draw(win, &st->transparency, "Glass", 255);
         }
-        y += 2 * tall + gap;
+        y += tall + pref_boxed_slider_h() + gap;
 
         gui_draw_string(win, content_x, y, state->status, g_gui_style.text_muted, 0);
     } else if (state->section == PREF_SECTION_DESKTOP) {
@@ -1427,8 +1634,8 @@ static void draw_preferences(App *app, Surface *win)
     }
 
     // Sticky headerbar over the detail pane: an opaque band carrying the active
-    // section title like a macOS toolbar title, so the band is viewport content
-    // instead of dead space. Drawn last so scrolled content slides beneath it.
+    // section title, so the band is viewport content instead of dead space.
+    // Drawn last so scrolled content slides beneath it.
     // The title is not interactive, so the band around it remains draggable.
     {
         int band_x = nav_w;
@@ -1448,7 +1655,7 @@ static void draw_preferences(App *app, Surface *win)
     if (st->help.open) {
         static const char *tips[] = {
             "Pick a section on the left to change its settings",
-            "Theme, volume and toggles apply immediately",
+            "Theme, accent, wallpaper and toggles apply immediately",
             "Date & Time syncs the clock over NTP; search a city to set the zone",
             "Devices lists connected mice and keyboards; toggles freeze a source",
             "Pointer speed and key repeat apply to all input devices",
@@ -1469,17 +1676,21 @@ static void preferences_sync_from_registry(PreferencesApp *st, Registry *registr
     if (!registry)
         return;
     PreferencesState *state = &st->state;
+    const GuiThemeMode previous_theme = state->theme_mode;
     state->theme_mode = (registry->theme_mode == GUI_THEME_LIGHT) ? GUI_THEME_LIGHT : GUI_THEME_DARK;
+    if (state->theme_mode != previous_theme)
+        wallpaper_cards_reset_previews(st);
+    state->accent_color = registry->accent_color & 0x00FFFFFFu;
     state->system_flags = registry->system_flags;
     state->animations_enabled = registry->animations_enabled;
-    state->transparency_level = registry->transparency_level;
+    state->transparency_level = registry->transparency_level > 255 ? 255 : registry->transparency_level;
     state->volume_level = registry->volume_level <= 100 ? registry->volume_level : 100;
+    st->transparency.value = state->transparency_level;
     st->volume.value = state->volume_level;
     st->pointer_speed.value = pointer_mult_to_slider(state->input_pointer_speed);
     st->key_repeat.value = key_repeat_rate_to_slider(state->input_repeat_rate);
     if (registry->wallpaper_active[0])
         strlcpy(state->wallpaper_path, registry->wallpaper_active, sizeof(state->wallpaper_path));
-    widget_field_set(&st->wallpaper, state->wallpaper_path);
 }
 
 static void preferences_settings(App *app)
@@ -1506,7 +1717,7 @@ static void preferences_clear_hover(PreferencesApp *st)
 {
     st->nav_hover = -1;
     widget_toggle_reset(&st->animations);
-    widget_toggle_reset(&st->transparency);
+    widget_slider_reset(&st->transparency);
     widget_toggle_reset(&st->grid);
     widget_toggle_reset(&st->seconds);
     widget_toggle_reset(&st->terminal);
@@ -1517,12 +1728,11 @@ static void preferences_clear_hover(PreferencesApp *st)
     widget_slider_reset(&st->key_repeat);
     widget_segment_reset(&st->theme);
     widget_segment_reset(&st->storage);
-    widget_button_reset(&st->apply);
-    widget_button_reset(&st->def);
+    widget_regions_reset(&st->wallpaper_regions);
+    widget_regions_reset(&st->accent_regions);
     widget_button_reset(&st->sync_now);
     widget_toggle_reset(&st->ntp_toggle);
     widget_regions_reset(&st->city_rows);
-    st->wallpaper.hovered = false;
     st->server_field.hovered = false;
     st->city_field.hovered = false;
 }
@@ -1533,7 +1743,8 @@ static void preferences_invalidate_body(App *app)
 {
     int view_w = app_view_w(app);
     int view_h = app_view_h(app);
-    int nav_w = gui_scaled_metric(200);
+    PreferencesApp *st = (PreferencesApp *)app_user(app);
+    int nav_w = st->sidebar.width;
     int top = gui_headerbar_h();
     int body_w = view_w - nav_w;
     int body_h = view_h - top;
@@ -1550,6 +1761,9 @@ static void preferences_event(App *app, const Event *ev)
     switch (ev->type) {
         case EVT_UNFOCUS:
         case EVT_MOUSE_LEAVE:
+            if (st->sidebar.dragging)
+                app_setting_save_int("preferences_sidebar_width", st->sidebar.width);
+            widget_sidebar_splitter_event(&st->sidebar, ev);
             widget_scroll_view_event(&state->scroll, ev);
             preferences_clear_hover(st);
             app_invalidate_all(app);
@@ -1571,8 +1785,21 @@ static void preferences_event(App *app, const Event *ev)
         }
 
         case EVT_MOUSE_MOVE: {
+            int splitter_rc = widget_sidebar_splitter_event(&st->sidebar, ev);
+            if (splitter_rc & WIDGET_CHANGED)
+                app_invalidate_all(app);
+            if (st->sidebar.dragging)
+                break;
             // Slider drags are global (a drag started in one section continues
             // until release) so they are handled before the section gate.
+            if (st->transparency.dragging) {
+                if (widget_slider_event(&st->transparency, ev, 255) & WIDGET_CHANGED) {
+                    state->transparency_level = st->transparency.value;
+                    publish_system_settings(*state, registry);
+                }
+                app_invalidate_all(app);
+                break;
+            }
             if (st->volume.dragging) {
                 if (widget_slider_event(&st->volume, ev, 100) & WIDGET_CHANGED) {
                     state->volume_level = st->volume.value;
@@ -1624,11 +1851,14 @@ static void preferences_event(App *app, const Event *ev)
             switch (state->section) {
                 case PREF_SECTION_APPEARANCE:
                     changed |= (widget_segment_event(&st->theme, ev, 2, nullptr) & WIDGET_CHANGED) != 0;
-                    changed |= (widget_field_event(&st->wallpaper, st->wallpaper_rect, ev) & WIDGET_CHANGED) != 0;
-                    changed |= (widget_button_event(&st->apply, ev) & WIDGET_CHANGED) != 0;
-                    changed |= (widget_button_event(&st->def, ev) & WIDGET_CHANGED) != 0;
+                    changed |=
+                        (widget_regions_event(&st->accent_regions, st->accent_rects, ACCENT_CHOICE_COUNT, ev, nullptr) &
+                         WIDGET_CHANGED) != 0;
+                    changed |= (widget_regions_event(&st->wallpaper_regions, st->wallpaper_card_rects,
+                                                     st->wallpaper_count, ev, nullptr) &
+                                WIDGET_CHANGED) != 0;
                     changed |= (widget_toggle_event(&st->animations, ev) & WIDGET_CHANGED) != 0;
-                    changed |= (widget_toggle_event(&st->transparency, ev) & WIDGET_CHANGED) != 0;
+                    changed |= (widget_slider_event(&st->transparency, ev, 255) & WIDGET_CHANGED) != 0;
                     break;
                 case PREF_SECTION_DESKTOP:
                     changed |= (widget_toggle_event(&st->grid, ev) & WIDGET_CHANGED) != 0;
@@ -1671,6 +1901,11 @@ static void preferences_event(App *app, const Event *ev)
                     app_invalidate_all(app);
                 break;
             }
+            int splitter_rc = widget_sidebar_splitter_event(&st->sidebar, ev);
+            if (splitter_rc & WIDGET_CHANGED)
+                app_invalidate_all(app);
+            if (st->sidebar.dragging)
+                break;
 
             // Scrollbar thumb grab / track page-jump takes priority over the
             // content; off the scrollbar the widget reports nothing.
@@ -1710,36 +1945,50 @@ static void preferences_event(App *app, const Event *ev)
                     if (widget_segment_event(&st->theme, ev, 2, &seg_index) & WIDGET_CLICKED) {
                         bool wallpaper_tracks_theme = wallpaper_is_default_family_path(state->wallpaper_path);
                         state->theme_mode = (seg_index == 1) ? GUI_THEME_LIGHT : GUI_THEME_DARK;
+                        wallpaper_cards_reset_previews(st);
                         if (wallpaper_tracks_theme) {
                             strlcpy(state->wallpaper_path, wallpaper_default_path_for_theme(state->theme_mode),
                                     sizeof(state->wallpaper_path));
-                            widget_field_set(&st->wallpaper, state->wallpaper_path);
                         }
                         apply_settings(state, registry, "Theme updated", "Theme applied for this session");
                         gui_sync_theme_from_registry();
                         app_invalidate_all(app);
                         break;
                     }
+                    int accent_index = -1;
+                    int accent_rc = widget_regions_event(&st->accent_regions, st->accent_rects, ACCENT_CHOICE_COUNT, ev,
+                                                         &accent_index);
+                    if (accent_rc & WIDGET_CLICKED) {
+                        state->accent_color = ACCENT_CHOICES[accent_index].rgb;
+                        apply_settings(state, registry, "Accent updated", "Accent applied for this session");
+                        gui_sync_theme_from_registry();
+                        app_invalidate_all(app);
+                        break;
+                    }
+                    int wallpaper_index = -1;
+                    int wallpaper_rc = widget_regions_event(&st->wallpaper_regions, st->wallpaper_card_rects,
+                                                            st->wallpaper_count, ev, &wallpaper_index);
+                    if (wallpaper_rc & WIDGET_CLICKED) {
+                        apply_wallpaper(state, registry, st->wallpapers[wallpaper_index].path);
+                        app_invalidate_all(app);
+                        break;
+                    }
+                    if ((accent_rc | wallpaper_rc) & WIDGET_CHANGED)
+                        app_invalidate_all(app);
                     if (widget_toggle_event(&st->animations, ev) & WIDGET_CLICKED) {
                         state->animations_enabled = !state->animations_enabled;
                         apply_settings(state, registry, "Animations updated", "Animations applied for this session");
                         app_invalidate_all(app);
                         break;
                     }
-                    if (widget_toggle_event(&st->transparency, ev) & WIDGET_CLICKED) {
-                        state->transparency_level = (state->transparency_level > 200) ? 180 : 255;
-                        apply_settings(state, registry, "Transparency updated",
-                                       "Transparency applied for this session");
+                    int glass_rc = widget_slider_event(&st->transparency, ev, 255);
+                    if (glass_rc & WIDGET_CHANGED) {
+                        state->transparency_level = st->transparency.value;
+                        publish_system_settings(*state, registry);
                         app_invalidate_all(app);
-                        break;
                     }
-                    // Apply/Default press here; the action fires on mouse-up.
-                    if (widget_button_event(&st->apply, ev) & WIDGET_CHANGED)
-                        app_invalidate_all(app);
-                    if (widget_button_event(&st->def, ev) & WIDGET_CHANGED)
-                        app_invalidate_all(app);
-                    if (widget_field_event(&st->wallpaper, st->wallpaper_rect, ev) & WIDGET_CHANGED)
-                        app_invalidate_all(app);
+                    if (st->transparency.dragging)
+                        break;
                     break;
                 }
                 case PREF_SECTION_DESKTOP: {
@@ -1867,9 +2116,23 @@ static void preferences_event(App *app, const Event *ev)
         case EVT_MOUSE_UP: {
             if (ev->mouse.button != 1)
                 break;
+            if (st->sidebar.dragging) {
+                if (widget_sidebar_splitter_event(&st->sidebar, ev) & WIDGET_CLICKED)
+                    app_setting_save_int("preferences_sidebar_width", st->sidebar.width);
+                app_invalidate_all(app);
+                break;
+            }
             if (state->scroll.dragging_v) {
                 if (widget_scroll_view_event(&state->scroll, ev) & WIDGET_CHANGED)
                     preferences_invalidate_body(app);
+                break;
+            }
+            if (st->transparency.dragging) {
+                if (widget_slider_event(&st->transparency, ev, 255) & WIDGET_CLICKED) {
+                    state->transparency_level = st->transparency.value;
+                    apply_settings(state, registry, "Glass updated", "Glass applied for this session");
+                }
+                app_invalidate_all(app);
                 break;
             }
             if (st->volume.dragging) {
@@ -1893,23 +2156,9 @@ static void preferences_event(App *app, const Event *ev)
                 break;
             }
             // Release-to-apply: the NTP exchange fires on mouse-up so a drag
-            // away cancels it (same semantics as the wallpaper buttons).
+            // away cancels it.
             if (widget_button_event(&st->sync_now, ev) & WIDGET_CLICKED) {
                 datetime_sync_now(app, st);
-                break;
-            }
-            // Release-to-apply: the wallpaper change fires on mouse-up so a
-            // drag away cancels it.
-            if (widget_button_event(&st->apply, ev) & WIDGET_CLICKED) {
-                apply_wallpaper(state, registry, state->wallpaper_path);
-                widget_field_set(&st->wallpaper, state->wallpaper_path);
-                app_invalidate_all(app);
-                break;
-            }
-            if (widget_button_event(&st->def, ev) & WIDGET_CLICKED) {
-                apply_wallpaper(state, registry, wallpaper_default_path_for_theme(state->theme_mode));
-                widget_field_set(&st->wallpaper, state->wallpaper_path);
-                app_invalidate_all(app);
                 break;
             }
             break;
@@ -1921,18 +2170,7 @@ static void preferences_event(App *app, const Event *ev)
                     app_invalidate_all(app);
                 break;
             }
-            // The wallpaper field only exists in the Appearance section; only
-            // dispatch it there so a stale rect cannot grab focus elsewhere.
-            if (state->section == PREF_SECTION_APPEARANCE) {
-                int field_rc = widget_field_event(&st->wallpaper, st->wallpaper_rect, ev);
-                if (field_rc & WIDGET_FIELD_ENTER) {
-                    apply_wallpaper(state, registry, state->wallpaper_path);
-                    widget_field_set(&st->wallpaper, state->wallpaper_path);
-                    app_invalidate_all(app);
-                } else if (field_rc & WIDGET_CHANGED) {
-                    app_invalidate_all(app);
-                }
-            } else if (state->section == PREF_SECTION_DATETIME) {
+            if (state->section == PREF_SECTION_DATETIME) {
                 // City search: typing refilters, Up/Down move the keyboard
                 // selection, Enter picks it (or the first match). The field
                 // widget passes arrow keys through (they are not printable).
@@ -2036,7 +2274,7 @@ static void preferences_init(App *app)
 {
     PreferencesApp *st = (PreferencesApp *)app_user(app);
     preferences_sync_from_registry(st, gui_registry());
-    gui_apply_theme(st->state.theme_mode);
+    gui_sync_theme_from_registry();
 
     // The menubar's "About uniOS" entry launches us with the argument
     // "about", which jumps straight to the About section.
@@ -2050,12 +2288,18 @@ extern "C" int main(int argc, char **argv)
     if (argc > 1)
         g_startup_argument = argv[1];
     st.nav_hover = -1;
+    st.sidebar.width = app_setting_load_int("preferences_sidebar_width", gui_scaled_metric(200));
     load_preferences_state(&st.state, nullptr);
-    widget_field_init(&st.wallpaper, st.state.wallpaper_path, sizeof(st.state.wallpaper_path));
+    wallpaper_cards_load_catalog(&st);
+    widget_regions_reset(&st.wallpaper_regions);
+    st.wallpaper_regions.fire_on_down = true;
+    widget_regions_reset(&st.accent_regions);
+    st.accent_regions.fire_on_down = true;
     widget_field_init(&st.server_field, st.state.ntp_server, sizeof(st.state.ntp_server));
     widget_field_set(&st.server_field, st.state.ntp_server);
     widget_field_init(&st.city_field, st.state.city_query, sizeof(st.state.city_query));
     st.city_rows.fire_on_down = true; // list rows activate on pointer-down
+    st.transparency.value = st.state.transparency_level;
     st.pointer_speed.value = pointer_mult_to_slider(st.state.input_pointer_speed);
     st.key_repeat.value = key_repeat_rate_to_slider(st.state.input_repeat_rate);
     refresh_input_devices(&st.state);

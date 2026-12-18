@@ -156,6 +156,7 @@ struct AppState
     int outline_hovered;
     int outline_first_row;
     WidgetScrollView outline_scroll;
+    WidgetSidebarSplitter sidebar;
 
     int cursor_line;
     int cursor_col;
@@ -2572,7 +2573,8 @@ static void draw_latitude(Surface *win, AppState *state, LatitudeRects *rects)
     // flush with the window frame and spans the full visible height, and the
     // editor column fills the rest. Structure comes from tone + a hairline
     // divider, not from floating inner panels.
-    const int sidebar_w = gui_scaled_metric(160);
+    widget_sidebar_splitter_configure(&state->sidebar, view_w, view_h, gui_scaled_metric(800));
+    const int sidebar_w = state->sidebar.width;
     const int editor_x = sidebar_w;
 
     // Unified headerbar over the editor column: [New][Save][Reload] on the left,
@@ -2647,7 +2649,7 @@ static void draw_latitude(Surface *win, AppState *state, LatitudeRects *rects)
 
     // Publish the interactive headerbar controls so the WM forwards clicks to
     // them instead of treating the band as a window-drag zone.
-    Rect header_input[5];
+    Rect header_input[6];
     int header_input_count = 0;
     header_input[header_input_count++] = rects->new_button;
     header_input[header_input_count++] = rects->save_button;
@@ -2655,6 +2657,7 @@ static void draw_latitude(Surface *win, AppState *state, LatitudeRects *rects)
     header_input[header_input_count++] = rects->search_field;
     if (!gui_rect_is_empty(rects->path_field))
         header_input[header_input_count++] = rects->path_field;
+    header_input[header_input_count++] = state->sidebar.handle;
     gui_window_set_header_input(header_input, header_input_count);
 
     int body_y = header_h;
@@ -2669,7 +2672,6 @@ static void draw_latitude(Surface *win, AppState *state, LatitudeRects *rects)
     // Sidebar surface: flush left, full visible height, split from the editor
     // column by a single hairline — no floating rounded panel.
     gui_fill_rect(win, 0, 0, sidebar_w, view_h, g_gui_style.app_surface);
-    gui_draw_separator_v(win, sidebar_w - 1, 0, view_h, gui_hairline_color());
 
     int sy = rects->sidebar_rect.y + gui_space_1();
     gui_app_draw_section_caption(win, rects->sidebar_rect.x + gui_space_1_5(), sy,
@@ -2898,6 +2900,8 @@ static void draw_latitude(Surface *win, AppState *state, LatitudeRects *rects)
     gui_draw_text_clipped(win, gui_font_default(), right_status_x,
                           gui_align_text_y(gui_font_default(), status_y, status_h), rw, right_status,
                           g_gui_style.text_muted, 0);
+
+    widget_sidebar_splitter_draw(win, &state->sidebar);
 
     if (state->help.open) {
         static const char *tips[] = {
@@ -3600,7 +3604,9 @@ static void latitude_event(App *app, const Event *ev)
         case EVT_MOUSE_LEAVE: {
             widget_scroll_view_event(&state->project_scroll, ev);
             widget_scroll_view_event(&state->outline_scroll, ev);
-            bool changed = state->hovered != HOVER_NONE || state->project_hovered >= 0 || state->outline_hovered >= 0;
+            int splitter_rc = widget_sidebar_splitter_event(&state->sidebar, ev);
+            bool changed = (splitter_rc & WIDGET_CHANGED) || state->hovered != HOVER_NONE ||
+                           state->project_hovered >= 0 || state->outline_hovered >= 0;
             state->hovered = HOVER_NONE;
             state->project_hovered = -1;
             state->outline_hovered = -1;
@@ -3611,6 +3617,11 @@ static void latitude_event(App *app, const Event *ev)
         }
 
         case EVT_MOUSE_MOVE: {
+            int splitter_rc = widget_sidebar_splitter_event(&state->sidebar, ev);
+            if (splitter_rc & WIDGET_CHANGED)
+                app_invalidate_all(state->app);
+            if (state->sidebar.dragging)
+                break;
             if (state->selecting) {
                 drag_editor(state, rects, ev->mouse.x, ev->mouse.y);
                 break;
@@ -3652,6 +3663,13 @@ static void latitude_event(App *app, const Event *ev)
         case EVT_MOUSE_UP: {
             if (ev->mouse.button != 1)
                 break;
+            if (state->sidebar.dragging) {
+                int splitter_rc = widget_sidebar_splitter_event(&state->sidebar, ev);
+                if (splitter_rc & WIDGET_CLICKED)
+                    app_setting_save_int("latitude_sidebar_width", state->sidebar.width);
+                app_invalidate_all(state->app);
+                break;
+            }
             if ((widget_scroll_view_event(&state->project_scroll, ev) |
                  widget_scroll_view_event(&state->outline_scroll, ev)) &
                 WIDGET_CHANGED) {
@@ -3703,6 +3721,11 @@ static void latitude_event(App *app, const Event *ev)
                     app_invalidate_all(state->app);
                 break;
             }
+            int splitter_rc = widget_sidebar_splitter_event(&state->sidebar, ev);
+            if (splitter_rc & WIDGET_CHANGED)
+                app_invalidate_all(state->app);
+            if (state->sidebar.dragging)
+                break;
             // Sidebar scrollbar thumb grab / track page-jump takes priority over
             // row/content clicks; off the scrollbar the widgets report nothing.
             if ((widget_scroll_view_event(&state->project_scroll, ev) |
@@ -3831,6 +3854,7 @@ extern "C" int main()
     state->gutter_enabled = app_setting_load_int("latitude_gutter", 1) != 0;
     state->highlight_enabled = app_setting_load_int("latitude_highlight", 1) != 0;
     state->wrap_enabled = app_setting_load_int("latitude_wrap", 0) != 0;
+    state->sidebar.width = app_setting_load_int("latitude_sidebar_width", gui_scaled_metric(160));
     state->first_seg = 0;
     reset_buffer(buffer, "/Users/root/untitled.txt");
     sync_path_input(state);
