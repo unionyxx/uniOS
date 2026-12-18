@@ -40,6 +40,8 @@ Generated artifacts live in the build directory. Never hand-edit them; they are 
 | `efi.img` | `tools/build_efi_image.py --mode fat` | FAT32 EFI system partition image |
 | `boot.img` | `tools/build_efi_image.py --mode disk` | Raw disk: ESP + writable `UNI_DATA` FAT32 partition |
 | `uniOS.iso` | `tools/create_iso.py` | UEFI-bootable ISO9660 image |
+| `efi-live.img` | `tools/build_efi_image.py --mode fat --rootfs ...` | FAT32 ESP with the complete live root and `/LIVE.ROOT` |
+| `boot-live.img` | Target `boot-live` | Raw USB disk with one persistent, externally readable FAT32 live-root partition |
 | `sysroot/` | `tools/stage_sysroot.py` (target `sysroot`) | Static C11 headers, startup object, libc, compiler tools, and cross-build files |
 | `rootfs/usr/share/music/demo.wav` | `tools/gen_demo_track.py` (target `demo-track`) | Deterministic 10 s 44.1 kHz stereo 16-bit PCM demo chime |
 
@@ -73,7 +75,9 @@ All run targets boot `boot.img` in QEMU unless noted. The QEMU machine is `q35` 
 | `run-usb` | xHCI controller with USB keyboard and mouse |
 | `run-qemu-net` | User-mode networking with an e1000 NIC |
 | `run-qemu-full` | USB devices + network + serial |
-| `run-esp-usb` | Boot `efi.img` from an emulated USB stick |
+| `run-qemu-esp-usb` | Boot `efi.img` from an emulated USB stick |
+| `run-live` | Boot the persistent FAT32 live root from an IDE disk |
+| `run-live-usb` | Boot `boot-live.img` as an emulated USB storage device |
 | `run-smp` / `run-smp4` | 2-core / 4-core boots (default targets are single-core) |
 | `run-audio` | Like `run-serial`, but the AC97 codec runs on the pulseaudio backend so audio is audible; swap the `qemu_audio_pa` driver for `sdl`/`alsa` when the host lacks a pa server |
 

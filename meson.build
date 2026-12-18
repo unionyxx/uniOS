@@ -840,6 +840,22 @@ efi_system_image = custom_target(
   ],
 )
 
+efi_live_image = custom_target(
+  'efi-live-image',
+  input : [build_efi_image, uefi_bootloader, kernel, unifs, rootfs_stamp],
+  output : 'efi-live.img',
+  command : [
+    py,
+    build_efi_image,
+    '--mode', 'fat',
+    '--bootloader', uefi_bootloader,
+    '--kernel', kernel,
+    '--unifs', unifs,
+    '--rootfs', build_root / 'rootfs',
+    '@OUTPUT@',
+  ],
+)
+
 boot_disk = custom_target(
   'boot-disk',
   input : [build_efi_image, efi_system_image],
@@ -851,6 +867,20 @@ boot_disk = custom_target(
     'disk',
     '--efi-image',
     efi_system_image,
+    '@OUTPUT@',
+  ],
+)
+
+boot_live_disk = custom_target(
+  'boot-live-disk',
+  input : [build_efi_image, efi_live_image],
+  output : 'boot-live.img',
+  command : [
+    py,
+    build_efi_image,
+    '--mode', 'disk',
+    '--efi-image', efi_live_image,
+    '--no-data-partition',
     '@OUTPUT@',
   ],
 )
@@ -879,6 +909,9 @@ alias_target('image', boot_disk)
 alias_target('disk-image', boot_disk)
 alias_target('usb-image', boot_disk)
 alias_target('efi-image', efi_system_image)
+alias_target('efi-live', efi_live_image)
+alias_target('boot-live', boot_live_disk)
+alias_target('live-usb-image', boot_live_disk)
 
 qemu = find_program('qemu-system-x86_64', required : false)
 ovmf_code_candidates = [
@@ -943,6 +976,12 @@ if qemu.found() and ovmf_code != '' and fs.exists(ovmf_code)
     smoke_smp8_qemu_timeout = '600'
     smoke_smp8_test_timeout = 630
   endif
+  live_qemu_timeout = smoke_smp4_qemu_timeout
+  live_qemu_test_timeout = smoke_smp4_test_timeout
+  if qemu_kvm
+    live_qemu_timeout = '240'
+    live_qemu_test_timeout = 270
+  endif
 
   qemu_disk_boot_command = [
     '-drive',
@@ -965,6 +1004,16 @@ if qemu.found() and ovmf_code != '' and fs.exists(ovmf_code)
     'file=@0@,format=raw,if=none,id=esp'.format(efi_system_image.full_path()),
     '-device',
     'usb-storage,drive=esp,bootindex=0',
+  ]
+  qemu_live_disk_boot_command = [
+    '-drive',
+    'file=@0@,format=raw,if=ide,index=0'.format(boot_live_disk.full_path()),
+  ]
+  qemu_live_usb_boot_command = [
+    '-drive',
+    'file=@0@,format=raw,if=none,id=liveusb'.format(boot_live_disk.full_path()),
+    '-device',
+    'usb-storage,drive=liveusb,bootindex=0',
   ]
   qemu_usb_devices = [
     '-device',
@@ -1086,6 +1135,19 @@ if qemu.found() and ovmf_code != '' and fs.exists(ovmf_code)
   run_target('run-usb', depends : [boot_disk], command : qemu_base_command + qemu_audio_silent + qemu_usb_devices + qemu_usb_boot_command)
   run_target('run-usb-serial', depends : [boot_disk], command : qemu_base_command + qemu_audio_silent + qemu_usb_devices + qemu_usb_boot_command + qemu_serial_stdio)
   run_target('run-usb-headless', depends : [boot_disk], command : qemu_base_command + qemu_audio_silent + qemu_usb_devices + qemu_usb_boot_command + qemu_headless)
+
+  run_target('run-live', depends : [boot_live_disk],
+             command : qemu_base_command + qemu_audio_silent + qemu_net_devices + qemu_live_disk_boot_command)
+  run_target('run-live-serial', depends : [boot_live_disk],
+             command : qemu_base_command + qemu_audio_silent + qemu_net_devices + qemu_live_disk_boot_command + qemu_serial_stdio)
+  run_target('run-live-headless', depends : [boot_live_disk],
+             command : qemu_base_command + qemu_audio_silent + qemu_live_disk_boot_command + qemu_headless)
+  run_target('run-live-usb', depends : [boot_live_disk],
+             command : qemu_base_command + qemu_audio_silent + qemu_usb_devices + qemu_live_usb_boot_command)
+  run_target('run-live-usb-serial', depends : [boot_live_disk],
+             command : qemu_base_command + qemu_audio_silent + qemu_usb_devices + qemu_live_usb_boot_command + qemu_serial_stdio)
+  run_target('run-live-usb-headless', depends : [boot_live_disk],
+             command : qemu_base_command + qemu_audio_silent + qemu_usb_devices + qemu_live_usb_boot_command + qemu_headless)
 
   run_target('run-smp', depends : [boot_disk], command : qemu_base_command + qemu_audio_silent + qemu_smp2 + qemu_disk_boot_command)
   run_target('run-smp-serial', depends : [boot_disk], command : qemu_base_command + qemu_audio_silent + qemu_smp2 + qemu_disk_boot_command + qemu_serial_stdio)
@@ -1336,6 +1398,72 @@ if qemu.found() and ovmf_code != '' and fs.exists(ovmf_code)
     suite : 'smoke-smp',
     timeout : smoke_smp_test_timeout,
   )
+
+  qemu_live_success_args = qemu_smoke_success_args
+  qemu_live_fail_args = qemu_smoke_fail_args
+  if build_is_debug
+    qemu_live_success_args += ['--success', 'live FAT32 root mounted from', '--success', 'live=PASS']
+    qemu_live_fail_args += ['--fail', 'live=FAIL']
+  endif
+  test(
+    'qemu-smoke-live',
+    py,
+    args : [
+      qemu_smoke,
+      '--timeout', live_qemu_timeout,
+    ] + qemu_live_success_args + qemu_live_fail_args + [
+      '--',
+    ] + qemu_base_command + qemu_usb_devices + qemu_live_usb_boot_command + qemu_headless + qemu_no_reboot + qemu_test_hermetic,
+    depends : [boot_live_disk],
+    suite : 'smoke-live',
+    is_parallel : false,
+    timeout : live_qemu_test_timeout,
+  )
+
+  if build_is_debug
+    test(
+      'qemu-smoke-live-persistence',
+      py,
+      args : [
+        files('tools/qemu_live_persistence.py'),
+        '--image', boot_live_disk,
+        '--work-image', build_root / 'live-persistence.img',
+        '--qemu-smoke', qemu_smoke,
+        '--etc-passwd', build_root / 'rootfs/etc/passwd',
+        '--timeout', live_qemu_timeout,
+        '--',
+      ] + qemu_base_command + qemu_usb_devices + [
+        '-drive', 'file={image},format=raw,if=none,id=liveusb',
+        '-device', 'usb-storage,drive=liveusb,bootindex=0',
+      ] + qemu_headless + qemu_no_reboot,
+      depends : [boot_live_disk],
+      suite : 'smoke-live',
+      is_parallel : false,
+      timeout : 2 * live_qemu_test_timeout,
+    )
+
+    test(
+      'qemu-smoke-live-invalid-marker',
+      py,
+      args : [
+        files('tools/qemu_live_persistence.py'),
+        '--image', boot_live_disk,
+        '--work-image', build_root / 'live-invalid-marker.img',
+        '--qemu-smoke', qemu_smoke,
+        '--etc-passwd', build_root / 'rootfs/etc/passwd',
+        '--reject-trailing-marker',
+        '--timeout', live_qemu_timeout,
+        '--',
+      ] + qemu_base_command + qemu_usb_devices + [
+        '-drive', 'file={image},format=raw,if=none,id=liveusb',
+        '-device', 'usb-storage,drive=liveusb,bootindex=0',
+      ] + qemu_headless + qemu_no_reboot + qemu_test_hermetic,
+      depends : [boot_live_disk],
+      suite : 'smoke-live',
+      is_parallel : false,
+      timeout : live_qemu_test_timeout,
+    )
+  endif
 
   # Opt-in audio smoke: meson test -C build/debug --suite smoke-audio
   # Boots with the silent AC97 card attached so the ktest soundstream

@@ -209,6 +209,11 @@ extern "C" int main(int argc, char **argv)
 
 #ifdef DEBUG
     LOG_INFO("init", "desktop shell ready at %llu ms", (unsigned long long)get_ticks());
+    // Let the WM finish cold-loading its assets before debug binaries add more
+    // filesystem traffic. This matters on live USB, where starting every test
+    // alongside the desktop can starve both the WM and network self-test.
+    spawn_process("threadtest", "/bin/threadtest.elf");
+    spawn_process("posixtest", "/bin/posixtest.elf");
 #endif
 
     char config_buf[768];

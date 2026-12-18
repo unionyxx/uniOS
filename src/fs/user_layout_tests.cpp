@@ -52,6 +52,7 @@ KTEST(user_layout_alias_identity_and_single_data_volume)
 {
     Mount *data = find_test_mount("/data");
     Mount *users = find_test_mount("/Users");
+    Mount *root = find_test_mount("/");
     VolumeInfo volumes[16];
     const int count = volume_list(volumes, 16);
     KTEST_EXPECT(count >= 0);
@@ -79,10 +80,11 @@ KTEST(user_layout_alias_identity_and_single_data_volume)
         }
     }
 
+    const bool shared_live_root = data && root && data_source && kstring::strcmp(root->source, data_source) == 0;
     KTEST_EXPECT_EQ(system_data_count, data ? 1 : 0);
     KTEST_EXPECT_EQ(users_alias_count, 0);
     KTEST_EXPECT_EQ(legacy_vol_count, 0);
-    KTEST_EXPECT_EQ(matching_source_count, data ? 1 : 0);
+    KTEST_EXPECT_EQ(matching_source_count, data ? (shared_live_root ? 2 : 1) : 0);
 
     if (!data) {
         KTEST_EXPECT(users == nullptr);

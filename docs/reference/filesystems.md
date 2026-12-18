@@ -1,6 +1,6 @@
 # Filesystems
 
-uniOS mounts boot content from `unifs.img` at `/` and persistent data from a FAT32 volume at `/data`. The user-facing home is `/Users/root`, and removable volumes mount under `/Volumes`. A dynamic read-only procfs mounts at `/proc`; its process and kernel-state files are documented under [VFS — procfs](vfs.md#procfs).
+Standard images mount boot content from `unifs.img` at `/` and persistent data from a FAT32 volume at `/data`. A marked live image instead mounts its FAT32 system tree at `/`. The user-facing home is `/Users/root`, and removable volumes mount under `/Volumes`. A dynamic read-only procfs mounts at `/proc`; its process and kernel-state files are documented under [VFS — procfs](vfs.md#procfs).
 
 ## uniFS — System Root
 
@@ -25,15 +25,15 @@ The boot image is never written. Writes are shadowed into a volatile RAM overlay
 
 Nothing in the overlay survives reboot. Persistent settings belong on `/data`; persistent user files belong under `/Users/root`, which is backed by `/data/Users/root` when a data volume is present.
 
-## FAT32 — Persistent Data
+## FAT32 — Persistent Data and Live Root
 
 `src/fs/fat32/fat32.cpp` implements FAT32 with long filenames:
 
 - Boot sector parsing accepts 512 or 4096-byte sectors, power-of-two cluster sizes up to 128 sectors, and validates all geometry in 64-bit arithmetic so crafted values cannot wrap.
 - FSInfo is validated by its three signatures and provides the free-cluster count and next-free-cluster hint; allocation starts at the hint and wraps, frees update it, and the in-memory state is marked dirty. The FSInfo sector itself is rewritten lazily by the filesystem sync op (`vfs_sync()`), not on every allocation/free.
-- A per-filesystem spinlock serializes every FAT/directory mutation and the read-modify-write walks behind it.
+- A per-filesystem sleeping mutex serializes every FAT/directory mutation and the read-modify-write walks behind it. Device I/O can block while the mutex is held, so contenders sleep instead of spinning with preemption disabled.
 - All cluster-chain walks (lookup, readdir, read, free) are bounded by the cluster count, so cyclic chains on corrupt media terminate. Ordinary walks treat out-of-range entries as EOF; truncate instead validates the complete chain and rejects cycles, free/reserved/out-of-range links, and chains that end before the old EOF without changing the file. Each vnode keeps a read cursor under the filesystem lock, so a forward positioned read continues near the previous cluster instead of walking from the first cluster on every demand fault. Writes and truncation invalidate that cursor; backward reads restart from the file's first cluster. A write-through cache holds the active FAT sector, so consecutive entry lookups do not reread the same sector or allocate a temporary buffer for each one. FAT writes are still committed to every FAT copy immediately; a failed write invalidates the cache so the next lookup reloads from disk.
-- Timestamps: every directory entry carries the creation, write and access times stored on disk, written in UTC. Creation stamps all three; writes and truncation mark the modification time for storing on close or sync. FAT keeps modification time with two-second resolution and access time as a date, so an access time is the midnight of that day.
+- Timestamps: every directory entry carries the creation, write and access times stored on disk, written in UTC. Creation stamps all three; writes and truncation mark the modification time for storing on close or sync. FAT keeps modification time with two-second resolution and access time as a date, so an access time is the midnight of that day. Explicit time changes flush older dirty data first, preventing close-time writeback from replacing the selected timestamp.
 - Attributes: `chmod`/`fchmod` stores the read-only attribute and accepts exactly the two modes the driver reports, `0555` and `0755`; anything else is refused with `EPERM`. `mkdir` applies the same rule before creating the directory. `utimensat`/`futimens` writes the entry's write and access fields, reporting them as stored, and a negative time becomes the epoch. The root directory has no entry to store into and is refused. `chown` only confirms the single root owner.
 - Capacity: `statfs` uses the cluster size as its block size and returns the total data-cluster count and current free-cluster count under the filesystem lock. There is no reserved-block subtraction and no inode-count estimate.
 - Links: reserved attribute `0x40` marks hard-linked regular files and `0x80` marks symlinks. Hard links share a real cluster chain and synchronize first cluster, size and timestamps; only the last unlink frees it. Empty files receive a zeroed cluster at link creation so their identity is nonzero. Symlinks store target text in a real file. Alias discovery is a bounded directory-tree scan with cycle detection; ordinary files do not pay that cost.
@@ -41,9 +41,17 @@ Nothing in the overlay survives reboot. Persistent settings belong on `/data`; p
 - Writes bypass read-modify-write for aligned full sectors and coalesce physically contiguous cluster runs into one multi-sector transfer; only head/tail partial sectors take a read-modify-write. Clusters are allocated as needed. All file I/O flows through the VFS page cache.
 - Truncate accepts every size representable by the FAT32 directory entry (`0` through `UINT32_MAX`). Growth zeroes the extension in existing slack and in newly allocated clusters, including unallocated files and gaps created by sparse writes. Shrink frees whole trailing clusters, preserves data before a partial final EOF, and zeroes the rest of that retained cluster so later regrowth cannot expose old bytes. Size-to-zero also clears the directory entry's first cluster. New grow chains are prepared before attachment, and failed allocation or data/FAT/directory writes are reported with the old visible file state restored when rollback writes succeed. End-of-file writes always persist the directory size, including page-cache writeback where the cache has already updated the vnode size before calling the filesystem.
 
+## FAT32 Live Root
+
+Before initializing UNIFS, the kernel scans eligible FAT32 partitions and then superfloppy volumes. A candidate must contain a regular `/LIVE.ROOT` with the exact `uniOS live root v1` signature and an executable regular `/bin/init.elf`. Invalid markers are rejected without mounting the candidate. A valid live root is mounted once and is not replaced by a late over-mount after userspace setup has begun.
+
+The live root's `/data` directory is mounted at `/data` with the storage guard, using a vnode from the same FAT instance rather than initializing the device again. `/Users` then aliases `/data/Users` normally. Root and data volume records can therefore share one source device without sharing independent locks or free-space state. The live device is excluded from both ordinary data discovery and `/Volumes` mounting, including failure paths.
+
+All root writes use FAT32's existing persistent semantics. FAT32 does not retain UNIFS content-derived execute rules, general Unix owners, or arbitrary mode bits; live mode and timestamp behavior is the FAT behavior described above. See [Boot images](images.md) for image generation and external-OS interoperability.
+
 ## /data Mount Discovery
 
-Labels: the boot ESP is `UNI_OS`; the data volume is `UNI_DATA`. After mounting `/`, the kernel ensures the boot directories and `/data` exist in the RAM overlay, then mounts the persistent volume in three phases, each scanning partitions first and then whole disks:
+Labels: the boot ESP is `UNI_OS`; the standard data volume is `UNI_DATA`. After mounting a UNIFS `/`, the kernel ensures the boot directories and `/data` exist in the RAM overlay, then mounts the persistent volume in three phases, each scanning partitions first and then whole disks. A live root instead uses the alias protocol described above and does not run this discovery on its own device:
 
 1. **Phase 0**: FAT32 volume labeled exactly `UNI_DATA`.
 2. **Phase 1**: any FAT32 volume except the boot label `UNI_OS`.
@@ -92,4 +100,4 @@ Configuration writes use a temporary file and a previous-generation backup rathe
 
 ## User Database
 
-`/etc/passwd` and `/etc/group` are ordinary files of the boot image, read by libc for `getpwnam` and the other account lookups. They hold one root account with a password marker of `*`, and `/etc/shadow` is empty, so nothing in them is a secret. A change made at runtime goes to the RAM overlay like any other write to `/` and is not persisted. See [Processes](processes.md#uid-model-and-privilege-boundary).
+`/etc/passwd` and `/etc/group` are ordinary files of the boot image, read by libc for `getpwnam` and the other account lookups. They hold one root account with a password marker of `*`, and `/etc/shadow` is empty, so nothing in them is a secret. On a standard boot, a runtime change goes to the RAM overlay and is not persisted. On a FAT32 live root it is an ordinary persistent FAT write, subject to that filesystem's metadata limits. See [Processes](processes.md#uid-model-and-privilege-boundary).

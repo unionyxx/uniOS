@@ -87,16 +87,19 @@ meson compile -C build/debug analyze   # clang-tidy
 ## Boot images
 
 - **`boot.img`** — raw disk image with an EFI system partition and a writable `UNI_DATA` FAT32 partition. Recommended for most uses.
-- **`uniOS.iso`** — UEFI-bootable ISO9660 image for CD/DVD or VM ISO boot testing.
+- **`uniOS.iso`**: UEFI-bootable ISO9660 image for CD/DVD or VM ISO boot testing.
+- **`boot-live.img`**: raw USB image whose FAT32 partition contains the complete persistent live root as ordinary files, plus `/LIVE.ROOT` and the Meridian boot payloads.
 
-Both images use the same Meridian loader and kernel. The ISO media is read-only, but uniOS discovers and mounts any accessible `UNI_DATA` partition for persistent storage.
+Build the live image with `meson compile -C build/debug boot-live` and run it with `run-live` or `run-live-usb`. On a live boot, `/data` aliases the live root's data directory and `/Users` retains its usual `/data/Users` alias. Other operating systems can mount the partition through their normal FAT32 support. Standard images keep the UNIFS root and existing `UNI_DATA` behavior.
+
+All images use the same Meridian loader and kernel. The ISO media is read-only, but uniOS discovers and mounts any accessible `UNI_DATA` partition for persistent storage.
 
 > [!CAUTION]
-> Writing `boot.img` to a USB drive overwrites the entire drive. Double-check the target device before flashing.
+> Writing `boot.img` or `boot-live.img` to a USB drive overwrites the entire drive. Double-check the target device before flashing.
 
 ## Runtime
 
-Persistent state lives on the FAT32 `UNI_DATA` volume mounted at `/data`. After that mount succeeds, the kernel creates `/data/Users` if needed and mounts the same directory vnode at `/Users`, also storage-guarded. The canonical home is `/Users/root`, backed by `/data/Users/root`, with Desktop, Documents, Downloads, Library, Movies, Music, Pictures, and Public folders. Without a data volume, the same home and folders exist only in the volatile boot overlay; a late data mount replaces that view with the persistent alias and seeds the folders there.
+Persistent state lives on the FAT32 `UNI_DATA` volume mounted at `/data`. After that mount succeeds, the kernel creates `/data/Users` if needed and mounts the same directory vnode at `/Users`, also storage-guarded. The canonical home is `/Users/root`, backed by `/data/Users/root`, with Desktop, Documents, Downloads, Library, Movies, Music, Pictures, and Public folders. Without a data volume, the same home and folders exist only in the volatile boot overlay; a late data mount replaces that view with the persistent alias and seeds the folders there. A marked live image instead uses its writable FAT32 root and stores `/data` and `/Users` on that same partition.
 
 | Path | Purpose |
 | --- | --- |

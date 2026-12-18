@@ -69,6 +69,12 @@
 #define SELF_PATH "/bin/threadtest.elf"
 #define EXEC_MARKER "UNIOS-exec-check"
 
+static int64_t filesystem_type(const char *path)
+{
+    struct statfs info;
+    return statfs(path, &info) == 0 ? info.f_type : 0;
+}
+
 /* The kernel net self-test's HTTP server on the slirp host. */
 #define NET_TEST_HOST "10.0.2.2"
 #define NET_TEST_PORT 8931
@@ -1072,8 +1078,12 @@ static bool scenario_proc_globals(void)
     }
 
     char mounts[4096];
+    const int64_t root_type = filesystem_type("/");
+    const char *const root_mount = root_type == STATFS_UNIFS_MAGIC ? " / unifs "
+                                   : root_type == STATFS_FAT_MAGIC ? " / fat32 "
+                                                                   : NULL;
     if (!proc_read_text("/proc/mounts", mounts, sizeof(mounts)) || strstr(mounts, " /proc procfs ") == NULL ||
-        strstr(mounts, " / unifs ") == NULL || strstr(mounts, " /dev devfs ") == NULL) {
+        strstr(mounts, " /dev devfs ") == NULL || !root_mount || strstr(mounts, root_mount) == NULL) {
         LOG_ERROR(LOG_SCOPE, "scenario proc: mounts does not describe mounted filesystems", 0);
         return false;
     }
@@ -1386,12 +1396,11 @@ static int exec_image_check(int argc, char **argv)
     if (seed == 0)
         return 14;
 
-    /* Process group and session: inherited from the parent through fork and
-     * exec. The parent is the group leader, so signal 0 reaches it by pid,
-     * by group and through the caller's own group. */
+    /* Process group and session are inherited through fork and exec. Compare
+     * them with the actual parent rather than assuming its numeric group id. */
     pid_t parent = getppid();
     pid_t pgrp = getpgrp();
-    if (pgrp <= 0 || pgrp != parent || getpgid(0) != pgrp || getpgid(parent) != pgrp || getsid(0) != pgrp)
+    if (parent <= 0 || pgrp <= 0 || getpgid(0) != pgrp || getpgid(parent) != pgrp || getsid(0) != getsid(parent))
         return 16;
     errno = 0;
     if (kill(0, 0) != 0 || killpg(pgrp, 0) != 0 || kill(parent, 0) != 0)
@@ -1457,6 +1466,12 @@ static bool exec_error_matches(const char *path, int expected)
 
 static bool scenario_exec(void)
 {
+    const int64_t root_type = filesystem_type("/");
+    if (root_type != STATFS_UNIFS_MAGIC && root_type != STATFS_FAT_MAGIC) {
+        LOG_ERROR(LOG_SCOPE, "scenario exec: could not identify the root filesystem", 0);
+        return false;
+    }
+
     /* A failed exec leaves the caller running with errno set. */
     char *args[] = {(char *)"threadtest", NULL};
     errno = 0;
@@ -1469,10 +1484,11 @@ static bool scenario_exec(void)
         LOG_ERROR(LOG_SCOPE, "scenario exec: directory not refused, errno %d", errno);
         return false;
     }
-    // A file that is not a program carries no execute permission, so it is
-    // refused before its format is examined, even for root.
+    // UNIFS refuses a data file before examining its format. FAT regular
+    // files are executable, so the malformed contents are rejected instead.
+    const int data_file_error = root_type == STATFS_UNIFS_MAGIC ? EACCES : ENOEXEC;
     errno = 0;
-    if (execv("/etc/system.conf", args) != -1 || errno != EACCES) {
+    if (execv("/etc/system.conf", args) != -1 || errno != data_file_error) {
         LOG_ERROR(LOG_SCOPE, "scenario exec: a data file was executable, errno %d", errno);
         return false;
     }
@@ -1509,10 +1525,7 @@ static bool scenario_exec(void)
                   coreutil_write_fixture("/exec-nested-b", "#!/bin/uosh\necho nested:$0\n") &&
                   coreutil_check("shebang nested", (char *const[]){"/exec-nested-a", NULL}, 0,
                                  "nested:/exec-nested-b\n", "", NULL);
-    struct stat root_fs;
-    struct stat data_fs;
-    const bool fat_scripts =
-        stat("/", &root_fs) == 0 && stat("/data", &data_fs) == 0 && root_fs.st_dev != data_fs.st_dev;
+    const bool fat_scripts = filesystem_type("/data") == STATFS_FAT_MAGIC;
     if (fat_scripts) {
         scripts_ok &= coreutil_write_fixture("/data/exec-fat-script", "#!/bin/uosh\necho fat:$0\n") &&
                       coreutil_check("shebang FAT", (char *const[]){"/data/exec-fat-script", NULL}, 0,
@@ -1532,7 +1545,7 @@ static bool scenario_exec(void)
     scripts_ok &= coreutil_write_fixture("/exec-missing-interpreter", "#!/no/such/interpreter\n") &&
                   exec_error_matches("/exec-missing-interpreter", ENOENT);
     scripts_ok &= coreutil_write_fixture("/exec-denied-interpreter", "#!/etc/passwd\n") &&
-                  exec_error_matches("/exec-denied-interpreter", EACCES);
+                  exec_error_matches("/exec-denied-interpreter", data_file_error);
     if (fat_scripts) {
         scripts_ok &=
             coreutil_write_fixture("/data/exec-text", "plain text\n") && exec_error_matches("/data/exec-text", ENOEXEC);
@@ -1726,6 +1739,85 @@ static bool zlib_file_matches(const char *path, const void *expected, size_t exp
         ok = false;
     return ok && offset == expected_size;
 }
+
+#ifdef DEBUG
+static const char live_persistence_payload[] = "uniOS live persistence v1\n";
+static const char live_persistence_root[] = "/live-persist.txt";
+static const char live_persistence_data[] = "/data/Users/root/live-persist.txt";
+static const char live_persistence_alias[] = "/Users/root/live-persist.txt";
+
+static bool live_persistence_create_file(const char *path)
+{
+    const int fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0755);
+    if (fd < 0)
+        return false;
+    bool ok = zlib_write_all(fd, live_persistence_payload, sizeof(live_persistence_payload) - 1);
+    if (close(fd) != 0)
+        ok = false;
+    return ok;
+}
+
+static bool live_persistence_alias_matches(void)
+{
+    struct stat direct;
+    struct stat alias;
+    return stat(live_persistence_data, &direct) == 0 && stat(live_persistence_alias, &alias) == 0 &&
+           direct.st_dev == alias.st_dev && direct.st_ino == alias.st_ino &&
+           zlib_file_matches(live_persistence_alias, live_persistence_payload, sizeof(live_persistence_payload) - 1);
+}
+
+static bool scenario_live_persistence(bool *active)
+{
+    *active = false;
+    struct stat marker;
+    if (stat("/LIVE.ROOT", &marker) != 0 || filesystem_type("/") != STATFS_FAT_MAGIC ||
+        filesystem_type("/data") != STATFS_FAT_MAGIC)
+        return true;
+    *active = true;
+
+    bool first_boot = false;
+    bool ok = false;
+    struct stat existing;
+    const int existing_result = stat(live_persistence_root, &existing);
+    if (existing_result != 0 && errno == ENOENT) {
+        first_boot = true;
+        const bool root_created = live_persistence_create_file(live_persistence_root);
+        const bool data_created = live_persistence_create_file(live_persistence_data);
+        const bool root_matches =
+            zlib_file_matches(live_persistence_root, live_persistence_payload, sizeof(live_persistence_payload) - 1);
+        const bool data_matches =
+            zlib_file_matches(live_persistence_data, live_persistence_payload, sizeof(live_persistence_payload) - 1);
+        const bool alias_matches = live_persistence_alias_matches();
+        ok = root_created && data_created && root_matches && data_matches && alias_matches;
+        if (!ok)
+            LOG_ERROR(LOG_SCOPE, "live persistence create: root=%d data=%d root_read=%d data_read=%d alias=%d errno=%d",
+                      root_created, data_created, root_matches, data_matches, alias_matches, errno);
+    } else if (existing_result == 0) {
+        const bool root_matches =
+            zlib_file_matches(live_persistence_root, live_persistence_payload, sizeof(live_persistence_payload) - 1);
+        const bool data_matches =
+            zlib_file_matches(live_persistence_data, live_persistence_payload, sizeof(live_persistence_payload) - 1);
+        const bool alias_matches = live_persistence_alias_matches();
+        const bool root_removed = unlink(live_persistence_root) == 0;
+        const bool data_removed = unlink(live_persistence_data) == 0;
+        ok = root_matches && data_matches && alias_matches && root_removed && data_removed;
+        if (!ok)
+            LOG_ERROR(LOG_SCOPE,
+                      "live persistence verify: root_read=%d data_read=%d alias=%d root_rm=%d data_rm=%d errno=%d",
+                      root_matches, data_matches, alias_matches, root_removed, data_removed, errno);
+    }
+
+    // All helpers close their descriptors, including on failure. Publish a
+    // result only after the close-checked payload and directory changes sync.
+    sync();
+    if (!ok) {
+        LOG_ERROR(LOG_SCOPE, "live persistence: FAIL", 0);
+        return false;
+    }
+    LOG_INFO(LOG_SCOPE, first_boot ? "live persistence: CREATED" : "live persistence: VERIFIED", 0);
+    return true;
+}
+#endif
 
 static bool scenario_zlib(void)
 {
@@ -2176,6 +2268,14 @@ static bool coreutil_mode_is(const char *path, mode_t expected, const char *labe
 
 static bool scenario_coreutils(void)
 {
+    const int64_t root_type = filesystem_type("/");
+    if (root_type != STATFS_UNIFS_MAGIC && root_type != STATFS_FAT_MAGIC) {
+        LOG_ERROR(LOG_SCOPE, "scenario coreutils: could not identify the root filesystem", 0);
+        return false;
+    }
+    const bool root_is_unifs = root_type == STATFS_UNIFS_MAGIC;
+    const bool have_fat_data = filesystem_type("/data") == STATFS_FAT_MAGIC;
+
     static char fixture[] = "/cu-fixture.txt";
     static char utf8[] = "/cu-utf8.txt";
     static char tee_path[] = "/cu-tee.out";
@@ -2213,17 +2313,21 @@ static bool scenario_coreutils(void)
         ok = false;
     }
 
-    // Only programs carry execute bits: a data file is not executable, even
-    // for root.
+    // UNIFS data files have no execute bits. FAT regular files are 0755.
     {
-        struct stat info;
-        if (stat("/etc/passwd", &info) != 0 || (info.st_mode & 0111) != 0 || access("/etc/passwd", X_OK) == 0) {
-            LOG_ERROR(LOG_SCOPE, "scenario coreutils: /etc/passwd is executable (mode %o)", info.st_mode);
+        struct stat info = {0};
+        const bool stat_ok = stat("/etc/passwd", &info) == 0 && S_ISREG(info.st_mode);
+        const bool mode_ok = root_is_unifs ? (info.st_mode & 0111) == 0 : (info.st_mode & 07777) == 0755;
+        const bool execute_ok = access("/etc/passwd", X_OK) == (root_is_unifs ? -1 : 0);
+        if (!stat_ok || !mode_ok || !execute_ok) {
+            LOG_ERROR(LOG_SCOPE, "scenario coreutils: /etc/passwd has the wrong mode or access (mode %o)",
+                      info.st_mode);
             ok = false;
         }
     }
 
     ok &= coreutil_check("cat file", CU_ARGS("/bin/cat", fixture), 0, content, "", NULL);
+    ok &= coreutil_check("cat repeated regular stdin", CU_ARGS("/bin/cat", "-", "-"), 0, content, "", fixture);
     {
         char doubled[128];
         snprintf(doubled, sizeof(doubled), "%s%s", content, content);
@@ -2386,7 +2490,7 @@ static bool scenario_coreutils(void)
     ok &= coreutil_check("test -n", CU_ARGS("/bin/test", "-n", "abc"), 0, "", "", NULL);
     ok &= coreutil_check("test -z nonempty", CU_ARGS("/bin/test", "-z", "abc"), 1, "", "", NULL);
     ok &= coreutil_check("test -z empty", CU_ARGS("/bin/test", "-z", ""), 0, "", "", NULL);
-    ok &= coreutil_check("test -x", CU_ARGS("/bin/test", "-x", "/etc/passwd"), 1, "", "", NULL);
+    ok &= coreutil_check("test -x", CU_ARGS("/bin/test", "-x", "/etc/passwd"), root_is_unifs ? 1 : 0, "", "", NULL);
     ok &= coreutil_check("test -x program", CU_ARGS("/bin/test", "-x", "/bin/cat"), 0, "", "", NULL);
     ok &= coreutil_check("test -h", CU_ARGS("/bin/test", "-h", "/etc/passwd"), 1, "", "", NULL);
     ok &= coreutil_check("test eq", CU_ARGS("/bin/test", "1", "-eq", "1"), 0, "", "", NULL);
@@ -2479,11 +2583,16 @@ static bool scenario_coreutils(void)
                          "usage: ls [-aAdFlSrt] [file ...]\n\nlist directory contents\n", "", NULL);
     ok &= coreutil_check("ls -a", CU_ARGS("/bin/ls", "-a", "/cu-ls"), 0, ".\n..\n.hidden\na\nb\nsub\n", "", NULL);
     ok &= coreutil_check("ls -A", CU_ARGS("/bin/ls", "-A", "/cu-ls"), 0, ".hidden\na\nb\nsub\n", "", NULL);
-    ok &= coreutil_check("ls -F", CU_ARGS("/bin/ls", "-F", "/cu-ls"), 0, "a\nb\nsub/\n", "", NULL);
+    ok &= coreutil_check("ls -F", CU_ARGS("/bin/ls", "-F", "/cu-ls"), 0,
+                         root_is_unifs ? "a\nb\nsub/\n" : "a*\nb*\nsub/\n", "", NULL);
     ok &= coreutil_check("ls -l", CU_ARGS("/bin/ls", "-l", "/cu-ls/a"), 0,
-                         "-rw-r--r-- 1 root root 4 Jan  1  2000 /cu-ls/a\n", "", NULL);
+                         root_is_unifs ? "-rw-r--r-- 1 root root 4 Jan  1  2000 /cu-ls/a\n"
+                                       : "-rwxr-xr-x 1 root root 4 Jan  1  2000 /cu-ls/a\n",
+                         "", NULL);
     ok &= coreutil_check("ls -ld", CU_ARGS("/bin/ls", "-ld", "/cu-ls"), 0,
-                         "drwxr-xr-x 2 root root 0 Jan  1  2000 /cu-ls\n", "", NULL);
+                         root_is_unifs ? "drwxr-xr-x 2 root root 0 Jan  1  2000 /cu-ls\n"
+                                       : "drwxr-xr-x 1 root root 0 Jan  1  2000 /cu-ls\n",
+                         "", NULL);
     ok &= coreutil_check("ls -S", CU_ARGS("/bin/ls", "-S", "/cu-ls"), 0, "b\na\nsub\n", "", NULL);
     ok &= coreutil_check("ls -tr", CU_ARGS("/bin/ls", "-tr", "/cu-ls"), 0, "a\nb\nsub\n", "", NULL);
     ok &= utimensat(AT_FDCWD, "/cu-ls", ls_new_times, 0) == 0 &&
@@ -2528,20 +2637,19 @@ static bool scenario_coreutils(void)
     ok &= coreutil_check("id unknown", CU_ARGS("/bin/id", "cu-no-user"), 1, "", "id: cu-no-user: no such user\n", NULL);
 
     struct statfs root_capacity;
-    if (statfs("/", &root_capacity) != 0 || root_capacity.f_bsize <= 0 || root_capacity.f_blocks != 0) {
-        LOG_ERROR(LOG_SCOPE, "%s", "scenario coreutils: UNIFS statfs capacity is wrong");
+    if (statfs("/", &root_capacity) != 0 || root_capacity.f_bsize <= 0 ||
+        (root_is_unifs ? root_capacity.f_blocks != 0 : root_capacity.f_blocks == 0)) {
+        LOG_ERROR(LOG_SCOPE, "%s", "scenario coreutils: root statfs capacity is wrong");
         ok = false;
     }
-    {
+    if (root_is_unifs) {
         char output[4096];
         size_t output_len = 0;
         char *args[] = {"/bin/df", "/", NULL};
         ok &= run_captured("df root", args[0], args, output, sizeof(output), &output_len) &&
               strstr(output, "unifs") != NULL && strstr(output, "0% /") != NULL;
     }
-    struct stat root_df;
-    struct stat data_df;
-    if (stat("/", &root_df) == 0 && stat("/data", &data_df) == 0 && root_df.st_dev != data_df.st_dev) {
+    if (have_fat_data) {
         struct statfs data_capacity;
         char output[4096];
         size_t output_len = 0;
@@ -2595,45 +2703,53 @@ static bool scenario_coreutils(void)
           stat("/cu-attrs/new", &attr) == 0 && attr.st_size == 0;
     ok &= coreutil_check("touch existing", CU_ARGS("/bin/touch", "/cu-attrs/existing"), 0, "", "", NULL) &&
           zlib_file_matches("/cu-attrs/existing", "keep\n", 5);
-    struct tm epoch_tm = {.tm_year = 100, .tm_mon = 0, .tm_mday = 1, .tm_isdst = -1};
-    const time_t epoch_expected = mktime(&epoch_tm);
-    ok &= coreutil_check("touch -t", CU_ARGS("/bin/touch", "-t", "200001010000.00", "/cu-attrs/timestamp"), 0, "", "",
-                         NULL) &&
-          stat("/cu-attrs/timestamp", &attr) == 0 && attr.st_atime == epoch_expected && attr.st_mtime == epoch_expected;
-    struct tm touch_tm = {
-        .tm_year = 101, .tm_mon = 1, .tm_mday = 3, .tm_hour = 4, .tm_min = 5, .tm_sec = 6, .tm_isdst = -1};
-    const time_t touch_expected = mktime(&touch_tm);
-    ok &= coreutil_check("touch -a", CU_ARGS("/bin/touch", "-a", "-t", "200102030405.06", "/cu-attrs/timestamp"), 0, "",
-                         "", NULL) &&
-          stat("/cu-attrs/timestamp", &attr) == 0 && attr.st_atime == touch_expected && attr.st_mtime == epoch_expected;
-    ok &= coreutil_check("touch -m -r", CU_ARGS("/bin/touch", "-m", "-r", "/cu-attrs/timestamp", "/cu-attrs/existing"),
-                         0, "", "", NULL) &&
-          stat("/cu-attrs/existing", &attr) == 0 && attr.st_mtime == epoch_expected;
+    if (root_is_unifs) {
+        struct tm epoch_tm = {.tm_year = 100, .tm_mon = 0, .tm_mday = 1, .tm_isdst = -1};
+        const time_t epoch_expected = mktime(&epoch_tm);
+        ok &= coreutil_check("touch -t", CU_ARGS("/bin/touch", "-t", "200001010000.00", "/cu-attrs/timestamp"), 0, "",
+                             "", NULL) &&
+              stat("/cu-attrs/timestamp", &attr) == 0 && attr.st_atime == epoch_expected &&
+              attr.st_mtime == epoch_expected;
+        struct tm touch_tm = {
+            .tm_year = 101, .tm_mon = 1, .tm_mday = 3, .tm_hour = 4, .tm_min = 5, .tm_sec = 6, .tm_isdst = -1};
+        const time_t touch_expected = mktime(&touch_tm);
+        ok &= coreutil_check("touch -a", CU_ARGS("/bin/touch", "-a", "-t", "200102030405.06", "/cu-attrs/timestamp"), 0,
+                             "", "", NULL) &&
+              stat("/cu-attrs/timestamp", &attr) == 0 && attr.st_atime == touch_expected &&
+              attr.st_mtime == epoch_expected;
+        ok &= coreutil_check("touch -m -r",
+                             CU_ARGS("/bin/touch", "-m", "-r", "/cu-attrs/timestamp", "/cu-attrs/existing"), 0, "", "",
+                             NULL) &&
+              stat("/cu-attrs/existing", &attr) == 0 && attr.st_mtime == epoch_expected;
+    }
     ok &= coreutil_check("touch -c missing", CU_ARGS("/bin/touch", "-c", "/cu-attrs/missing"), 1, "",
                          "touch: /cu-attrs/missing: No such file or directory\n", NULL);
     ok &= coreutil_check("touch invalid date", CU_ARGS("/bin/touch", "-t", "202302300000", "/cu-attrs/bad"), 2, "",
                          "touch: invalid date format: 202302300000\n", NULL);
-    ok &= coreutil_check("chmod octal", CU_ARGS("/bin/chmod", "0600", "/cu-attrs/mode-dir"), 0, "", "", NULL) &&
-          coreutil_mode_is("/cu-attrs/mode-dir", 0600, "chmod octal");
-    ok &= coreutil_check("chmod u+x", CU_ARGS("/bin/chmod", "u+x", "/cu-attrs/mode-dir"), 0, "", "", NULL) &&
-          coreutil_mode_is("/cu-attrs/mode-dir", 0700, "chmod u+x");
-    ok &= coreutil_check("chmod g+w", CU_ARGS("/bin/chmod", "g+w", "/cu-attrs/mode-dir"), 0, "", "", NULL) &&
-          coreutil_mode_is("/cu-attrs/mode-dir", 0720, "chmod g+w");
-    ok &= coreutil_check("chmod a+r", CU_ARGS("/bin/chmod", "a+r", "/cu-attrs/mode-dir"), 0, "", "", NULL) &&
-          coreutil_mode_is("/cu-attrs/mode-dir", 0764, "chmod a+r");
-    ok &= coreutil_check("chmod u=rw", CU_ARGS("/bin/chmod", "u=rw", "/cu-attrs/mode-dir"), 0, "", "", NULL) &&
-          coreutil_mode_is("/cu-attrs/mode-dir", 0664, "chmod u=rw");
-    ok &= coreutil_check("chmod clear", CU_ARGS("/bin/chmod", "a=", "/cu-attrs/mode-dir"), 0, "", "", NULL) &&
-          coreutil_mode_is("/cu-attrs/mode-dir", 0, "chmod clear");
-    ok &= coreutil_check("chmod restore", CU_ARGS("/bin/chmod", "0644", "/cu-attrs/mode-dir"), 0, "", "", NULL);
-    ok &= coreutil_check("chmod invalid", CU_ARGS("/bin/chmod", "u+rwq", "/cu-attrs/mode-dir"), 2, "",
-                         "chmod: invalid mode: u+rwq\n", NULL) &&
-          coreutil_mode_is("/cu-attrs/mode-dir", 0644, "chmod final mode");
-    ok &= coreutil_check("chmod recursive X", CU_ARGS("/bin/chmod", "-R", "a+X", "/cu-attrs/tree"), 0, "", "", NULL) &&
-          coreutil_mode_is("/cu-attrs/tree/plain", 0644, "chmod plain file");
-    ok &= coreutil_check("chmod content-derived mode", CU_ARGS("/bin/chmod", "-R", "a+x", "/cu-attrs/tree"), 1, "",
-                         "chmod: /cu-attrs/tree/plain: Operation not permitted\n", NULL) &&
-          coreutil_mode_is("/cu-attrs/tree/plain", 0644, "chmod plain file");
+    if (root_is_unifs) {
+        ok &= coreutil_check("chmod octal", CU_ARGS("/bin/chmod", "0600", "/cu-attrs/mode-dir"), 0, "", "", NULL) &&
+              coreutil_mode_is("/cu-attrs/mode-dir", 0600, "chmod octal");
+        ok &= coreutil_check("chmod u+x", CU_ARGS("/bin/chmod", "u+x", "/cu-attrs/mode-dir"), 0, "", "", NULL) &&
+              coreutil_mode_is("/cu-attrs/mode-dir", 0700, "chmod u+x");
+        ok &= coreutil_check("chmod g+w", CU_ARGS("/bin/chmod", "g+w", "/cu-attrs/mode-dir"), 0, "", "", NULL) &&
+              coreutil_mode_is("/cu-attrs/mode-dir", 0720, "chmod g+w");
+        ok &= coreutil_check("chmod a+r", CU_ARGS("/bin/chmod", "a+r", "/cu-attrs/mode-dir"), 0, "", "", NULL) &&
+              coreutil_mode_is("/cu-attrs/mode-dir", 0764, "chmod a+r");
+        ok &= coreutil_check("chmod u=rw", CU_ARGS("/bin/chmod", "u=rw", "/cu-attrs/mode-dir"), 0, "", "", NULL) &&
+              coreutil_mode_is("/cu-attrs/mode-dir", 0664, "chmod u=rw");
+        ok &= coreutil_check("chmod clear", CU_ARGS("/bin/chmod", "a=", "/cu-attrs/mode-dir"), 0, "", "", NULL) &&
+              coreutil_mode_is("/cu-attrs/mode-dir", 0, "chmod clear");
+        ok &= coreutil_check("chmod restore", CU_ARGS("/bin/chmod", "0644", "/cu-attrs/mode-dir"), 0, "", "", NULL);
+        ok &= coreutil_check("chmod invalid", CU_ARGS("/bin/chmod", "u+rwq", "/cu-attrs/mode-dir"), 2, "",
+                             "chmod: invalid mode: u+rwq\n", NULL) &&
+              coreutil_mode_is("/cu-attrs/mode-dir", 0644, "chmod final mode");
+        ok &= coreutil_check("chmod recursive X", CU_ARGS("/bin/chmod", "-R", "a+X", "/cu-attrs/tree"), 0, "", "",
+                             NULL) &&
+              coreutil_mode_is("/cu-attrs/tree/plain", 0644, "chmod plain file");
+        ok &= coreutil_check("chmod content-derived mode", CU_ARGS("/bin/chmod", "-R", "a+x", "/cu-attrs/tree"), 1, "",
+                             "chmod: /cu-attrs/tree/plain: Operation not permitted\n", NULL) &&
+              coreutil_mode_is("/cu-attrs/tree/plain", 0644, "chmod plain file");
+    }
     ok &= coreutil_check("chown root", CU_ARGS("/bin/chown", "root:root", "/cu-attrs/file"), 0, "", "", NULL) &&
           stat("/cu-attrs/file", &attr) == 0 && attr.st_uid == 0 && attr.st_gid == 0;
     ok &= coreutil_check("chown numeric root", CU_ARGS("/bin/chown", "0:0", "/cu-attrs/file"), 0, "", "", NULL);
@@ -2645,7 +2761,7 @@ static bool scenario_coreutils(void)
                          "chown: invalid user: cu-no-user\n", NULL);
     ok &=
         coreutil_check("chown recursive", CU_ARGS("/bin/chown", "-R", "root:root", "/cu-attrs/tree"), 0, "", "", NULL);
-    if (stat("/", &root_df) == 0 && stat("/data", &data_df) == 0 && root_df.st_dev != data_df.st_dev) {
+    if (have_fat_data) {
         ok &= coreutil_write_fixture("/data/cu-attrs-file", "fat\n") &&
               coreutil_check("chmod FAT refused", CU_ARGS("/bin/chmod", "0644", "/data/cu-attrs-file"), 1, "",
                              "chmod: /data/cu-attrs-file: Operation not permitted\n", NULL) &&
@@ -2755,7 +2871,7 @@ static bool scenario_coreutils(void)
     ok &= coreutil_check("rm symlink only", CU_ARGS("/bin/rm", "/cu-links/sym"), 0, "", "", NULL) &&
           zlib_file_matches("/cu-links/hard", content, strlen(content));
 
-    if (stat("/", &root_df) == 0 && stat("/data", &data_df) == 0 && root_df.st_dev != data_df.st_dev) {
+    if (have_fat_data) {
         if (mkdir("/data/cu-links", 0755) != 0 || !coreutil_write_fixture("/data/cu-links/source", "fat-link\n")) {
             LOG_ERROR(LOG_SCOPE, "%s", "scenario coreutils: could not create FAT link fixtures");
             ok = false;
@@ -3086,10 +3202,12 @@ static bool scenario_coreutils(void)
     }
     ok &=
         coreutil_check("mkdir -p existing", CU_ARGS("/bin/mkdir", "-p", "/cu-fileops/tree/sub/deep"), 0, "", "", NULL);
-    ok &= coreutil_check("mkdir -m", CU_ARGS("/bin/mkdir", "-m0700", "/cu-fileops/mode"), 0, "", "", NULL);
-    if (stat("/cu-fileops/mode", &made) != 0 || (made.st_mode & 07777) != 0700) {
-        LOG_ERROR(LOG_SCOPE, "%s", "scenario coreutils: mkdir -m did not store the mode");
-        ok = false;
+    if (root_is_unifs) {
+        ok &= coreutil_check("mkdir -m", CU_ARGS("/bin/mkdir", "-m0700", "/cu-fileops/mode"), 0, "", "", NULL);
+        if (stat("/cu-fileops/mode", &made) != 0 || (made.st_mode & 07777) != 0700) {
+            LOG_ERROR(LOG_SCOPE, "%s", "scenario coreutils: mkdir -m did not store the mode");
+            ok = false;
+        }
     }
     ok &= coreutil_check("mkdir existing file", CU_ARGS("/bin/mkdir", "/cu-fileops/source.txt"), 1, "",
                          "mkdir: /cu-fileops/source.txt: File exists\n", NULL);
@@ -3130,7 +3248,8 @@ static bool scenario_coreutils(void)
     ok &= coreutil_check("cp -p", CU_ARGS("/bin/cp", "-p", "/cu-fileops/source.txt", "/cu-fileops/preserved.txt"), 0,
                          "", "", NULL);
     struct stat preserved;
-    if (stat("/cu-fileops/preserved.txt", &preserved) != 0 || (preserved.st_mode & 07777) != 0644 ||
+    const mode_t preserved_mode = root_is_unifs ? 0644 : 0755;
+    if (stat("/cu-fileops/preserved.txt", &preserved) != 0 || (preserved.st_mode & 07777) != preserved_mode ||
         preserved.st_mtime != 946771200) {
         LOG_ERROR(LOG_SCOPE, "%s", "scenario coreutils: cp -p did not preserve mode and mtime");
         ok = false;
@@ -3192,10 +3311,6 @@ static bool scenario_coreutils(void)
     ok &= access("/cu-fileops/move-dir", F_OK) != 0 && errno == ENOENT &&
           zlib_file_matches("/cu-fileops/moved-dir/sub/data", "directory-move\n", 15);
 
-    struct stat root_filesystem;
-    struct stat data_filesystem;
-    const bool have_fat_data = stat("/", &root_filesystem) == 0 && stat("/data", &data_filesystem) == 0 &&
-                               data_filesystem.st_dev != root_filesystem.st_dev;
     if (have_fat_data) {
         ok &= coreutil_check("mkdir FAT fixtures", CU_ARGS("/bin/mkdir", "-p", "/data/cu-fileops"), 0, "", "", NULL);
         ok &= coreutil_check("mkdir FAT unsupported mode",
@@ -3222,26 +3337,52 @@ static bool scenario_coreutils(void)
         ok &= access("/data/cu-fileops/empty-a", F_OK) != 0 && errno == ENOENT &&
               zlib_file_matches("/data/cu-fileops/empty-b", "", 0);
 
-        ok &= coreutil_write_fixture("/cu-fileops/plain-cross", "cross\n");
-        ok &= coreutil_check("mv unrepresentable cross mode",
-                             CU_ARGS("/bin/mv", "/cu-fileops/plain-cross", "/data/cu-fileops/plain-cross"), 1, "",
-                             "mv: /data/cu-fileops/plain-cross: Operation not permitted\n", NULL);
-        ok &= zlib_file_matches("/cu-fileops/plain-cross", "cross\n", 6) &&
-              access("/data/cu-fileops/plain-cross", F_OK) != 0 && errno == ENOENT;
-        const uint8_t elf_program[] = {0x7f, 'E', 'L', 'F'};
-        ok &= zlib_write_file("/cu-fileops/cross-program", elf_program, sizeof(elf_program)) &&
-              coreutil_check("mv cross filesystem",
-                             CU_ARGS("/bin/mv", "/cu-fileops/cross-program", "/data/cu-fileops/cross-program"), 0, "",
-                             "", NULL);
-        ok &= access("/cu-fileops/cross-program", F_OK) != 0 && errno == ENOENT &&
-              zlib_file_matches("/data/cu-fileops/cross-program", elf_program, sizeof(elf_program));
+        if (root_is_unifs) {
+            ok &= coreutil_write_fixture("/cu-fileops/plain-cross", "cross\n");
+            ok &= coreutil_check("mv unrepresentable cross mode",
+                                 CU_ARGS("/bin/mv", "/cu-fileops/plain-cross", "/data/cu-fileops/plain-cross"), 1, "",
+                                 "mv: /data/cu-fileops/plain-cross: Operation not permitted\n", NULL);
+            ok &= zlib_file_matches("/cu-fileops/plain-cross", "cross\n", 6) &&
+                  access("/data/cu-fileops/plain-cross", F_OK) != 0 && errno == ENOENT;
+            const uint8_t elf_program[] = {0x7f, 'E', 'L', 'F'};
+            ok &= zlib_write_file("/cu-fileops/cross-program", elf_program, sizeof(elf_program)) &&
+                  coreutil_check("mv cross filesystem",
+                                 CU_ARGS("/bin/mv", "/cu-fileops/cross-program", "/data/cu-fileops/cross-program"), 0,
+                                 "", "", NULL);
+            ok &= access("/cu-fileops/cross-program", F_OK) != 0 && errno == ENOENT &&
+                  zlib_file_matches("/data/cu-fileops/cross-program", elf_program, sizeof(elf_program));
+
+            // This branch is a real UNIFS-to-FAT move. A live FAT root and
+            // /data share a filesystem, so they cannot exercise the fallback.
+            static char dangling_source[] = "/cu-fileops/dangling-cross";
+            static char dangling_destination[] = "/data/cu-fileops/dangling-cross";
+            static const char dangling_target[] = "/no/such/cu-dangling-target";
+            const struct timespec dangling_times[2] = {{946771200, 0}, {946771200, 0}};
+            const bool link_made = symlink(dangling_target, dangling_source) == 0 &&
+                                   utimensat(AT_FDCWD, dangling_source, dangling_times, AT_SYMLINK_NOFOLLOW) == 0;
+            const bool moved =
+                coreutil_check("mv cross-FS dangling symlink",
+                               CU_ARGS("/bin/mv", dangling_source, dangling_destination), 0, "", "", NULL);
+            char moved_target[64];
+            const ssize_t target_length = readlink(dangling_destination, moved_target, sizeof(moved_target));
+            errno = 0;
+            const bool source_gone = lstat(dangling_source, &made) != 0 && errno == ENOENT;
+            errno = 0;
+            const bool still_dangling = stat(dangling_destination, &made) != 0 && errno == ENOENT;
+            ok &= link_made && moved && source_gone && still_dangling && lstat(dangling_destination, &made) == 0 &&
+                  S_ISLNK(made.st_mode) && made.st_mtime == 946771200 &&
+                  target_length == (ssize_t)(sizeof(dangling_target) - 1) &&
+                  memcmp(moved_target, dangling_target, sizeof(dangling_target) - 1) == 0;
+        }
     }
 
-    ok &= coreutil_check("rm boot entry refused", CU_ARGS("/bin/rm", "/etc/passwd"), 1, "",
-                         "rm: /etc/passwd: Read-only file system\n", NULL);
-    if (stat("/etc/passwd", &made) != 0 || !S_ISREG(made.st_mode)) {
-        LOG_ERROR(LOG_SCOPE, "%s", "scenario coreutils: an immutable boot entry disappeared");
-        ok = false;
+    if (root_is_unifs) {
+        ok &= coreutil_check("rm boot entry refused", CU_ARGS("/bin/rm", "/etc/passwd"), 1, "",
+                             "rm: /etc/passwd: Read-only file system\n", NULL);
+        if (stat("/etc/passwd", &made) != 0 || !S_ISREG(made.st_mode)) {
+            LOG_ERROR(LOG_SCOPE, "%s", "scenario coreutils: an immutable boot entry disappeared");
+            ok = false;
+        }
     }
     ok &= coreutil_check("rm directory", CU_ARGS("/bin/rm", "/cu-fileops/moved-dir"), 1, "",
                          "rm: /cu-fileops/moved-dir: Is a directory\n", NULL);
@@ -6124,8 +6265,60 @@ static int file_attribute_child(const char *path)
     return refused == 5 ? 0 : 100 + refused;
 }
 
+static bool file_attribute_check_symlinks(const char *target, const char *link, const char *dangling)
+{
+    unlink(target);
+    unlink(link);
+    unlink(dangling);
+    bool ok = true;
+
+    const struct timespec target_times[2] = {{946857600, 0}, {946857600, 0}};
+    const struct timespec link_times[2] = {{946771200, 0}, {946771200, 0}};
+    const struct timespec follow_times[2] = {{946944000, 0}, {946944000, 0}};
+    int fd = open(target, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0 || close(fd) != 0 || utimensat(AT_FDCWD, target, target_times, 0) != 0 || symlink(target, link) != 0) {
+        LOG_ERROR(LOG_SCOPE, "scenario fattr: could not create the symlink fixture for %s (errno %d)", link, errno);
+        ok = false;
+    }
+
+    struct stat link_info;
+    struct stat target_info;
+    if (utimensat(AT_FDCWD, link, link_times, AT_SYMLINK_NOFOLLOW) != 0 || lstat(link, &link_info) != 0 ||
+        stat(target, &target_info) != 0 || !S_ISLNK(link_info.st_mode) || link_info.st_mtime != 946771200 ||
+        target_info.st_mtime != 946857600) {
+        LOG_ERROR(LOG_SCOPE, "scenario fattr: no-follow timestamps did not update only %s (errno %d)", link, errno);
+        ok = false;
+    }
+    if (utimensat(AT_FDCWD, link, follow_times, 0) != 0 || lstat(link, &link_info) != 0 ||
+        stat(target, &target_info) != 0 || link_info.st_mtime != 946771200 || target_info.st_mtime != 946944000) {
+        LOG_ERROR(LOG_SCOPE, "scenario fattr: following timestamps did not update only %s (errno %d)", target, errno);
+        ok = false;
+    }
+
+    errno = 0;
+    if (symlink("/no/such/attr-target", dangling) != 0 ||
+        utimensat(AT_FDCWD, dangling, link_times, AT_SYMLINK_NOFOLLOW) != 0 || lstat(dangling, &link_info) != 0 ||
+        !S_ISLNK(link_info.st_mode) || link_info.st_mtime != 946771200 ||
+        utimensat(AT_FDCWD, dangling, follow_times, 0) != -1 || errno != ENOENT) {
+        LOG_ERROR(LOG_SCOPE, "scenario fattr: dangling symlink timestamps failed for %s (errno %d)", dangling, errno);
+        ok = false;
+    }
+
+    unlink(dangling);
+    unlink(link);
+    unlink(target);
+    return ok;
+}
+
 static bool scenario_file_attributes(void)
 {
+    const int64_t root_type = filesystem_type("/");
+    if (root_type != STATFS_UNIFS_MAGIC && root_type != STATFS_FAT_MAGIC) {
+        LOG_ERROR(LOG_SCOPE, "scenario fattr: could not identify the root filesystem", 0);
+        return false;
+    }
+    const bool root_is_unifs = root_type == STATFS_UNIFS_MAGIC;
+
     static char ram_path[] = "/attr-ram-test";
     static char fat_path[] = "/data/attr-test.bin";
     bool ok = true;
@@ -6145,83 +6338,99 @@ static bool scenario_file_attributes(void)
         ok = false;
     }
 
-    // Known times, both at once and then one at a time.
     struct timespec times[2] = {{946684800, 0}, {946771200, 0}};
-    if (utimensat(AT_FDCWD, ram_path, times, 0) != 0 || stat(ram_path, &info) != 0 || info.st_atime != 946684800 ||
-        info.st_mtime != 946771200) {
-        LOG_ERROR(LOG_SCOPE, "scenario fattr: setting both times failed (errno %d)", errno);
-        ok = false;
+    if (root_is_unifs) {
+        // UNIFS stores whole-second access and modification times exactly.
+
+        if (utimensat(AT_FDCWD, ram_path, times, 0) != 0 || stat(ram_path, &info) != 0 || info.st_atime != 946684800 ||
+            info.st_mtime != 946771200) {
+            LOG_ERROR(LOG_SCOPE, "scenario fattr: setting both times failed (errno %d)", errno);
+            ok = false;
+        }
+        times[0].tv_nsec = UTIME_OMIT;
+        times[1].tv_sec = 946857600;
+        if (utimensat(AT_FDCWD, ram_path, times, 0) != 0 || stat(ram_path, &info) != 0 || info.st_atime != 946684800 ||
+            info.st_mtime != 946857600) {
+            LOG_ERROR(LOG_SCOPE, "scenario fattr: UTIME_OMIT did not leave the access time alone (errno %d)", errno);
+            ok = false;
+        }
+        times[0].tv_nsec = 1000000000L;
+        errno = 0;
+        if (utimensat(AT_FDCWD, ram_path, times, 0) != -1 || errno != EINVAL) {
+            LOG_ERROR(LOG_SCOPE, "scenario fattr: an out-of-range time was accepted (errno %d)", errno);
+            ok = false;
+        }
+
+        // The current time, through a descriptor.
+        times[0].tv_nsec = UTIME_NOW;
+        times[1].tv_nsec = UTIME_NOW;
+        fd = open(ram_path, O_RDONLY);
+        if (fd < 0 || futimens(fd, times) != 0 || fstat(fd, &info) != 0 || info.st_atime != info.st_mtime ||
+            info.st_mtime <= 946857600) {
+            LOG_ERROR(LOG_SCOPE, "scenario fattr: futimens did not set the current time (errno %d)", errno);
+            ok = false;
+        }
+        if (fd >= 0)
+            close(fd);
+
+        // The older whole-second and microsecond forms.
+        struct utimbuf legacy = {123456789, 123456790};
+        if (utime(ram_path, &legacy) != 0 || stat(ram_path, &info) != 0 || info.st_atime != 123456789 ||
+            info.st_mtime != 123456790) {
+            LOG_ERROR(LOG_SCOPE, "scenario fattr: utime failed (errno %d)", errno);
+            ok = false;
+        }
+        struct timeval finer[2] = {{123456800, 500000}, {123456801, 0}};
+        if (utimes(ram_path, finer) != 0 || stat(ram_path, &info) != 0 || info.st_mtime != 123456801) {
+            LOG_ERROR(LOG_SCOPE, "scenario fattr: utimes failed (errno %d)", errno);
+            ok = false;
+        }
     }
-    times[0].tv_nsec = UTIME_OMIT;
-    times[1].tv_sec = 946857600;
-    if (utimensat(AT_FDCWD, ram_path, times, 0) != 0 || stat(ram_path, &info) != 0 || info.st_atime != 946684800 ||
-        info.st_mtime != 946857600) {
-        LOG_ERROR(LOG_SCOPE, "scenario fattr: UTIME_OMIT did not leave the access time alone (errno %d)", errno);
-        ok = false;
-    }
-    times[0].tv_nsec = 1000000000L;
+
+    // UNIFS plain files have a fixed 0644 mode. Every file belongs to root
+    // and to the root group on either filesystem.
     errno = 0;
-    if (utimensat(AT_FDCWD, ram_path, times, 0) != -1 || errno != EINVAL) {
-        LOG_ERROR(LOG_SCOPE, "scenario fattr: an out-of-range time was accepted (errno %d)", errno);
-        ok = false;
-    }
-
-    // The current time, through a descriptor.
-    times[0].tv_nsec = UTIME_NOW;
-    times[1].tv_nsec = UTIME_NOW;
-    fd = open(ram_path, O_RDONLY);
-    if (fd < 0 || futimens(fd, times) != 0 || fstat(fd, &info) != 0 || info.st_atime != info.st_mtime ||
-        info.st_mtime <= 946857600) {
-        LOG_ERROR(LOG_SCOPE, "scenario fattr: futimens did not set the current time (errno %d)", errno);
-        ok = false;
-    }
-    if (fd >= 0)
-        close(fd);
-
-    // The older whole-second and microsecond forms.
-    struct utimbuf legacy = {123456789, 123456790};
-    if (utime(ram_path, &legacy) != 0 || stat(ram_path, &info) != 0 || info.st_atime != 123456789 ||
-        info.st_mtime != 123456790) {
-        LOG_ERROR(LOG_SCOPE, "scenario fattr: utime failed (errno %d)", errno);
-        ok = false;
-    }
-    struct timeval finer[2] = {{123456800, 500000}, {123456801, 0}};
-    if (utimes(ram_path, finer) != 0 || stat(ram_path, &info) != 0 || info.st_mtime != 123456801) {
-        LOG_ERROR(LOG_SCOPE, "scenario fattr: utimes failed (errno %d)", errno);
-        ok = false;
-    }
-
-    // A file that is not a program has the mode 0644: it can be confirmed,
-    // not changed. Every file belongs to root and to the root group.
-    errno = 0;
-    if (chmod(ram_path, 0644) != 0 || chmod(ram_path, 0755) != -1 || errno != EPERM) {
+    if (root_is_unifs && (chmod(ram_path, 0644) != 0 || chmod(ram_path, 0755) != -1 || errno != EPERM)) {
         LOG_ERROR(LOG_SCOPE, "scenario fattr: the mode of a plain file was changed (errno %d)", errno);
         ok = false;
     }
     fd = open(ram_path, O_RDONLY);
+    if (fd < 0) {
+        LOG_ERROR(LOG_SCOPE, "scenario fattr: could not reopen the root test file (errno %d)", errno);
+        ok = false;
+    }
     errno = 0;
-    if (fd < 0 || fchmod(fd, 0600) != -1 || errno != EPERM) {
+    if (root_is_unifs && (fd < 0 || fchmod(fd, 0600) != -1 || errno != EPERM)) {
         LOG_ERROR(LOG_SCOPE, "scenario fattr: fchmod changed the mode (errno %d)", errno);
         ok = false;
     }
     errno = 0;
     if (chown(ram_path, 0, 0) != 0 || chown(ram_path, 1, -1) != -1 || errno != EPERM || chown(ram_path, -1, 2) != -1 ||
-        fchown(fd, 0, 0) != 0 || lchown(ram_path, 0, 0) != 0) {
+        (fd >= 0 && fchown(fd, 0, 0) != 0) || lchown(ram_path, 0, 0) != 0) {
         LOG_ERROR(LOG_SCOPE, "scenario fattr: an owner other than root was accepted (errno %d)", errno);
         ok = false;
     }
     if (fd >= 0)
         close(fd);
 
-    // A file of the boot image has no stored form to change, and bad
-    // arguments are refused before anything is touched.
+    // UNIFS boot-image files are immutable. Bad arguments are refused on
+    // either root filesystem before anything is touched.
+    if (root_is_unifs) {
+        errno = 0;
+        if (utimensat(AT_FDCWD, "/etc/passwd", NULL, 0) != -1 || errno != EROFS || chmod("/etc/passwd", 0644) != -1 ||
+            errno != EROFS) {
+            LOG_ERROR(LOG_SCOPE, "scenario fattr: an immutable image file was changed (errno %d)", errno);
+            ok = false;
+        }
+    }
     errno = 0;
-    if (utimensat(AT_FDCWD, "/etc/passwd", NULL, 0) != -1 || errno != EROFS || chmod("/etc/passwd", 0644) != -1 ||
-        errno != EROFS || utimensat(AT_FDCWD, ram_path, NULL, 0x4000) != -1 || errno != EINVAL ||
+    if (utimensat(AT_FDCWD, ram_path, NULL, 0x4000) != -1 || errno != EINVAL ||
         utimensat(5, "attr-ram-test", NULL, 0) != -1 || errno != ENOTSUP) {
-        LOG_ERROR(LOG_SCOPE, "scenario fattr: an image file or a bad argument was accepted (errno %d)", errno);
+        LOG_ERROR(LOG_SCOPE, "scenario fattr: a bad argument was accepted (errno %d)", errno);
         ok = false;
     }
+
+    ok &= file_attribute_check_symlinks("/attr-target", "/attr-link", "/attr-dangling");
 
     // Without privilege none of it is allowed.
     const pid_t child = fork();
@@ -6239,9 +6448,7 @@ static bool scenario_file_attributes(void)
 
     // The FAT32 data volume, when one is mounted: it stores times with
     // two-second resolution and keeps read-only as its one other mode.
-    struct stat root_info;
-    struct stat data_info;
-    if (stat("/", &root_info) == 0 && stat("/data", &data_info) == 0 && data_info.st_dev != root_info.st_dev) {
+    if (filesystem_type("/data") == STATFS_FAT_MAGIC) {
         unlink(fat_path);
         fd = open(fat_path, O_RDWR | O_CREAT | O_TRUNC, 0644);
         // Creation applies the open mode and umask, and stamps the time;
@@ -6276,6 +6483,7 @@ static bool scenario_file_attributes(void)
             ok = false;
         }
         unlink(fat_path);
+        ok &= file_attribute_check_symlinks("/data/attr-target", "/data/attr-link", "/data/attr-dangling");
     }
 
     unlink(ram_path);
@@ -6353,15 +6561,17 @@ static bool scenario_libc_portability(void)
         inet_pton(AF_INET, "192.168.0.1", &address) != 1)
         return false;
 
-    if (!coreutil_write_fixture("/libc-absolute-time", "x"))
-        return false;
-    const struct timespec timestamps[2] = {{100, 0}, {100, 0}};
-    struct stat timestamp_stat;
-    const bool timestamps_ok = utimensat(999, "/libc-absolute-time", timestamps, 0) == 0 &&
-                               stat("/libc-absolute-time", &timestamp_stat) == 0 && timestamp_stat.st_mtime == 100;
-    unlink("/libc-absolute-time");
-    if (!timestamps_ok)
-        return false;
+    if (filesystem_type("/") == STATFS_UNIFS_MAGIC) {
+        if (!coreutil_write_fixture("/libc-absolute-time", "x"))
+            return false;
+        const struct timespec timestamps[2] = {{100, 0}, {100, 0}};
+        struct stat timestamp_stat;
+        const bool timestamps_ok = utimensat(999, "/libc-absolute-time", timestamps, 0) == 0 &&
+                                   stat("/libc-absolute-time", &timestamp_stat) == 0 && timestamp_stat.st_mtime == 100;
+        unlink("/libc-absolute-time");
+        if (!timestamps_ok)
+            return false;
+    }
 
     errno = 0;
     if (setenv("UNIOS-invalid-env", NULL, 1) != -1 || errno != EINVAL)
@@ -6558,8 +6768,9 @@ static bool scenario_libc(void)
     const int mask_fd = open("/libc-umask-test", O_WRONLY | O_CREAT | O_TRUNC, 0666);
     const mode_t observed_umask = umask(old_umask);
     struct stat mask_stat;
-    const bool mask_ok =
-        observed_umask == 0027 && mask_fd >= 0 && fstat(mask_fd, &mask_stat) == 0 && (mask_stat.st_mode & 0777) == 0640;
+    const bool mask_mode_ok = filesystem_type("/") != STATFS_UNIFS_MAGIC ||
+                              (fstat(mask_fd, &mask_stat) == 0 && (mask_stat.st_mode & 0777) == 0640);
+    const bool mask_ok = observed_umask == 0027 && mask_fd >= 0 && mask_mode_ok;
     if (mask_fd >= 0)
         close(mask_fd);
     unlink("/libc-umask-test");
@@ -7445,8 +7656,11 @@ static bool scenario_uosh_headless(void)
 
     ok &= coreutil_check("uosh command not found", CU_ARGS("/bin/uosh", "-c", "no-such-uosh-command"), 127, "",
                          "uosh: no-such-uosh-command: No such file or directory\n", NULL);
+    const char *const passwd_exec_error = filesystem_type("/") == STATFS_FAT_MAGIC
+                                              ? "uosh: /etc/passwd: Exec format error\n"
+                                              : "uosh: /etc/passwd: Permission denied\n";
     ok &= coreutil_check("uosh command not executable", CU_ARGS("/bin/uosh", "-c", "/etc/passwd"), 126, "",
-                         "uosh: /etc/passwd: Permission denied\n", NULL);
+                         passwd_exec_error, NULL);
     ok &= coreutil_check("uosh duplicate WM exits", CU_ARGS("/bin/uosh", "-c", "/bin/wm.elf"), 1, NULL, NULL, NULL);
     ok &= coreutil_check("uosh duplicate init exits", CU_ARGS("/bin/uosh", "-c", "/bin/init"), 1, NULL, NULL, NULL);
     unlink("/cu-uosh-stdin");
@@ -7645,6 +7859,17 @@ int main(int argc, char **argv)
     if (argc == 6 && strcmp(argv[5], EXEC_MARKER) == 0)
         return exec_image_check(argc, argv);
 
+    bool live_persistence_active = false;
+#ifdef DEBUG
+    const bool live_persistence_ok = scenario_live_persistence(&live_persistence_active);
+#else
+    const bool live_persistence_ok = true;
+#endif
+    char live_persistence_summary[24] = {0};
+    if (live_persistence_active)
+        snprintf(live_persistence_summary, sizeof(live_persistence_summary), " live=%s",
+                 live_persistence_ok ? "PASS" : "FAIL");
+
     const bool create_ok = scenario_create();
     const bool mutex_ok = scenario_mutex();
     const bool cond_ok = scenario_cond();
@@ -7677,7 +7902,7 @@ int main(int argc, char **argv)
         LOG_SCOPE,
         "thread self-test summary: create=%s mutex=%s cond=%s join=%s detach=%s tls=%s wavprobe=%s proc=%s priv=%s "
         "exec=%s net=%s curl=%s sig=%s fault=%s child=%s jobs=%s time=%s pty=%s libc=%s stdio=%s zlib=%s dash=%s "
-        "make=%s coreutils=%s filevm=%s unix=%s term=%s",
+        "make=%s coreutils=%s filevm=%s unix=%s term=%s%s",
         create_ok ? "PASS" : "FAIL", mutex_ok ? "PASS" : "FAIL", cond_ok ? "PASS" : "FAIL", join_ok ? "PASS" : "FAIL",
         detach_ok ? "PASS" : "FAIL", tls_ok ? "PASS" : "FAIL", wavprobe_ok ? "PASS" : "FAIL", proc_ok ? "PASS" : "FAIL",
         priv_ok ? "PASS" : "FAIL", exec_ok ? "PASS" : "FAIL", net_ok ? (g_net_skipped ? "SKIP" : "PASS") : "FAIL",
@@ -7685,9 +7910,9 @@ int main(int argc, char **argv)
         child_ok ? "PASS" : "FAIL", jobs_ok ? "PASS" : "FAIL", time_ok ? "PASS" : "FAIL", pty_ok ? "PASS" : "FAIL",
         libc_ok ? "PASS" : "FAIL", stdio_ok ? "PASS" : "FAIL", zlib_ok ? "PASS" : "FAIL", dash_ok ? "PASS" : "FAIL",
         make_ok ? "PASS" : "FAIL", coreutils_ok ? "PASS" : "FAIL", filevm_ok ? "PASS" : "FAIL",
-        unix_ok ? "PASS" : "FAIL", term_ok ? "PASS" : "FAIL");
+        unix_ok ? "PASS" : "FAIL", term_ok ? "PASS" : "FAIL", live_persistence_summary);
 
-    return (create_ok && mutex_ok && cond_ok && join_ok && detach_ok && tls_ok && wavprobe_ok &&
+    return (live_persistence_ok && create_ok && mutex_ok && cond_ok && join_ok && detach_ok && tls_ok && wavprobe_ok &&
             proc_ok && priv_ok && exec_ok && net_ok && curl_ok && sig_ok && fault_ok && child_ok && jobs_ok &&
             time_ok && pty_ok && libc_ok && stdio_ok && zlib_ok && dash_ok && make_ok && coreutils_ok && filevm_ok &&
             unix_ok && term_ok)

@@ -60,6 +60,7 @@ const char *g_bootloader_name = nullptr;
 const char *g_bootloader_version = nullptr;
 static bool g_volumes_mount_ready = false;
 static BlockDevice *g_data_device = nullptr;
+static BlockDevice *g_live_root_device = nullptr;
 static constexpr const char *DATA_VOLUME_LABEL = "UNI_DATA";
 static constexpr const char *BOOT_VOLUME_LABEL = "UNI_OS";
 static constexpr const char *USER_HOME_PATH = "/Users/root";
@@ -230,6 +231,8 @@ static void make_unique_mount_path(const char *base_name, char *out, size_t out_
     out[out_size - 1] = '\0';
 }
 
+static void free_unmounted_fat32(FAT32Filesystem *fs, VNode *root);
+
 static bool mount_fat32_volume(BlockDevice *dev, const char *mount_path, bool system_data,
                                const char *required_label = nullptr, bool reject_boot_labels = false)
 {
@@ -242,16 +245,17 @@ static bool mount_fat32_volume(BlockDevice *dev, const char *mount_path, bool sy
         return false;
     }
     if (required_label && !fat32_label_matches(fs->volume_label, required_label)) {
-        free(fs);
+        free_unmounted_fat32(fs, nullptr);
         return false;
     }
     if (reject_boot_labels && fat32_label_is_boot_volume(fs->volume_label)) {
-        free(fs);
+        free_unmounted_fat32(fs, nullptr);
         return false;
     }
-    if (vfs_mount_ex(mount_path, fat32_get_root(fs), VFS_MOUNT_FLAG_STORAGE_GUARDED,
-                     dev->name ? dev->name : "unknown") != 0) {
-        free(fs);
+    VNode *root = fat32_get_root(fs);
+    if (!root ||
+        vfs_mount_ex(mount_path, root, VFS_MOUNT_FLAG_STORAGE_GUARDED, dev->name ? dev->name : "unknown") != 0) {
+        free_unmounted_fat32(fs, root);
         return false;
     }
 
@@ -263,6 +267,84 @@ static bool mount_fat32_volume(BlockDevice *dev, const char *mount_path, bool sy
         flags |= VOLUME_FLAG_SYSTEM_DATA;
     volume_register(display, mount_path, dev->name ? dev->name : "", flags);
     return true;
+}
+
+static void free_unmounted_fat32(FAT32Filesystem *fs, VNode *root)
+{
+    if (root)
+        vfs_close_vnode(root);
+    if (!fs)
+        return;
+    free(fs->fat_cache_data);
+    fs->fat_cache_data = nullptr;
+    free(fs);
+}
+
+static bool fat32_live_root_valid(VNode *root)
+{
+    if (!root || !root->ops || !root->ops->lookup)
+        return false;
+
+    static constexpr char signature[] = "uniOS live root v1\n";
+    VNode *marker = root->ops->lookup(root, "LIVE.ROOT");
+    if (!marker)
+        return false;
+    char actual[sizeof(signature) - 1];
+    const int64_t read_size = S_ISREG(marker->mode) && marker->size == sizeof(actual) && marker->ops && marker->ops->read
+                                  ? marker->ops->read(marker, actual, sizeof(actual), 0, nullptr)
+                                  : -1;
+    vfs_close_vnode(marker);
+    if (read_size != static_cast<int64_t>(sizeof(actual)) || kstring::memcmp(actual, signature, sizeof(actual)) != 0)
+        return false;
+
+    VNode *bin = root->ops->lookup(root, "bin");
+    if (!bin)
+        return false;
+    VNode *init = bin->is_dir && bin->ops && bin->ops->lookup ? bin->ops->lookup(bin, "init.elf") : nullptr;
+    vfs_close_vnode(bin);
+    if (!init)
+        return false;
+    const bool usable_init = S_ISREG(init->mode) && (init->mode & 0111) != 0;
+    vfs_close_vnode(init);
+    return usable_init;
+}
+
+static bool mount_live_root_volume()
+{
+    for (int pass = 0; pass < 2; pass++) {
+        for (BlockDevice *dev = block_dev_first(); dev; dev = dev->next) {
+            const bool eligible = (pass == 0) ? dev->is_partition : (!dev->is_partition && !dev->has_partitions);
+            if (!eligible)
+                continue;
+
+            auto *fs = static_cast<FAT32Filesystem *>(malloc(sizeof(FAT32Filesystem)));
+            if (!fs)
+                return false;
+            *fs = {};
+            if (!fat32_init(dev, fs)) {
+                free(fs);
+                continue;
+            }
+
+            VNode *root = fat32_get_root(fs);
+            if (!fat32_live_root_valid(root)) {
+                free_unmounted_fat32(fs, root);
+                continue;
+            }
+            if (vfs_mount_ex("/", root, 0, dev->name ? dev->name : "live") != 0) {
+                free_unmounted_fat32(fs, root);
+                return false;
+            }
+
+            g_live_root_device = dev;
+            const char *display = fs->volume_label[0] ? fs->volume_label : "System";
+            volume_register(display, "/", dev->name ? dev->name : "live",
+                            VOLUME_FLAG_MOUNTED | VOLUME_FLAG_WRITABLE | VOLUME_FLAG_STORAGE_DEVICE);
+            BOOT_LOG("live FAT32 root mounted from %s", dev->name ? dev->name : "(unnamed)");
+            return true;
+        }
+    }
+    return false;
 }
 
 static void mount_persistent_users_alias()
@@ -292,6 +374,31 @@ static void mount_persistent_users_alias()
 
     if (!ensure_default_user_home())
         BOOT_WARN("storage: failed to seed canonical folders under /Users/root");
+}
+
+static bool mount_live_data_volume()
+{
+    if (!g_live_root_device)
+        return false;
+
+    int err = 0;
+    VNode *data = vfs_lookup_vnode_ex_flags("/data", &err, false);
+    if (!data || !data->is_dir || data->ops != &fat32_dir_ops) {
+        if (data)
+            vfs_close_vnode(data);
+        return false;
+    }
+    if (vfs_mount_ex("/data", data, VFS_MOUNT_FLAG_STORAGE_GUARDED,
+                     g_live_root_device->name ? g_live_root_device->name : "live") != 0) {
+        vfs_close_vnode(data);
+        return false;
+    }
+
+    g_data_device = g_live_root_device;
+    volume_register("Live Root Data", "/data", g_live_root_device->name ? g_live_root_device->name : "live",
+                    VOLUME_FLAG_MOUNTED | VOLUME_FLAG_WRITABLE | VOLUME_FLAG_STORAGE_DEVICE | VOLUME_FLAG_SYSTEM_DATA);
+    mount_persistent_users_alias();
+    return true;
 }
 
 static void settle_usb_storage(uint32_t polls, uint32_t delay_ms)
@@ -349,7 +456,7 @@ static void mount_removable_volumes()
     for (int pass = 0; pass < 2; pass++) {
         for (BlockDevice *dev = block_dev_first(); dev; dev = dev->next) {
             const bool eligible = (pass == 0) ? dev->is_partition : (!dev->is_partition && !dev->has_partitions);
-            if (!eligible || dev == g_data_device)
+            if (!eligible || dev == g_data_device || dev == g_live_root_device)
                 continue;
 
             char mount_path[64];
@@ -581,8 +688,12 @@ static void deferred_boot_services_task()
     BOOT_LOG("deferred services initialization");
     if (!g_data_device) {
         settle_usb_storage(3, 25);
-        if (ensure_directory("/data"))
-            mount_persistent_data_volume();
+        if (ensure_directory("/data")) {
+            if (g_live_root_device)
+                mount_live_data_volume();
+            else
+                mount_persistent_data_volume();
+        }
     }
     net_init();
 #ifdef DEBUG
@@ -590,19 +701,6 @@ static void deferred_boot_services_task()
         net_test->priority = 4;
         scheduler_enqueue_task(net_test);
     }
-    // Debug-only, like the ktest suite: boot the userspace self-tests so every
-    // debug run exercises libc end to end. Their serial summaries are smoke
-    // assertion surfaces; posixtest also documents known POSIX deviations.
-    const int64_t threadtest_pid = kernel_exec("/bin/threadtest.elf");
-    if (threadtest_pid < 0)
-        BOOT_WARN("failed to launch /bin/threadtest.elf");
-    else
-        BOOT_LOG("/bin/threadtest.elf queued as pid %lu", static_cast<uint64_t>(threadtest_pid));
-    const int64_t posixtest_pid = kernel_exec("/bin/posixtest.elf");
-    if (posixtest_pid < 0)
-        BOOT_WARN("failed to launch /bin/posixtest.elf");
-    else
-        BOOT_LOG("/bin/posixtest.elf queued as pid %lu", static_cast<uint64_t>(posixtest_pid));
 #endif
     mount_removable_volumes();
     boot_timing_log("deferred services ready");
@@ -817,7 +915,8 @@ extern "C" [[gnu::target("no-sse")]] void _start(BootInfo *boot_info)
     BOOT_LOG("filesystem initialization");
     vfs_init();
     volume_reset();
-    if (boot_info->module_count > 0 && boot_info->modules && boot_info->modules[0].address) {
+    const bool live_root_mounted = mount_live_root_volume();
+    if (!live_root_mounted && boot_info->module_count > 0 && boot_info->modules && boot_info->modules[0].address) {
         unifs_init(boot_info->modules[0].address, boot_info->modules[0].size);
         vfs_mount("/", unifs_get_root());
         volume_register("System", "/", "unifs", VOLUME_FLAG_MOUNTED | VOLUME_FLAG_WRITABLE);
@@ -850,10 +949,15 @@ extern "C" [[gnu::target("no-sse")]] void _start(BootInfo *boot_info)
         BOOT_WARN("storage: failed to seed volatile home at /Users/root");
 
     bool data_mounted = false;
-    if (data_mount_ready)
+    if (data_mount_ready && live_root_mounted) {
+        data_mounted = mount_live_data_volume();
+        if (!data_mounted)
+            BOOT_WARN("storage: failed to prepare live-root /data and /Users aliases");
+    } else if (data_mount_ready) {
         data_mounted = mount_persistent_data_volume();
+    }
 
-    if (data_mount_ready && !data_mounted) {
+    if (data_mount_ready && !data_mounted && !live_root_mounted) {
         BOOT_LOG("storage: waiting for late USB storage before giving up on /data");
         settle_usb_storage(6, 25);
         data_mounted = mount_persistent_data_volume();

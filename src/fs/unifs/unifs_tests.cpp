@@ -14,11 +14,23 @@
 #define SEEK_SET 0
 #endif
 
+static bool unifs_root_active()
+{
+    int err = 0;
+    VNode *root = vfs_lookup_vnode_ex("/", &err);
+    const bool active = root && root->ops == &unifs_dir_ops;
+    if (root)
+        vfs_close_vnode(root);
+    return active;
+}
+
 // The uniFS RAM overlay must zero the gap a sparse write (seek past EOF +
 // write) leaves behind: the gap becomes readable file data, and without the
 // zeroing it disclosed kernel heap contents to userspace.
 KTEST(unifs_sparse_write_zeroes_gap)
 {
+    if (!unifs_root_active())
+        return;
     // Pre-dirty the heap so the RAM file's realloc reuses a block with a
     // known non-zero pattern (fresh PMM frames are zeroed and would hide the
     // bug).
@@ -78,6 +90,8 @@ KTEST(unifs_sparse_write_zeroes_gap)
 // and files written at runtime are judged the same way.
 KTEST(unifs_mode_follows_content)
 {
+    if (!unifs_root_active())
+        return;
     struct stat info;
     const int passwd_stat = vfs_stat("/etc/passwd", &info);
     KTEST_EXPECT_EQ(passwd_stat, 0);
@@ -134,6 +148,8 @@ KTEST(unifs_mode_follows_content)
 // boot image has no stored form to change.
 KTEST(unifs_setattr_keeps_times_of_written_files)
 {
+    if (!unifs_root_active())
+        return;
     const int fd = vfs_open("/unifs_times", O_CREAT | O_RDWR, 0);
     KTEST_EXPECT(fd >= 0);
     if (fd < 0)
