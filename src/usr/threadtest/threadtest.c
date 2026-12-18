@@ -7105,7 +7105,8 @@ static bool scenario_terminal(void)
         !SEND_LINE("jobs\n", 20) || !SEND_LINE("bg %5\n", 50) || !SEND_LINE("/bin/jobtest.elf stop 0 &\n", 50) ||
         !SEND_LINE("jobs\n", 20) || !SEND_LINE("fg %6\n", 100) ||
         !SEND_LINE("/bin/jobtest.elf sleep 50 | cat &\n", 50) || !SEND_LINE("sleep 0.7\n", 750) ||
-        !SEND_LINE("jobs\n", 50) || !SEND_LINE("jobs\n", 20) || !SEND_LINE("clear\n", 20) || !SEND_LINE("exit\n", 0))
+        !SEND_LINE("jobs\n", 50) || !SEND_LINE("jobs\n", 20) || !SEND_LINE("fg %5\n", 50) ||
+        !SEND_LINE("clear\n", 20) || !SEND_LINE("exit 0\n", 0))
         goto out;
 #undef SEND_LINE
 
