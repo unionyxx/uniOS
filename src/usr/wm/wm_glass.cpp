@@ -319,15 +319,15 @@ static const GlassTexel *glass_build_map(int width, int height, int margin_x, in
     for (int y = 0; y < height; ++y) {
         for (int x = 0; x < width; ++x) {
             GlassTexel &texel = map[(size_t)y * width + x];
+            texel.coverage = gui_rounded_rect_coverage_local(x, y, width, height, style.radius, GUI_ROUNDED_EDGE_ALL);
+            if (texel.coverage == 0)
+                continue;
+
             const float px = (float)x + 0.5f;
             const float py = (float)y + 0.5f;
             const float qx = px - hx;
             const float qy = py - hy;
             const GlassDistance distance = glass_distance(qx, qy, hx, hy, (float)style.radius);
-            texel.coverage = gui_rounded_rect_coverage_local(x, y, width, height, style.radius, GUI_ROUNDED_EDGE_ALL);
-            if (texel.coverage == 0)
-                continue;
-
             const float t = distance.sd < 0.0f ? -distance.sd : 0.0f;
             texel.taps = t < detail_depth ? GLASS_TAPS : (t < body_depth ? GLASS_TAPS / 2 : 1);
             const float u = glass_clampf(t / bz, 0.0f, 1.0f);
@@ -591,6 +591,50 @@ static inline int glass_bilinear_channel(const uint32_t *__restrict__ src, uint3
     return (int)((p00 * w00 + p10 * w10 + p01 * w01 + p11 * w11 + 32768u) >> 16);
 }
 
+static inline uint32_t glass_bilinear_rgb(const uint32_t *__restrict__ src, uint32_t stride, int width, int height,
+                                          int fx, int fy)
+{
+    int ix = fx >> 8;
+    int tx = fx & 0xFF;
+    if (ix < 0) {
+        ix = 0;
+        tx = 0;
+    } else if (ix >= width) {
+        ix = width - 1;
+        tx = 0;
+    }
+    int iy = fy >> 8;
+    int ty = fy & 0xFF;
+    if (iy < 0) {
+        iy = 0;
+        ty = 0;
+    } else if (iy >= height) {
+        iy = height - 1;
+        ty = 0;
+    }
+    const int ix1 = ix + 1 < width ? ix + 1 : ix;
+    const int iy1 = iy + 1 < height ? iy + 1 : iy;
+    const uint32_t *row0 = &src[(size_t)iy * stride];
+    const uint32_t *row1 = &src[(size_t)iy1 * stride];
+    const uint32_t w00 = (uint32_t)((256 - tx) * (256 - ty));
+    const uint32_t w10 = (uint32_t)(tx * (256 - ty));
+    const uint32_t w01 = (uint32_t)((256 - tx) * ty);
+    const uint32_t w11 = (uint32_t)(tx * ty);
+    const uint32_t p00 = row0[ix];
+    const uint32_t p10 = row0[ix1];
+    const uint32_t p01 = row1[ix];
+    const uint32_t p11 = row1[ix1];
+    const uint32_t r = ((((p00 >> 16) & 0xFFu) * w00 + ((p10 >> 16) & 0xFFu) * w10 + ((p01 >> 16) & 0xFFu) * w01 +
+                         ((p11 >> 16) & 0xFFu) * w11 + 32768u) >>
+                        16);
+    const uint32_t g = ((((p00 >> 8) & 0xFFu) * w00 + ((p10 >> 8) & 0xFFu) * w10 + ((p01 >> 8) & 0xFFu) * w01 +
+                         ((p11 >> 8) & 0xFFu) * w11 + 32768u) >>
+                        16);
+    const uint32_t b =
+        (((p00 & 0xFFu) * w00 + (p10 & 0xFFu) * w10 + (p01 & 0xFFu) * w01 + (p11 & 0xFFu) * w11 + 32768u) >> 16);
+    return (r << 16) | (g << 8) | b;
+}
+
 // At the dock's scale every texel uses the same sub-1 LOD. Fuse those two
 // mip levels once per backdrop update instead of doing two bilinear reads for
 // every tap. Higher and varying LODs keep the exact trilinear path below.
@@ -626,11 +670,12 @@ static bool glass_prepare_fused_lod(const GlassTexel *map, size_t count)
         for (uint32_t x = 0; x < level0.width; ++x) {
             uint32_t out = 0xFF000000u;
             const uint32_t a = level0.buffer[(size_t)y * stride0 + x];
+            const uint32_t b = glass_bilinear_rgb(level1.buffer, stride1, (int)level1.width, (int)level1.height,
+                                                  (int)x * 128 - 64, (int)y * 128 - 64);
             for (int channel = 0; channel < 3; ++channel) {
                 const int shift = 16 - channel * 8;
                 const int av = (int)((a >> shift) & 0xFFu);
-                const int bv = glass_bilinear_channel(level1.buffer, stride1, (int)level1.width, (int)level1.height,
-                                                      (int)x * 128 - 64, (int)y * 128 - 64, shift);
+                const int bv = (int)((b >> shift) & 0xFFu);
                 const int delta = (bv - av) * fraction;
                 const int value = av + (delta >= 0 ? (delta + 127) / 255 : -((-delta + 127) / 255));
                 out |= (uint32_t)value << shift;
@@ -654,6 +699,16 @@ static inline int glass_mip_channel(int level, int fx, int fy, int shift)
                                   (fx >> bits) - 128, (fy >> bits) - 128, shift);
 }
 
+static inline uint32_t glass_mip_rgb(int level, int fx, int fy)
+{
+    fx = glass_clampi(fx, g_source_min_x, g_source_max_x);
+    fy = glass_clampi(fy, g_source_min_y, g_source_max_y);
+    const Surface &image = g_glass_levels[level];
+    const int bits = level + 1;
+    return glass_bilinear_rgb(image.buffer, image.pitch / 4u, (int)image.width, (int)image.height, (fx >> bits) - 128,
+                              (fy >> bits) - 128);
+}
+
 static inline int glass_sample_channel(int lod_q8, int fx, int fy, int shift)
 {
     if (lod_q8 == g_fused_lod) {
@@ -670,6 +725,32 @@ static inline int glass_sample_channel(int lod_q8, int fx, int fy, int shift)
     const int b = glass_mip_channel(level + 1, fx, fy, shift);
     const int delta = (b - a) * fraction;
     return a + (delta >= 0 ? (delta + 127) / 255 : -((-delta + 127) / 255));
+}
+
+static inline uint32_t glass_sample_rgb(int lod_q8, int fx, int fy)
+{
+    if (lod_q8 == g_fused_lod) {
+        fx = glass_clampi(fx, g_source_min_x, g_source_max_x);
+        fy = glass_clampi(fy, g_source_min_y, g_source_max_y);
+        return glass_bilinear_rgb(g_glass_fused.buffer, g_glass_fused.pitch / 4u, (int)g_glass_fused.width,
+                                  (int)g_glass_fused.height, (fx >> 1) - 128, (fy >> 1) - 128);
+    }
+    const int level = lod_q8 >> 8;
+    const int fraction = lod_q8 & 0xFF;
+    const uint32_t a = glass_mip_rgb(level < GLASS_MIPS ? level : GLASS_MIPS - 1, fx, fy);
+    if (fraction == 0 || level >= GLASS_MIPS - 1)
+        return a;
+    const uint32_t b = glass_mip_rgb(level + 1, fx, fy);
+    uint32_t out = 0;
+    for (int channel = 0; channel < 3; ++channel) {
+        const int shift = 16 - channel * 8;
+        const int av = (int)((a >> shift) & 0xFFu);
+        const int bv = (int)((b >> shift) & 0xFFu);
+        const int delta = (bv - av) * fraction;
+        const int value = av + (delta >= 0 ? (delta + 127) / 255 : -((-delta + 127) / 255));
+        out |= (uint32_t)value << shift;
+    }
+    return out;
 }
 
 static inline uint32_t glass_premultiplied(int r, int g, int b, int alpha)
@@ -714,29 +795,69 @@ bool glass_surface(const Surface *src, Surface *dst, const GlassStyle &style)
                 continue;
             }
 
-            uint32_t sum_r = 0;
-            uint32_t sum_g = 0;
-            uint32_t sum_b = 0;
-            const GlassPatternTap *pattern =
-                texel.taps == GLASS_TAPS
-                    ? g_pattern[texel.rotation]
-                    : (texel.taps == GLASS_TAPS / 2 ? g_pattern12[texel.rotation] : g_pattern_single);
-            const uint16_t *weights = texel.taps == GLASS_TAPS
-                                          ? g_tap_weight
-                                          : (texel.taps == GLASS_TAPS / 2 ? g_tap_weight12 : g_tap_weight_single);
-            for (int i = 0; i < texel.taps; ++i) {
-                const int ox = ((int)pattern[i].x * (int)texel.radius) >> 15;
-                const int oy = ((int)pattern[i].y * (int)texel.radius) >> 15;
-                const int gx = texel.base_x + ox;
-                const int gy = texel.base_y + oy;
-                const uint32_t weight = weights[i];
-                sum_r += (uint32_t)glass_sample_channel(texel.lod, gx + texel.red_x, gy + texel.red_y, 16) * weight;
-                sum_g += (uint32_t)glass_sample_channel(texel.lod, gx, gy, 8) * weight;
-                sum_b += (uint32_t)glass_sample_channel(texel.lod, gx + texel.blue_x, gy + texel.blue_y, 0) * weight;
+            const bool packed_rgb = texel.red_x == 0 && texel.red_y == 0 && texel.blue_x == 0 && texel.blue_y == 0;
+            int sample_r;
+            int sample_g;
+            int sample_b;
+            if (texel.taps == 1) {
+                // The sole weight is 65535, so the weighted rounding is the
+                // identity for every 8-bit sample.
+                if (packed_rgb) {
+                    const uint32_t p = glass_sample_rgb(texel.lod, texel.base_x, texel.base_y);
+                    sample_r = (int)((p >> 16) & 0xFFu);
+                    sample_g = (int)((p >> 8) & 0xFFu);
+                    sample_b = (int)(p & 0xFFu);
+                } else {
+                    sample_r =
+                        glass_sample_channel(texel.lod, texel.base_x + texel.red_x, texel.base_y + texel.red_y, 16);
+                    sample_g = glass_sample_channel(texel.lod, texel.base_x, texel.base_y, 8);
+                    sample_b =
+                        glass_sample_channel(texel.lod, texel.base_x + texel.blue_x, texel.base_y + texel.blue_y, 0);
+                }
+            } else {
+                uint32_t sum_r = 0;
+                uint32_t sum_g = 0;
+                uint32_t sum_b = 0;
+                const GlassPatternTap *pattern =
+                    texel.taps == GLASS_TAPS
+                        ? g_pattern[texel.rotation]
+                        : (texel.taps == GLASS_TAPS / 2 ? g_pattern12[texel.rotation] : g_pattern_single);
+                const uint16_t *weights = texel.taps == GLASS_TAPS
+                                              ? g_tap_weight
+                                              : (texel.taps == GLASS_TAPS / 2 ? g_tap_weight12 : g_tap_weight_single);
+                if (packed_rgb) {
+                    for (int i = 0; i < texel.taps; ++i) {
+                        const int ox = ((int)pattern[i].x * (int)texel.radius) >> 15;
+                        const int oy = ((int)pattern[i].y * (int)texel.radius) >> 15;
+                        const int gx = texel.base_x + ox;
+                        const int gy = texel.base_y + oy;
+                        const uint32_t weight = weights[i];
+                        const uint32_t p = glass_sample_rgb(texel.lod, gx, gy);
+                        sum_r += ((p >> 16) & 0xFFu) * weight;
+                        sum_g += ((p >> 8) & 0xFFu) * weight;
+                        sum_b += (p & 0xFFu) * weight;
+                    }
+                } else {
+                    for (int i = 0; i < texel.taps; ++i) {
+                        const int ox = ((int)pattern[i].x * (int)texel.radius) >> 15;
+                        const int oy = ((int)pattern[i].y * (int)texel.radius) >> 15;
+                        const int gx = texel.base_x + ox;
+                        const int gy = texel.base_y + oy;
+                        const uint32_t weight = weights[i];
+                        sum_r +=
+                            (uint32_t)glass_sample_channel(texel.lod, gx + texel.red_x, gy + texel.red_y, 16) * weight;
+                        sum_g += (uint32_t)glass_sample_channel(texel.lod, gx, gy, 8) * weight;
+                        sum_b +=
+                            (uint32_t)glass_sample_channel(texel.lod, gx + texel.blue_x, gy + texel.blue_y, 0) * weight;
+                    }
+                }
+                sample_r = (int)((sum_r + 32768u) >> 16);
+                sample_g = (int)((sum_g + 32768u) >> 16);
+                sample_b = (int)((sum_b + 32768u) >> 16);
             }
-            float r = (float)((sum_r + 32768u) >> 16);
-            float g = (float)((sum_g + 32768u) >> 16);
-            float b = (float)((sum_b + 32768u) >> 16);
+            float r = (float)sample_r;
+            float g = (float)sample_g;
+            float b = (float)sample_b;
 
             const float luma = r * 0.2126f + g * 0.7152f + b * 0.0722f;
             r = luma + (r - luma) * saturation;
@@ -781,15 +902,15 @@ void glass_solid(Surface *dst, const GlassStyle &style, uint32_t fill, uint32_t 
     for (int y = 0; y < height; ++y) {
         uint32_t *row = &dst->buffer[(size_t)y * stride];
         for (int x = 0; x < width; ++x) {
-            const GlassDistance distance =
-                glass_distance((float)x + 0.5f - hx, (float)y + 0.5f - hy, hx, hy, (float)style.radius);
-            const float t = distance.sd < 0.0f ? -distance.sd : 0.0f;
-            const uint32_t color = t < 1.0f ? edge : (t < 2.0f ? inner : fill);
             const int alpha = gui_rounded_rect_coverage_local(x, y, width, height, style.radius, GUI_ROUNDED_EDGE_ALL);
             if (alpha == 0) {
                 row[x] = 0;
                 continue;
             }
+            const GlassDistance distance =
+                glass_distance((float)x + 0.5f - hx, (float)y + 0.5f - hy, hx, hy, (float)style.radius);
+            const float t = distance.sd < 0.0f ? -distance.sd : 0.0f;
+            const uint32_t color = t < 1.0f ? edge : (t < 2.0f ? inner : fill);
             row[x] = glass_premultiplied((int)((color >> 16) & 0xFFu), (int)((color >> 8) & 0xFFu),
                                          (int)(color & 0xFFu), alpha);
         }
@@ -891,6 +1012,35 @@ bool glass_self_test(void)
     style.dark = 1;
     if (!glass_surface(&src, &dst, style))
         return false;
+
+    // Packed RGB must match the three scalar reads for fused and trilinear
+    // sampling. One-tap weighted rounding is an identity for every byte.
+    static constexpr int test_lods[] = {0, 90, 255, 256, 384, 511, 512, 1024, 1535, 1536, 1791, 1792};
+    const int saved_fused_lod = g_fused_lod;
+    bool sampling_ok = true;
+    for (int pass = 0; pass < (saved_fused_lod < 0 ? 1 : 2) && sampling_ok; ++pass) {
+        g_fused_lod = pass == 0 ? saved_fused_lod : -1;
+        for (size_t l = 0; l < sizeof(test_lods) / sizeof(test_lods[0]) && sampling_ok; ++l) {
+            for (int i = 0; i <= 8; ++i) {
+                const int fx = g_source_min_x - 131 + i * (g_source_max_x - g_source_min_x + 262) / 8;
+                const int fy = g_source_min_y - 131 + i * (g_source_max_y - g_source_min_y + 262) / 8;
+                const uint32_t p = glass_sample_rgb(test_lods[l], fx, fy);
+                if (((p >> 16) & 0xFFu) != (uint32_t)glass_sample_channel(test_lods[l], fx, fy, 16) ||
+                    ((p >> 8) & 0xFFu) != (uint32_t)glass_sample_channel(test_lods[l], fx, fy, 8) ||
+                    (p & 0xFFu) != (uint32_t)glass_sample_channel(test_lods[l], fx, fy, 0)) {
+                    sampling_ok = false;
+                    break;
+                }
+            }
+        }
+    }
+    g_fused_lod = saved_fused_lod;
+    if (!sampling_ok)
+        return false;
+    for (uint32_t value = 0; value < 256; ++value) {
+        if (((value * g_tap_weight_single[0] + 32768u) >> 16) != value)
+            return false;
+    }
 
     if ((output[0] >> 24) != 0)
         return false;
