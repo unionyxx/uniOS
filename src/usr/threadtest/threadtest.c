@@ -31,6 +31,7 @@
 #include <sys/auxv.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/select.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/statfs.h>
@@ -6148,6 +6149,29 @@ static bool scenario_accounts(void)
         ok = false;
     }
 
+    // LOGNAME is not a login-session database here. getlogin reports the
+    // passwd account for the effective uid, independently of that variable.
+    const char *old_logname = getenv("LOGNAME");
+    const bool had_logname = old_logname != NULL;
+    char *saved_logname = had_logname ? strdup(old_logname) : NULL;
+    const bool logname_saved = !had_logname || saved_logname != NULL;
+    bool login_ok = logname_saved && setenv("LOGNAME", "not-the-account", 1) == 0;
+    if (login_ok) {
+        const char *login = getlogin();
+        login_ok = login && strcmp(login, "root") == 0;
+    }
+    if (logname_saved) {
+        const int restored = had_logname ? setenv("LOGNAME", saved_logname, 1) : unsetenv("LOGNAME");
+        login_ok = restored == 0 && login_ok;
+    } else {
+        login_ok = false;
+    }
+    free(saved_logname);
+    if (!login_ok) {
+        LOG_ERROR(LOG_SCOPE, "scenario accounts: getlogin did not use the effective uid account model", 0);
+        ok = false;
+    }
+
     struct passwd pwd;
     struct passwd *found = NULL;
     char buffer[512];
@@ -6507,8 +6531,198 @@ static void *libc_alloc_stress(void *arg)
     return NULL;
 }
 
+// Compile both assert forms in this one binary: the active checks pin success
+// and abort, while the NDEBUG helper proves its expression is not evaluated.
+#ifdef NDEBUG
+#define THREADTEST_ASSERT_RESTORE_NDEBUG
+#undef NDEBUG
+#endif
+#include <assert.h>
+
+static bool libc_assert_active_checks(void)
+{
+    int evaluations = 0;
+    assert((++evaluations, true));
+    return evaluations == 1;
+}
+
+static void libc_assert_failure(void)
+{
+    assert(false);
+    abort();
+}
+
+#define NDEBUG
+#include <assert.h>
+
+static bool libc_assert_disabled_checks(void)
+{
+    int evaluations = 0;
+    assert((++evaluations, false));
+    return evaluations == 0;
+}
+
+#ifndef THREADTEST_ASSERT_RESTORE_NDEBUG
+#undef NDEBUG
+#endif
+#include <assert.h>
+#ifdef THREADTEST_ASSERT_RESTORE_NDEBUG
+#undef THREADTEST_ASSERT_RESTORE_NDEBUG
+#endif
+
+static int libc_environment_child(void)
+{
+    static const char name[] = "UNIOS-libc-putenv";
+    static const char prefix[] = "UNIOS-libc-putenv=";
+    char borrowed[40] = "UNIOS-libc-putenv=one";
+    char replacement[40] = "UNIOS-libc-putenv=replacement";
+
+    if (putenv(borrowed) != 0 || getenv(name) != borrowed + sizeof(prefix) - 1)
+        return 1;
+    strcpy(borrowed, "UNIOS-libc-putenv=mutated");
+    if (strcmp(getenv(name), "mutated") != 0)
+        return 2;
+
+    if (putenv(replacement) != 0 || getenv(name) != replacement + sizeof(prefix) - 1 ||
+        strcmp(getenv(name), "replacement") != 0)
+        return 3;
+    if (setenv(name, "owned", 1) != 0 || strcmp(getenv(name), "owned") != 0)
+        return 4;
+    strcpy(replacement, "UNIOS-libc-putenv=changed");
+    if (strcmp(getenv(name), "owned") != 0)
+        return 5;
+
+    if (putenv(borrowed) != 0 || strcmp(getenv(name), "mutated") != 0 || unsetenv(name) != 0 || getenv(name) != NULL)
+        return 6;
+    if (strcmp(borrowed, "UNIOS-libc-putenv=mutated") != 0)
+        return 7;
+
+    if (setenv("UNIOS-libc-owned", "owned", 1) != 0 || putenv(replacement) != 0)
+        return 8;
+    if (clearenv() != 0 || !environ || environ[0] != NULL || getenv(name) != NULL || getenv("UNIOS-libc-owned") != NULL)
+        return 9;
+    // Clearing a mixture of owned and borrowed entries must leave both stack
+    // strings untouched and the allocator usable.
+    if (strcmp(borrowed, "UNIOS-libc-putenv=mutated") != 0 || strcmp(replacement, "UNIOS-libc-putenv=changed") != 0)
+        return 10;
+    char *allocated = malloc(16);
+    if (!allocated)
+        return 11;
+    free(allocated);
+
+    if (putenv(borrowed) != 0 || strcmp(getenv(name), "mutated") != 0 || unsetenv(name) != 0 || clearenv() != 0)
+        return 12;
+    return 0;
+}
+
+static bool scenario_libc_assert_environment(void)
+{
+    if (!libc_assert_active_checks() || !libc_assert_disabled_checks()) {
+        LOG_ERROR(LOG_SCOPE, "scenario libc: assert success or NDEBUG non-evaluation failed", 0);
+        return false;
+    }
+
+    pid_t child = fork();
+    if (child == 0) {
+        libc_assert_failure();
+        _exit(100);
+    }
+    if (child < 0) {
+        LOG_ERROR(LOG_SCOPE, "scenario libc: assert fork failed, errno %d", errno);
+        return false;
+    }
+    int status = 0;
+    pid_t waited;
+    do {
+        waited = waitpid(child, &status, 0);
+    } while (waited < 0 && errno == EINTR);
+    if (waited != child || !WIFSIGNALED(status) || WTERMSIG(status) != SIGABRT) {
+        LOG_ERROR(LOG_SCOPE, "scenario libc: failing assert child status was %x", status);
+        return false;
+    }
+
+    child = fork();
+    if (child == 0)
+        _exit(libc_environment_child());
+    if (child < 0) {
+        LOG_ERROR(LOG_SCOPE, "scenario libc: environment fork failed, errno %d", errno);
+        return false;
+    }
+    status = 0;
+    do {
+        waited = waitpid(child, &status, 0);
+    } while (waited < 0 && errno == EINTR);
+    if (waited != child || !WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+        LOG_ERROR(LOG_SCOPE, "scenario libc: environment child failed check %d (status %x)",
+                  WIFEXITED(status) ? WEXITSTATUS(status) : -1, status);
+        return false;
+    }
+    return true;
+}
+
+static bool scenario_libc_select_bsearch(void)
+{
+    static const int sorted[] = {-8, -1, 0, 6, 19, 42};
+    for (size_t i = 0; i < sizeof(sorted) / sizeof(sorted[0]); i++) {
+        const int *found =
+            bsearch(&sorted[i], sorted, sizeof(sorted) / sizeof(sorted[0]), sizeof(sorted[0]), libc_int_compare);
+        if (!found || *found != sorted[i])
+            return false;
+    }
+    static const int missing[] = {-9, 3, 43};
+    for (size_t i = 0; i < sizeof(missing) / sizeof(missing[0]); i++) {
+        if (bsearch(&missing[i], sorted, sizeof(sorted) / sizeof(sorted[0]), sizeof(sorted[0]), libc_int_compare) !=
+            NULL)
+            return false;
+    }
+
+    int descriptors[2];
+    if (pipe(descriptors) != 0)
+        return false;
+    bool ok = false;
+    fd_set readers;
+    fd_set writers;
+    struct timeval timeout = {0, 0};
+    FD_ZERO(&readers);
+    FD_ZERO(&writers);
+    FD_SET(descriptors[0], &readers);
+    FD_SET(descriptors[1], &writers);
+    if (select(descriptors[1] + 1, &readers, &writers, NULL, &timeout) != 1 || FD_ISSET(descriptors[0], &readers) ||
+        !FD_ISSET(descriptors[1], &writers))
+        goto out;
+
+    if (write(descriptors[1], "s", 1) != 1)
+        goto out;
+    FD_ZERO(&readers);
+    FD_ZERO(&writers);
+    FD_SET(descriptors[0], &readers);
+    FD_SET(descriptors[1], &writers);
+    timeout = (struct timeval){0, 0};
+    if (select(descriptors[1] + 1, &readers, &writers, NULL, &timeout) != 2 || !FD_ISSET(descriptors[0], &readers) ||
+        !FD_ISSET(descriptors[1], &writers))
+        goto out;
+
+    char byte = 0;
+    if (read(descriptors[0], &byte, 1) != 1 || byte != 's')
+        goto out;
+    FD_ZERO(&readers);
+    FD_SET(descriptors[0], &readers);
+    timeout = (struct timeval){0, 1000};
+    if (select(descriptors[0] + 1, &readers, NULL, NULL, &timeout) != 0 || FD_ISSET(descriptors[0], &readers))
+        goto out;
+    ok = true;
+
+out:
+    close(descriptors[0]);
+    close(descriptors[1]);
+    return ok;
+}
+
 static bool scenario_libc_portability(void)
 {
+    if (!scenario_libc_assert_environment())
+        return false;
+
     char direct[256];
     if (!getcwd(direct, sizeof(direct)))
         return false;
@@ -6521,6 +6735,11 @@ static bool scenario_libc_portability(void)
     errno = 0;
     if (getcwd(NULL, 1) != NULL || errno != ERANGE)
         return false;
+
+    if (!scenario_libc_select_bsearch()) {
+        LOG_ERROR(LOG_SCOPE, "scenario libc: select or bsearch runtime checks failed", 0);
+        return false;
+    }
 
     if (sleep(0) != 0 || usleep(1000) != 0)
         return false;
@@ -6737,6 +6956,8 @@ static bool scenario_libc(void)
     const char invalid_float[] = "not-a-number";
     if (strtod(invalid_float, &end) != 0.0 || end != invalid_float)
         return false;
+    if (atof(decimal) != -1250.0 || atof(invalid_float) != 0.0 || atof("0.125") != 0.125)
+        return false;
     errno = 0;
     if (strtod("1e10000", &end) != __builtin_inf() || errno != ERANGE)
         return false;
@@ -6812,6 +7033,205 @@ static bool scenario_libc(void)
 
 /* ---- stdio: buffered FILE streams over real descriptors. ---------------- */
 
+static bool stdio_check_remove(void)
+{
+    static const char file[] = "/stdio-remove-file";
+    static const char directory[] = "/stdio-remove-directory";
+    static const char link[] = "/stdio-remove-link";
+    bool ok = false;
+    unlink(file);
+    unlink(link);
+    rmdir(directory);
+
+    if (!coreutil_write_fixture(file, "remove-payload\n") || mkdir(directory, 0755) != 0 || symlink(file, link) != 0)
+        goto out;
+    if (remove(link) != 0 || !zlib_file_matches(file, "remove-payload\n", 15))
+        goto out;
+    errno = 0;
+    if (lstat(link, &(struct stat){0}) == 0 || errno != ENOENT || remove(file) != 0)
+        goto out;
+    errno = 0;
+    if (lstat(file, &(struct stat){0}) == 0 || errno != ENOENT || remove(directory) != 0)
+        goto out;
+    errno = 0;
+    if (stat(directory, &(struct stat){0}) == 0 || errno != ENOENT)
+        goto out;
+    ok = true;
+
+out:
+    if (!ok)
+        LOG_ERROR(LOG_SCOPE, "scenario stdio: remove file/directory/symlink failed, errno %d", errno);
+    unlink(link);
+    unlink(file);
+    rmdir(directory);
+    return ok;
+}
+
+static bool stdio_check_mkstemp(void)
+{
+    char first[] = "/stdio-mkstemp-XXXXXX";
+    char second[] = "/stdio-mkstemp-XXXXXX";
+    char invalid[] = "/stdio-mkstemp-XXXXX";
+    int first_fd = -1;
+    int second_fd = -1;
+    bool ok = false;
+
+    errno = 0;
+    if (mkstemp(invalid) != -1 || errno != EINVAL || strcmp(invalid, "/stdio-mkstemp-XXXXX") != 0)
+        goto out;
+    errno = 0;
+    if (mkstemp(NULL) != -1 || errno != EINVAL)
+        goto out;
+
+    first_fd = mkstemp(first);
+    second_fd = mkstemp(second);
+    if (first_fd < 0 || second_fd < 0 || first_fd == second_fd || strcmp(first, second) == 0 ||
+        memcmp(first + strlen(first) - 6, "XXXXXX", 6) == 0 || memcmp(second + strlen(second) - 6, "XXXXXX", 6) == 0)
+        goto out;
+    if (write(first_fd, "first", 5) != 5 || write(second_fd, "second", 6) != 6 || lseek(first_fd, 0, SEEK_SET) != 0 ||
+        lseek(second_fd, 0, SEEK_SET) != 0)
+        goto out;
+    char first_data[5];
+    char second_data[6];
+    if (read(first_fd, first_data, sizeof(first_data)) != (ssize_t)sizeof(first_data) ||
+        read(second_fd, second_data, sizeof(second_data)) != (ssize_t)sizeof(second_data) ||
+        memcmp(first_data, "first", sizeof(first_data)) != 0 || memcmp(second_data, "second", sizeof(second_data)) != 0)
+        goto out;
+    struct stat first_info;
+    struct stat second_info;
+    const int64_t type = filesystem_type(first);
+    // Creation applies 0600 to either backend's live open vnode. After close,
+    // UNIFS derives regular-file modes from content and FAT synthesizes its
+    // own mode, so path lookups below check existence and type, not 0600.
+    if ((type != STATFS_UNIFS_MAGIC && type != STATFS_FAT_MAGIC) || fstat(first_fd, &first_info) != 0 ||
+        fstat(second_fd, &second_info) != 0 || (first_info.st_mode & 07777) != 0600 ||
+        (second_info.st_mode & 07777) != 0600)
+        goto out;
+    if (close(first_fd) != 0)
+        goto out;
+    first_fd = -1;
+    if (close(second_fd) != 0)
+        goto out;
+    second_fd = -1;
+
+    if (stat(first, &first_info) != 0 || stat(second, &second_info) != 0 || !S_ISREG(first_info.st_mode) ||
+        !S_ISREG(second_info.st_mode))
+        goto out;
+    ok = true;
+
+out:
+    if (!ok)
+        LOG_ERROR(LOG_SCOPE, "scenario stdio: mkstemp validation/uniqueness/IO failed, errno %d", errno);
+    if (first_fd >= 0)
+        close(first_fd);
+    if (second_fd >= 0)
+        close(second_fd);
+    unlink(first);
+    unlink(second);
+    return ok;
+}
+
+static bool stdio_check_tmpfile(void)
+{
+    static const char payload[] = "tmpfile-roundtrip";
+    FILE *file = tmpfile();
+    bool ok = false;
+    if (!file)
+        goto out;
+    const int fd = fileno(file);
+    const int descriptor_flags = fcntl(fd, F_GETFD);
+    if (fd < 0 || descriptor_flags < 0 || (descriptor_flags & FD_CLOEXEC) == 0 ||
+        fwrite(payload, 1, sizeof(payload) - 1, file) != sizeof(payload) - 1 || fflush(file) != 0 ||
+        fseek(file, 0, SEEK_SET) != 0)
+        goto out;
+    char actual[sizeof(payload) - 1];
+    if (fread(actual, 1, sizeof(actual), file) != sizeof(actual) || memcmp(actual, payload, sizeof(actual)) != 0 ||
+        fgetc(file) != EOF)
+        goto out;
+    if (fclose(file) != 0) {
+        file = NULL;
+        goto out;
+    }
+    file = NULL;
+    ok = true;
+
+out:
+    if (file)
+        fclose(file);
+    if (!ok)
+        LOG_ERROR(LOG_SCOPE, "scenario stdio: tmpfile roundtrip or CLOEXEC failed, errno %d", errno);
+    return ok;
+}
+
+static bool stdio_check_freopen(void)
+{
+    static const char old_path[] = "/stdio-freopen-old";
+    static const char new_path[] = "/stdio-freopen-new";
+    FILE *file = NULL;
+    bool ok = false;
+    unlink(old_path);
+    unlink(new_path);
+
+    file = fopen(old_path, "w+");
+    if (!file || fwrite("old", 1, 3, file) != 3 || !coreutil_write_fixture(new_path, "stale-data"))
+        goto out;
+    // Reopening returns the same FILE object, flushes the old pending write,
+    // and truncates the newly named file immediately.
+    if (freopen(new_path, "w+", file) != file) {
+        file = NULL;
+        goto out;
+    }
+    struct stat info;
+    if (!zlib_file_matches(old_path, "old", 3) || fstat(fileno(file), &info) != 0 || info.st_size != 0 ||
+        fwrite("fresh", 1, 5, file) != 5)
+        goto out;
+
+    // The second reopen flushes "fresh". Append mode retains it and appends
+    // even after the logical position is moved back to the beginning.
+    if (freopen(new_path, "a+", file) != file) {
+        file = NULL;
+        goto out;
+    }
+    if (!zlib_file_matches(new_path, "fresh", 5) || fseek(file, 0, SEEK_SET) != 0 || fwrite("+", 1, 1, file) != 1 ||
+        fflush(file) != 0 || !zlib_file_matches(new_path, "fresh+", 6))
+        goto out;
+
+    int old_fd = fileno(file);
+    errno = 0;
+    if (freopen("/no/such/stdio-parent/file", "r", file) != NULL || errno != ENOENT) {
+        file = NULL;
+        goto out;
+    }
+    file = NULL; // every freopen failure closes the old stream
+    errno = 0;
+    if (fcntl(old_fd, F_GETFD) != -1 || errno != EBADF)
+        goto out;
+
+    file = fopen(old_path, "r");
+    if (!file)
+        goto out;
+    old_fd = fileno(file);
+    errno = 0;
+    if (freopen(NULL, "r", file) != NULL || errno != ENOTSUP) {
+        file = NULL;
+        goto out;
+    }
+    file = NULL;
+    errno = 0;
+    if (fcntl(old_fd, F_GETFD) != -1 || errno != EBADF)
+        goto out;
+    ok = true;
+
+out:
+    if (file)
+        fclose(file);
+    if (!ok)
+        LOG_ERROR(LOG_SCOPE, "scenario stdio: freopen identity/flush/mode/error check failed, errno %d", errno);
+    unlink(old_path);
+    unlink(new_path);
+    return ok;
+}
+
 static bool scenario_stdio(void)
 {
     static const char path[] = "/data/STDIO.TEST";
@@ -6823,6 +7243,8 @@ static bool scenario_stdio(void)
 
     char short_output[4];
     if (snprintf(short_output, sizeof(short_output), "abcdef") != 6 || strcmp(short_output, "abc") != 0)
+        goto out;
+    if (!stdio_check_remove() || !stdio_check_mkstemp() || !stdio_check_tmpfile() || !stdio_check_freopen())
         goto out;
 
     file = fopen(path, "w+");
