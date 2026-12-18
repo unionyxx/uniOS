@@ -50,6 +50,8 @@ COREUTIL_COMMAND(du);
 COREUTIL_COMMAND(echo);
 COREUTIL_COMMAND(env);
 COREUTIL_COMMAND(false);
+COREUTIL_COMMAND(find);
+COREUTIL_COMMAND(grep);
 COREUTIL_COMMAND(head);
 COREUTIL_COMMAND(id);
 COREUTIL_COMMAND(ln);
@@ -58,6 +60,7 @@ COREUTIL_COMMAND(mkdir);
 COREUTIL_COMMAND(mv);
 COREUTIL_COMMAND(pwd);
 COREUTIL_COMMAND(rm);
+COREUTIL_COMMAND(sed);
 COREUTIL_COMMAND(seq);
 COREUTIL_COMMAND(sleep);
 COREUTIL_COMMAND(sort);
@@ -68,7 +71,9 @@ COREUTIL_COMMAND(touch);
 COREUTIL_COMMAND(tr);
 COREUTIL_COMMAND(true);
 COREUTIL_COMMAND(uname);
+COREUTIL_COMMAND(uniq);
 COREUTIL_COMMAND(wc);
+COREUTIL_COMMAND(xargs);
 
 // ---- diagnostics ------------------------------------------------------------
 
@@ -138,6 +143,37 @@ CuCopyResult cu_stream(int out, int in);
 // Copies `in` to `out`: a regular file goes through its mapping when it can
 // (one copy instead of two), everything else streams.
 CuCopyResult cu_copy(int out, int in);
+
+// Incremental, arbitrary-length input lines. Newlines are removed and reported
+// separately, so a final unterminated line stays distinguishable from an empty
+// one. cu_lines_next returns 1 for a line, 0 at EOF and -1 for a read error.
+typedef struct
+{
+    int fd;
+    uint8_t *chunk;
+    size_t offset;
+    size_t used;
+} CuLines;
+
+void cu_lines_init(CuLines *reader, int fd);
+int cu_lines_next(CuLines *reader, CuBuf *line, bool *newline);
+void cu_lines_destroy(CuLines *reader);
+
+// A 64 KiB buffered descriptor writer for filters that emit line by line.
+typedef struct
+{
+    int fd;
+    uint8_t *data;
+    size_t used;
+} CuOut;
+
+void cu_out_init(CuOut *out, int fd);
+bool cu_out_flush(CuOut *out);
+bool cu_out_write(CuOut *out, const void *data, size_t size);
+bool cu_out_putc(CuOut *out, int c);
+bool cu_out_puts(CuOut *out, const char *text);
+bool cu_out_u64(CuOut *out, uint64_t value);
+void cu_out_destroy(CuOut *out);
 
 // ---- paths and file trees -----------------------------------------------------
 

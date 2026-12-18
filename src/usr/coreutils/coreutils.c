@@ -33,6 +33,9 @@ static const Coreutil k_commands[] = {
     {"env", "[-i] [-u name] [name=value ...] [utility [argument ...]]", "run a program with a modified environment",
      coreutil_env},
     {"false", "", "do nothing unsuccessfully", coreutil_false},
+    {"find", "[-H|-L|-P] [path ...] [expression]", "find files in directory trees", coreutil_find},
+    {"grep", "[-EFHhLchilnqsvwx] [-e pattern] [-f file] [pattern] [file ...]", "print lines matching a pattern",
+     coreutil_grep},
     {"head", "[-n lines | -c bytes] [file ...]", "print the first part of files", coreutil_head},
     {"id", "[-u|-g|-G] [-r] [-n] [user]", "print user and group identity", coreutil_id},
     {"ln", "[-sf] source ... target", "create hard and symbolic links", coreutil_ln},
@@ -41,6 +44,7 @@ static const Coreutil k_commands[] = {
     {"mv", "[-f] source ... target", "move or rename files and directories", coreutil_mv},
     {"pwd", "[-L|-P]", "print the working directory", coreutil_pwd},
     {"rm", "[-f] [-r|-R] file ...", "remove files and directory trees", coreutil_rm},
+    {"sed", "[-En] [-e script] [-f script-file] [script] [file ...]", "edit text with a stream script", coreutil_sed},
     {"seq", "[-w] [-s separator] [first [increment]] last", "print a sequence of numbers", coreutil_seq},
     {"sleep", "duration ...", "wait for the given time", coreutil_sleep},
     {"sort", "[-nruf] [-o output] [file ...]", "sort lines of text", coreutil_sort},
@@ -51,7 +55,10 @@ static const Coreutil k_commands[] = {
     {"tr", "[-c|-C] [-d] [-s] string1 [string2]", "translate, delete and squeeze characters", coreutil_tr},
     {"true", "", "do nothing successfully", coreutil_true},
     {"uname", "[-asnrvm]", "print system information", coreutil_uname},
+    {"uniq", "[-cdu] [-f fields] [-s chars] [input [output]]", "filter adjacent duplicate lines", coreutil_uniq},
     {"wc", "[-c | -m] [-lw] [file ...]", "count lines, words and bytes", coreutil_wc},
+    {"xargs", "[-0prt] [-d delim | -E eof] [-I replace | -L lines | -n max] [utility [argument ...]]",
+     "build and run commands from standard input", coreutil_xargs},
 };
 
 static const Coreutil *find_command(const char *name)
