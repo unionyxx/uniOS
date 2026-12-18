@@ -28,6 +28,8 @@ FAT32_FSINFO_SECTOR = 1
 FAT32_BACKUP_BOOT_SECTOR = 6
 FAT32_ROOT_CLUSTER = 2
 DATA_VOLUME_LABEL = "UNI_DATA"
+LIVE_ROOT_MARKER_NAME = "LIVE.ROOT"
+LIVE_ROOT_MARKER_CONTENT = b"uniOS live root v1\n"
 
 
 def _le16(value: int) -> bytes:
@@ -120,10 +122,157 @@ def make_dir_entry(name11: bytes, attr: int, first_cluster: int, size: int) -> b
     entry = bytearray(32)
     entry[0:11] = name11
     entry[11] = attr
+    # A fixed, valid FAT epoch keeps image generation deterministic.
+    entry[16:18] = _le16(0x0021)  # 1980-01-01: creation and access dates
+    entry[18:20] = _le16(0x0021)
     entry[20:22] = _le16((first_cluster >> 16) & 0xFFFF)
+    entry[24:26] = _le16(0x0021)  # last-write date
     entry[26:28] = _le16(first_cluster & 0xFFFF)
     entry[28:32] = _le32(size)
     return bytes(entry)
+
+
+def lfn_checksum(short_name: bytes) -> int:
+    checksum = 0
+    for value in short_name:
+        checksum = ((checksum >> 1) | ((checksum & 1) << 7)) + value
+        checksum &= 0xFF
+    return checksum
+
+
+FAT_SHORT_CHARS = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_$%'-@~`!(){}^#&")
+FAT_FORBIDDEN_CHARS = frozenset('"*/:<>?\\|')
+
+
+def split_long_name(name: str) -> tuple[str, str]:
+    try:
+        code_units = len(name.encode("utf-16-le")) // 2
+    except UnicodeEncodeError as error:
+        raise ValueError(f"FAT name is not valid Unicode: {name!r}") from error
+    if not name or name in (".", "..") or code_units > 255:
+        raise ValueError(f"invalid FAT name length: {name!r}")
+    if name[-1] in (" ", ".") or any(ord(ch) < 32 or ch in FAT_FORBIDDEN_CHARS for ch in name):
+        raise ValueError(f"invalid FAT name: {name!r}")
+    stem, dot, extension = name.rpartition(".")
+    if not dot or not stem:
+        return name, ""
+    return stem, extension
+
+
+def short_name_for(name: str, used: set[bytes]) -> bytes:
+    long_stem, long_extension = split_long_name(name)
+    stem = "".join(ch for ch in long_stem.upper() if ch in FAT_SHORT_CHARS)
+    extension = "".join(ch for ch in long_extension.upper() if ch in FAT_SHORT_CHARS)[:3]
+    if stem and len(stem) <= 8 and len(long_stem) <= 8 and len(long_extension) <= 3:
+        candidate = stem.ljust(8).encode("ascii") + extension.ljust(3).encode("ascii")
+        if candidate not in used:
+            return candidate
+    for suffix in range(1, 1000000):
+        tail = f"~{suffix}"
+        prefix = (stem or "FILE")[: 8 - len(tail)]
+        candidate = (prefix + tail).ljust(8).encode("ascii") + extension.ljust(3).encode("ascii")
+        if candidate not in used:
+            return candidate
+    raise ValueError(f"unable to allocate FAT short name for {name!r}")
+
+
+def lfn_entry_count(name: str) -> int:
+    split_long_name(name)
+    code_units = len(name.encode("utf-16-le")) // 2
+    return (code_units + 12) // 13
+
+
+def make_lfn_dir_entries(name: str, attr: int, first_cluster: int, size: int, used_short_names: set[bytes]) -> bytes:
+    short_name = short_name_for(name, used_short_names)
+    used_short_names.add(short_name)
+    encoded_name = name.encode("utf-16-le")
+    chunks = [encoded_name[index:index + 26] for index in range(0, len(encoded_name), 26)]
+    encoded = bytearray()
+    for sequence, chunk in reversed(list(enumerate(chunks, start=1))):
+        if len(chunk) < 26:
+            chunk += b"\x00\x00"
+            chunk = chunk.ljust(26, b"\xFF")
+        entry = bytearray(32)
+        entry[0] = sequence | (0x40 if sequence == len(chunks) else 0)
+        entry[1:11] = chunk[:10]
+        entry[11] = 0x0F
+        entry[12] = 0
+        entry[13] = lfn_checksum(short_name)
+        entry[14:26] = chunk[10:22]
+        entry[26:28] = b"\x00\x00"
+        entry[28:32] = chunk[22:26]
+        encoded.extend(entry)
+    encoded.extend(make_dir_entry(short_name, attr, first_cluster, size))
+    return bytes(encoded)
+
+
+def is_plain_short_name(name: str) -> bool:
+    stem, extension = split_long_name(name)
+    return (
+        name == name.upper()
+        and len(stem) <= 8
+        and len(extension) <= 3
+        and all(ch in FAT_SHORT_CHARS for ch in stem + extension)
+    )
+
+
+def vfat_dir_entry_count(name: str) -> int:
+    return 1 if is_plain_short_name(name) else lfn_entry_count(name) + 1
+
+
+def make_vfat_dir_entries(name: str, attr: int, first_cluster: int, size: int, used_short_names: set[bytes]) -> bytes:
+    if is_plain_short_name(name):
+        short_name = fat_name(name)
+        if short_name in used_short_names:
+            raise ValueError(f"duplicate FAT short name: {name!r}")
+        used_short_names.add(short_name)
+        return make_dir_entry(short_name, attr, first_cluster, size)
+    return make_lfn_dir_entries(name, attr, first_cluster, size, used_short_names)
+
+
+def fat_path_key(path: tuple[str, ...]) -> tuple[str, ...]:
+    return tuple(component.casefold() for component in path)
+
+
+def allocated_payload_size(files: dict[tuple[str, ...], bytes], directories: set[tuple[str, ...]],
+                           cluster_size: int) -> int:
+    directory_paths = {()}
+    for path in directories:
+        for length in range(len(path) + 1):
+            directory_paths.add(path[:length])
+    for path in files:
+        if not path:
+            raise ValueError("FAT file path is empty")
+        for length in range(len(path)):
+            directory_paths.add(path[:length])
+
+    entry_counts = {path: 2 if not path else 3 for path in directory_paths}
+    for path in directory_paths:
+        if path:
+            entry_counts[path[:-1]] += vfat_dir_entry_count(path[-1])
+    for path in files:
+        entry_counts[path[:-1]] += vfat_dir_entry_count(path[-1])
+
+    file_bytes = sum(align_up(len(data), cluster_size) for data in files.values() if data)
+    directory_bytes = sum(align_up(count * 32, cluster_size) for count in entry_counts.values())
+    return file_bytes + directory_bytes
+
+
+def required_fat32_image_size(files: dict[tuple[str, ...], bytes], directories: set[tuple[str, ...]]) -> int:
+    # Start with the historical estimate, then account for cluster rounding,
+    # directory chains, both FATs, and the requested free-space headroom.
+    total_bytes = required_image_size(list(files.values()))
+    for _ in range(100):
+        total_sectors = total_bytes // BYTES_PER_SECTOR
+        sectors_per_cluster, _, cluster_count = choose_fat32_layout(total_sectors)
+        cluster_size = sectors_per_cluster * BYTES_PER_SECTOR
+        allocated = allocated_payload_size(files, directories, cluster_size)
+        available = cluster_count * cluster_size
+        required = allocated + DEFAULT_HEADROOM
+        if available >= required:
+            return total_bytes
+        total_bytes += max(1024 * 1024, align_up(required - available, 1024 * 1024))
+    raise ValueError("unable to size FAT32 image")
 
 
 @dataclass
@@ -349,13 +498,11 @@ class Fat32Builder:
         self.image = bytearray(total_bytes)
         self.fat = bytearray(self.sectors_per_fat * BYTES_PER_SECTOR)
         self.root = DirNode(name="")
-        self.root.cluster = FAT32_ROOT_CLUSTER
-        self.next_free_cluster = FAT32_ROOT_CLUSTER + 1
+        self.next_free_cluster = FAT32_ROOT_CLUSTER
         self.label = label
 
         set_fat32_entry(self.fat, 0, 0x0FFFFFF8)
         set_fat32_entry(self.fat, 1, 0x0FFFFFFF)
-        set_fat32_entry(self.fat, FAT32_ROOT_CLUSTER, 0x0FFFFFFF)
 
     def cluster_offset(self, cluster: int) -> int:
         sector = self.first_data_sector + (cluster - 2) * self.sectors_per_cluster
@@ -393,47 +540,97 @@ class Fat32Builder:
     def ensure_dir(self, path_components: list[str]) -> DirNode:
         node = self.root
         for component in path_components:
-            child = node.children.get(component)
-            if child is None:
+            split_long_name(component)
+            folded = component.casefold()
+            if any(name.casefold() == folded for name in node.files):
+                raise ValueError(f"FAT directory/file name collision: {component!r}")
+            existing_name = next((name for name in node.children if name.casefold() == folded), None)
+            if existing_name is None:
                 child = DirNode(name=component, parent=node)
                 node.children[component] = child
+            else:
+                child = node.children[existing_name]
+                if component < existing_name:
+                    del node.children[existing_name]
+                    child.name = component
+                    node.children[component] = child
             node = child
         return node
 
     def add_file(self, path_components: list[str], data: bytes) -> None:
+        if not path_components:
+            raise ValueError("FAT file path is empty")
         directory = self.ensure_dir(path_components[:-1])
-        directory.files[path_components[-1]] = FileNode(name=path_components[-1], data=data)
+        name = path_components[-1]
+        split_long_name(name)
+        folded = name.casefold()
+        if any(existing.casefold() == folded for existing in directory.children) or any(
+            existing.casefold() == folded for existing in directory.files
+        ):
+            raise ValueError(f"duplicate FAT name: {name!r}")
+        directory.files[name] = FileNode(name=name, data=data)
+
+    def directory_size(self, node: DirNode) -> int:
+        # Root also stores its volume label; subdirectories store dot and dot-dot.
+        entries = 2 if node is self.root else 3  # include the end marker
+        entries += sum(vfat_dir_entry_count(name) for name in node.children)
+        entries += sum(vfat_dir_entry_count(name) for name in node.files)
+        return entries * 32
 
     def allocate_directory_clusters(self, node: DirNode) -> None:
-        if node is not self.root:
-            node.cluster = self.allocate_chain(self.cluster_size)
-        for child in node.children.values():
-            self.allocate_directory_clusters(child)
+        node.cluster = self.allocate_chain(self.directory_size(node))
+        if node is self.root and node.cluster != FAT32_ROOT_CLUSTER:
+            raise AssertionError("FAT32 root directory did not receive cluster 2")
+        for name in sorted(node.children):
+            self.allocate_directory_clusters(node.children[name])
 
     def populate_file_data(self, node: DirNode) -> None:
-        for file_node in node.files.values():
-            file_node.cluster = self.allocate_chain(len(file_node.data))
-            self.write_chain(file_node.cluster, file_node.data)
-        for child in node.children.values():
-            self.populate_file_data(child)
+        for name in sorted(node.files):
+            file_node = node.files[name]
+            if file_node.data:
+                file_node.cluster = self.allocate_chain(len(file_node.data))
+                self.write_chain(file_node.cluster, file_node.data)
+        for name in sorted(node.children):
+            self.populate_file_data(node.children[name])
 
     def write_directory(self, node: DirNode) -> None:
         entries = bytearray()
-        if node is not self.root:
-            parent_cluster = node.parent.cluster if node.parent else FAT32_ROOT_CLUSTER
+        used_short_names: set[bytes] = set()
+        if node is self.root:
+            label = self.label.encode("ascii")[:11].ljust(11, b" ")
+            entries.extend(make_dir_entry(label, 0x08, 0, 0))
+        else:
+            parent_cluster = 0 if node.parent is self.root else node.parent.cluster
             entries.extend(make_dir_entry(b".          ", 0x10, node.cluster, 0))
             entries.extend(make_dir_entry(b"..         ", 0x10, parent_cluster, 0))
-        for name, child in sorted(node.children.items()):
-            entries.extend(make_dir_entry(fat_name(name), 0x10, child.cluster, 0))
-        for name, file_node in sorted(node.files.items()):
-            entries.extend(make_dir_entry(fat_name(name), 0x20, file_node.cluster, len(file_node.data)))
+
+        items = []
+        for name in sorted(node.children):
+            child = node.children[name]
+            items.append((name, 0x10, child.cluster, 0))
+        for name in sorted(node.files):
+            file_node = node.files[name]
+            items.append((name, 0x20, file_node.cluster, len(file_node.data)))
+
+        # Literal 8.3 entries cannot be given numeric-tail aliases. Reserve all
+        # of them before allocating aliases for entries that carry LFNs.
+        encoded_entries: dict[str, bytes] = {}
+        for name, attr, cluster, size in items:
+            if is_plain_short_name(name):
+                encoded_entries[name] = make_vfat_dir_entries(name, attr, cluster, size, used_short_names)
+        for name, attr, cluster, size in items:
+            if not is_plain_short_name(name):
+                encoded_entries[name] = make_vfat_dir_entries(name, attr, cluster, size, used_short_names)
+        for name, _, _, _ in items:
+            entries.extend(encoded_entries[name])
+
         entries.extend(b"\x00" * 32)
-        if len(entries) > self.cluster_size:
-            raise ValueError(f"directory {node.name or '/'} exceeds one cluster; multi-cluster dirs not implemented")
+        if len(entries) != self.directory_size(node):
+            raise AssertionError(f"directory size changed while writing {node.name or '/'}")
         self.write_chain(node.cluster, bytes(entries))
 
-        for child in node.children.values():
-            self.write_directory(child)
+        for name in sorted(node.children):
+            self.write_directory(node.children[name])
 
     def finalise(self, hidden_sectors: int) -> bytes:
         self.allocate_directory_clusters(self.root)
@@ -519,7 +716,32 @@ def read_existing_partition_by_label(image_path: Path, label: str, sector_count:
     return None
 
 
-def create_fat_image(output: Path, bootloader: Path, kernel: Path, unifs: Path, label: str) -> None:
+def read_rootfs(rootfs: Path) -> tuple[dict[tuple[str, ...], bytes], set[tuple[str, ...]]]:
+    if not rootfs.is_dir():
+        raise SystemExit(f"build_efi_image: rootfs directory not found: {rootfs}")
+
+    files: dict[tuple[str, ...], bytes] = {}
+    directories: set[tuple[str, ...]] = set()
+
+    def visit(directory: Path, parent: tuple[str, ...]) -> None:
+        for path in sorted(directory.iterdir(), key=lambda item: item.name):
+            components = parent + (path.name,)
+            if path.is_symlink():
+                raise ValueError(f"rootfs contains unsupported symbolic link: {path}")
+            if path.is_dir():
+                directories.add(components)
+                visit(path, components)
+            elif path.is_file():
+                files[components] = path.read_bytes()
+            else:
+                raise ValueError(f"rootfs contains unsupported non-regular file: {path}")
+
+    visit(rootfs, ())
+    return files, directories
+
+
+def create_fat_image(output: Path, bootloader: Path, kernel: Path, unifs: Path, label: str,
+                     rootfs: Path | None = None) -> None:
     for path in (bootloader, kernel, unifs):
         if not path.is_file():
             raise SystemExit(f"build_efi_image: input not found: {path}")
@@ -528,9 +750,23 @@ def create_fat_image(output: Path, bootloader: Path, kernel: Path, unifs: Path, 
         ("KERNEL.ELF",): kernel.read_bytes(),
         ("UNIFS.IMG",): unifs.read_bytes(),
     }
-    builder = Fat32Builder(required_image_size(list(files.values())), label)
-    for components, data in files.items():
-        builder.add_file(list(components), data)
+    directories: set[tuple[str, ...]] = set()
+    if rootfs is not None:
+        rootfs_files, directories = read_rootfs(rootfs)
+        reserved_paths = {fat_path_key(path) for path in files}
+        reserved_paths.add(fat_path_key((LIVE_ROOT_MARKER_NAME,)))
+        for path, data in rootfs_files.items():
+            if fat_path_key(path) in reserved_paths:
+                raise ValueError(f"rootfs file conflicts with required live image file: {'/'.join(path)}")
+            files[path] = data
+        files[(LIVE_ROOT_MARKER_NAME,)] = LIVE_ROOT_MARKER_CONTENT
+
+    image_size = required_fat32_image_size(files, directories)
+    builder = Fat32Builder(image_size, label)
+    for components in sorted(directories):
+        builder.ensure_dir(list(components))
+    for components in sorted(files):
+        builder.add_file(list(components), files[components])
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_bytes(builder.finalise(hidden_sectors=0))
     print(f"[Tool] EFI FAT image created at {output}")
@@ -595,6 +831,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--bootloader")
     parser.add_argument("--kernel")
     parser.add_argument("--unifs")
+    parser.add_argument("--rootfs", help="staged rootfs to add to a FAT image, with LIVE.ROOT")
     parser.add_argument("--efi-image")
     parser.add_argument("--label", default="UNI_OS")
     parser.add_argument("--data-size-mib", type=int, default=DEFAULT_DATA_IMAGE_SIZE // (1024 * 1024))
@@ -613,9 +850,12 @@ def main() -> int:
         if not label or any(ord(ch) > 0x7F for ch in label):
             raise ValueError("label must be non-empty ASCII")
         create_fat_image(output, Path(args.bootloader).resolve(), Path(args.kernel).resolve(),
-                         Path(args.unifs).resolve(), label)
+                         Path(args.unifs).resolve(), label,
+                         Path(args.rootfs).resolve() if args.rootfs else None)
         return 0
 
+    if args.rootfs:
+        raise ValueError("--rootfs is only valid in fat mode")
     if not args.efi_image:
         raise ValueError("disk mode requires --efi-image")
     if args.data_size_mib < 0:
