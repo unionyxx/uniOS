@@ -1774,16 +1774,16 @@ static int fat32_vfs_truncate(VNode *node, uint64_t size)
         return -EIO;
     FAT32Filesystem *fs = node_data->fs;
 
-    spinlock_acquire(&fs->lock);
+    mutex_lock(&fs->lock);
     node_data->read_cluster_index = UINT64_MAX;
     node_data->read_cluster = 0;
     const int storage_result = fat32_adopt_file_storage(node, node_data);
     if (storage_result != 0) {
-        spinlock_release(&fs->lock);
+        mutex_unlock(&fs->lock);
         return storage_result;
     }
     if (size == node->size) {
-        spinlock_release(&fs->lock);
+        mutex_unlock(&fs->lock);
         return 0;
     }
 
@@ -1806,7 +1806,7 @@ static int fat32_vfs_truncate(VNode *node, uint64_t size)
         node->mtime = vfs_now();
         node_data->write_time_pending = true;
     }
-    spinlock_release(&fs->lock);
+    mutex_unlock(&fs->lock);
     return result;
 }
 
@@ -1859,7 +1859,7 @@ static int fat32_vfs_setattr(VNode *node, const VfsAttrs *attrs, uint32_t mask)
         return -EPERM;
 
     int result = 0;
-    spinlock_acquire(&node_data->fs->lock);
+    mutex_lock(&node_data->fs->lock);
     if (mask & VFS_ATTR_MODE) {
         // FAT keeps one permission fact per entry, whether it is read-only,
         // which this driver reports as 0555 against 0755. Any other mode
@@ -1891,7 +1891,7 @@ static int fat32_vfs_setattr(VNode *node, const VfsAttrs *attrs, uint32_t mask)
             result = -EIO;
         }
     }
-    spinlock_release(&node_data->fs->lock);
+    mutex_unlock(&node_data->fs->lock);
     return result;
 }
 
@@ -1899,9 +1899,9 @@ static void fat32_vfs_close(VNode *node)
 {
     auto *node_data = static_cast<FAT32Node *>(node->fs_data);
     if (node_data && node_data->fs) {
-        spinlock_acquire(&node_data->fs->lock);
+        mutex_lock(&node_data->fs->lock);
         fat32_store_write_time(node, node_data);
-        spinlock_release(&node_data->fs->lock);
+        mutex_unlock(&node_data->fs->lock);
     }
     free(node->fs_data);
     node->fs_data = nullptr;
@@ -1918,10 +1918,10 @@ static int fat32_vfs_sync(VNode *node)
         return -1;
     FAT32Filesystem *fs = node_data->fs;
 
-    spinlock_acquire(&fs->lock);
+    mutex_lock(&fs->lock);
     fat32_store_write_time(node, node_data);
     fat32_flush_fsinfo(fs);
-    spinlock_release(&fs->lock);
+    mutex_unlock(&fs->lock);
     return 0;
 }
 
@@ -1934,7 +1934,7 @@ static int64_t fat32_vfs_read(VNode *node, void *buf, uint64_t size, uint64_t of
     if (!fs || offset >= node->size || node->inode_id == 0)
         return 0;
 
-    spinlock_acquire(&fs->lock);
+    mutex_lock(&fs->lock);
     uint64_t to_read = (size < node->size - offset) ? size : (node->size - offset);
     uint32_t cluster_size = fs->bytes_per_sector * fs->sectors_per_cluster;
     const uint64_t skip = offset / cluster_size;
@@ -1953,7 +1953,7 @@ static int64_t fat32_vfs_read(VNode *node, void *buf, uint64_t size, uint64_t of
         cluster = fat_next_cluster(fs, cluster);
         cluster_index++;
         if (cluster >= FAT_CLUSTER_EOF || ++chain_steps > fs->cluster_count) {
-            spinlock_release(&fs->lock);
+            mutex_unlock(&fs->lock);
             return -1;
         }
     }
@@ -1963,7 +1963,7 @@ static int64_t fat32_vfs_read(VNode *node, void *buf, uint64_t size, uint64_t of
     const uint32_t run_capacity = static_cast<uint32_t>((io_bytes + cluster_size - 1) / cluster_size);
     uint8_t *cluster_buf = static_cast<uint8_t *>(malloc(run_capacity * cluster_size));
     if (!cluster_buf) {
-        spinlock_release(&fs->lock);
+        mutex_unlock(&fs->lock);
         return -1;
     }
     uint8_t *out = static_cast<uint8_t *>(buf);
@@ -2007,7 +2007,7 @@ static int64_t fat32_vfs_read(VNode *node, void *buf, uint64_t size, uint64_t of
     node_data->read_cluster_index = cluster_index;
     node_data->read_cluster = cluster;
     free(cluster_buf);
-    spinlock_release(&fs->lock);
+    mutex_unlock(&fs->lock);
     return (int64_t)bytes_read;
 }
 
@@ -2019,13 +2019,13 @@ static int64_t fat32_vfs_write(VNode *node, const void *buf, uint64_t size, uint
     FAT32Filesystem *fs = node_data->fs;
     if (!fs || size == 0)
         return 0;
-    spinlock_acquire(&fs->lock);
+    mutex_lock(&fs->lock);
     node_data->read_cluster_index = UINT64_MAX;
     node_data->read_cluster = 0;
     const uint32_t sector_size = fs->bytes_per_sector;
     const uint32_t cluster_size = sector_size * fs->sectors_per_cluster;
     if (fat32_adopt_file_storage(node, node_data) != 0) {
-        spinlock_release(&fs->lock);
+        mutex_unlock(&fs->lock);
         return -1;
     }
     uint32_t cluster = (uint32_t)node->inode_id;
@@ -2033,7 +2033,7 @@ static int64_t fat32_vfs_write(VNode *node, const void *buf, uint64_t size, uint
     if (cluster == 0) {
         cluster = fat32_allocate_cluster(fs, 0);
         if (cluster >= FAT_CLUSTER_EOF) {
-            spinlock_release(&fs->lock);
+            mutex_unlock(&fs->lock);
             return -1;
         }
         node->inode_id = cluster;
@@ -2061,7 +2061,7 @@ static int64_t fat32_vfs_write(VNode *node, const void *buf, uint64_t size, uint
         }
     }
     if (walk_failed) {
-        spinlock_release(&fs->lock);
+        mutex_unlock(&fs->lock);
         return -1;
     }
 
@@ -2173,7 +2173,7 @@ static int64_t fat32_vfs_write(VNode *node, const void *buf, uint64_t size, uint
         node_data->write_time_pending = true;
     }
 
-    spinlock_release(&fs->lock);
+    mutex_unlock(&fs->lock);
     return (int64_t)bytes_written;
 }
 
@@ -2240,13 +2240,13 @@ static VNode *make_vnode_from_record(FAT32Filesystem *fs, uint32_t dir_cluster, 
     uint64_t nlink = 1;
     if (is_hard_link) {
         FAT32HardLinkWalk walk;
-        const uint64_t flags = spinlock_acquire_irqsave(&fs->lock);
+        mutex_lock(&fs->lock);
         const int walk_result = fat32_find_hard_links(fs, record.cluster, false, &walk);
         if (walk_result == 0) {
             nlink = walk.matches;
             fat32_hard_link_walk_free(&walk);
         }
-        spinlock_release_irqrestore(&fs->lock, flags);
+        mutex_unlock(&fs->lock);
         // Zero cannot distinguish hard-linked empty files, and a lookup must
         // not invent a link count when part of the directory tree is unreadable.
         if (walk_result != 0 || nlink == 0)
@@ -2292,16 +2292,16 @@ static VNode *fat32_vfs_lookup(VNode *dir, const char *name)
     if (!dir_data || !dir_data->fs)
         return nullptr;
 
-    const uint64_t fs_flags = spinlock_acquire_irqsave(&dir_data->fs->lock);
+    mutex_lock(&dir_data->fs->lock);
     DirChain chain;
     if (!dir_chain_load(dir_data->fs, (uint32_t)dir->inode_id, &chain)) {
-        spinlock_release_irqrestore(&dir_data->fs->lock, fs_flags);
+        mutex_unlock(&dir_data->fs->lock);
         return nullptr;
     }
     DirRecord record = {};
     bool found = dir_find_record(&chain, name, &record);
     dir_chain_free(&chain);
-    spinlock_release_irqrestore(&dir_data->fs->lock, fs_flags);
+    mutex_unlock(&dir_data->fs->lock);
     return found ? make_vnode_from_record(dir_data->fs, (uint32_t)dir->inode_id, record) : nullptr;
 }
 
@@ -2313,10 +2313,10 @@ static int fat32_vfs_getdent(VNode *node, uint64_t index, VfsDirent *out)
     if (!node_data || !node_data->fs)
         return -EIO;
 
-    const uint64_t fs_flags = spinlock_acquire_irqsave(&node_data->fs->lock);
+    mutex_lock(&node_data->fs->lock);
     DirChain chain;
     if (!dir_chain_load(node_data->fs, (uint32_t)node->inode_id, &chain)) {
-        spinlock_release_irqrestore(&node_data->fs->lock, fs_flags);
+        mutex_unlock(&node_data->fs->lock);
         return -EIO;
     }
 
@@ -2336,7 +2336,7 @@ static int fat32_vfs_getdent(VNode *node, uint64_t index, VfsDirent *out)
     }
 
     dir_chain_free(&chain);
-    spinlock_release_irqrestore(&node_data->fs->lock, fs_flags);
+    mutex_unlock(&node_data->fs->lock);
     return result;
 }
 
@@ -2348,15 +2348,15 @@ static int fat32_vfs_create(VNode *dir, const char *name)
     if (!dir_data || !dir_data->fs)
         return -1;
 
-    const uint64_t fs_flags = spinlock_acquire_irqsave(&dir_data->fs->lock);
+    mutex_lock(&dir_data->fs->lock);
     DirChain chain;
     if (!dir_chain_load(dir_data->fs, (uint32_t)dir->inode_id, &chain)) {
-        spinlock_release_irqrestore(&dir_data->fs->lock, fs_flags);
+        mutex_unlock(&dir_data->fs->lock);
         return -1;
     }
     if (dir_find_record(&chain, name, nullptr)) {
         dir_chain_free(&chain);
-        spinlock_release_irqrestore(&dir_data->fs->lock, fs_flags);
+        mutex_unlock(&dir_data->fs->lock);
         return -1;
     }
 
@@ -2364,21 +2364,21 @@ static int fat32_vfs_create(VNode *dir, const char *name)
     int entry_count = build_dir_entries(&chain, name, FAT_ATTR_ARCHIVE, 0, 0, entries, 21);
     if (entry_count <= 0) {
         dir_chain_free(&chain);
-        spinlock_release_irqrestore(&dir_data->fs->lock, fs_flags);
+        mutex_unlock(&dir_data->fs->lock);
         return -1;
     }
 
     uint32_t start_index = 0;
     if (!dir_find_free_range(&chain, (uint32_t)entry_count, &start_index)) {
         dir_chain_free(&chain);
-        spinlock_release_irqrestore(&dir_data->fs->lock, fs_flags);
+        mutex_unlock(&dir_data->fs->lock);
         return -1;
     }
     for (int i = 0; i < entry_count; i++) {
         FAT32DirEntry *slot = dir_chain_entry(&chain, start_index + (uint32_t)i);
         if (!slot) {
             dir_chain_free(&chain);
-            spinlock_release_irqrestore(&dir_data->fs->lock, fs_flags);
+            mutex_unlock(&dir_data->fs->lock);
             return -1;
         }
         *slot = entries[i];
@@ -2386,7 +2386,7 @@ static int fat32_vfs_create(VNode *dir, const char *name)
 
     bool ok = dir_chain_save(&chain);
     dir_chain_free(&chain);
-    spinlock_release_irqrestore(&dir_data->fs->lock, fs_flags);
+    mutex_unlock(&dir_data->fs->lock);
     return ok ? 0 : -1;
 }
 
@@ -2404,22 +2404,22 @@ static int fat32_vfs_mkdir(VNode *dir, const char *name, mode_t mode)
     if (!fs)
         return -1;
 
-    spinlock_acquire(&fs->lock);
+    mutex_lock(&fs->lock);
     DirChain chain;
     if (!dir_chain_load(fs, (uint32_t)dir->inode_id, &chain)) {
-        spinlock_release(&fs->lock);
+        mutex_unlock(&fs->lock);
         return -1;
     }
     if (dir_find_record(&chain, name, nullptr)) {
         dir_chain_free(&chain);
-        spinlock_release(&fs->lock);
+        mutex_unlock(&fs->lock);
         return -1;
     }
 
     uint32_t new_cluster = fat32_allocate_cluster(fs, 0);
     if (new_cluster >= FAT_CLUSTER_EOF) {
         dir_chain_free(&chain);
-        spinlock_release(&fs->lock);
+        mutex_unlock(&fs->lock);
         return -1;
     }
 
@@ -2428,42 +2428,42 @@ static int fat32_vfs_mkdir(VNode *dir, const char *name, mode_t mode)
     int entry_count = build_dir_entries(&chain, name, attributes, new_cluster, 0, entries, 21);
     if (entry_count <= 0) {
         dir_chain_free(&chain);
-        spinlock_release(&fs->lock);
+        mutex_unlock(&fs->lock);
         return -1;
     }
 
     uint32_t start_index = 0;
     if (!dir_find_free_range(&chain, (uint32_t)entry_count, &start_index)) {
         dir_chain_free(&chain);
-        spinlock_release(&fs->lock);
+        mutex_unlock(&fs->lock);
         return -1;
     }
     for (int i = 0; i < entry_count; i++) {
         FAT32DirEntry *slot = dir_chain_entry(&chain, start_index + (uint32_t)i);
         if (!slot) {
             dir_chain_free(&chain);
-            spinlock_release(&fs->lock);
+            mutex_unlock(&fs->lock);
             return -1;
         }
         *slot = entries[i];
     }
     if (!dir_chain_save(&chain)) {
         dir_chain_free(&chain);
-        spinlock_release(&fs->lock);
+        mutex_unlock(&fs->lock);
         return -1;
     }
     dir_chain_free(&chain);
 
     DirChain new_dir_chain;
     if (!dir_chain_load(fs, new_cluster, &new_dir_chain)) {
-        spinlock_release(&fs->lock);
+        mutex_unlock(&fs->lock);
         return -1;
     }
     FAT32DirEntry *dot = dir_chain_entry(&new_dir_chain, 0);
     FAT32DirEntry *dotdot = dir_chain_entry(&new_dir_chain, 1);
     if (!dot || !dotdot) {
         dir_chain_free(&new_dir_chain);
-        spinlock_release(&fs->lock);
+        mutex_unlock(&fs->lock);
         return -1;
     }
     kstring::zero_memory(dot, sizeof(FAT32DirEntry));
@@ -2481,7 +2481,7 @@ static int fat32_vfs_mkdir(VNode *dir, const char *name, mode_t mode)
     dotdot->cluster_high = (uint16_t)((parent_cluster >> 16) & 0xFFFF);
     bool ok = dir_chain_save(&new_dir_chain);
     dir_chain_free(&new_dir_chain);
-    spinlock_release(&fs->lock);
+    mutex_unlock(&fs->lock);
     return ok ? 0 : -1;
 }
 
@@ -2513,21 +2513,21 @@ static int fat32_vfs_unlink(VNode *dir, const char *name)
     if (!fs)
         return -1;
 
-    spinlock_acquire(&fs->lock);
+    mutex_lock(&fs->lock);
     DirChain chain;
     if (!dir_chain_load(fs, (uint32_t)dir->inode_id, &chain)) {
-        spinlock_release(&fs->lock);
+        mutex_unlock(&fs->lock);
         return -1;
     }
     DirRecord record = {};
     if (!dir_find_record(&chain, name, &record)) {
         dir_chain_free(&chain);
-        spinlock_release(&fs->lock);
+        mutex_unlock(&fs->lock);
         return -1;
     }
     if (record.is_dir && !fat32_dir_is_empty(fs, record.cluster)) {
         dir_chain_free(&chain);
-        spinlock_release(&fs->lock);
+        mutex_unlock(&fs->lock);
         return -1;
     }
 
@@ -2543,20 +2543,20 @@ static int fat32_vfs_unlink(VNode *dir, const char *name)
         }
         if (walk_result != 0 || link_count == 0) {
             dir_chain_free(&chain);
-            spinlock_release(&fs->lock);
+            mutex_unlock(&fs->lock);
             return -1;
         }
     }
 
     if (!dir_mark_deleted(&chain, record.entry_start_index, record.entry_count)) {
         dir_chain_free(&chain);
-        spinlock_release(&fs->lock);
+        mutex_unlock(&fs->lock);
         return -1;
     }
     bool ok = dir_chain_save(&chain);
     dir_chain_free(&chain);
     if (!ok) {
-        spinlock_release(&fs->lock);
+        mutex_unlock(&fs->lock);
         return -1;
     }
 
@@ -2564,7 +2564,7 @@ static int fat32_vfs_unlink(VNode *dir, const char *name)
     // last marked alias owns the shared chain and releases it.
     if ((!is_hard_link || link_count == 1) && record.cluster >= 2)
         fat32_free_chain(fs, record.cluster);
-    spinlock_release(&fs->lock);
+    mutex_unlock(&fs->lock);
     return 0;
 }
 
@@ -2599,33 +2599,33 @@ static int fat32_vfs_rename(VNode *old_dir, const char *old_name, VNode *new_dir
     if (!fs)
         return -1;
 
-    spinlock_acquire(&fs->lock);
+    mutex_lock(&fs->lock);
     DirChain old_chain;
     if (!dir_chain_load(fs, (uint32_t)old_dir->inode_id, &old_chain)) {
-        spinlock_release(&fs->lock);
+        mutex_unlock(&fs->lock);
         return -1;
     }
     DirRecord record = {};
     if (!dir_find_record(&old_chain, old_name, &record)) {
         dir_chain_free(&old_chain);
-        spinlock_release(&fs->lock);
+        mutex_unlock(&fs->lock);
         return -1;
     }
     if ((uint32_t)old_dir->inode_id == (uint32_t)new_dir->inode_id) {
         bool case_only_rename = name_equal_ci(old_name, new_name) && kstring::strcmp(old_name, new_name) != 0;
         if (!case_only_rename && name_equal_ci(old_name, new_name)) {
             dir_chain_free(&old_chain);
-            spinlock_release(&fs->lock);
+            mutex_unlock(&fs->lock);
             return 0;
         }
         if (!case_only_rename && dir_find_record(&old_chain, new_name, nullptr)) {
             dir_chain_free(&old_chain);
-            spinlock_release(&fs->lock);
+            mutex_unlock(&fs->lock);
             return -1;
         }
         if (!dir_mark_deleted(&old_chain, record.entry_start_index, record.entry_count)) {
             dir_chain_free(&old_chain);
-            spinlock_release(&fs->lock);
+            mutex_unlock(&fs->lock);
             return -1;
         }
         FAT32DirEntry entries[21];
@@ -2637,40 +2637,40 @@ static int fat32_vfs_rename(VNode *old_dir, const char *old_name, VNode *new_dir
         }
         if (entry_count <= 0) {
             dir_chain_free(&old_chain);
-            spinlock_release(&fs->lock);
+            mutex_unlock(&fs->lock);
             return -1;
         }
         uint32_t start = 0;
         if (!dir_find_free_range(&old_chain, (uint32_t)entry_count, &start)) {
             dir_chain_free(&old_chain);
-            spinlock_release(&fs->lock);
+            mutex_unlock(&fs->lock);
             return -1;
         }
         for (int i = 0; i < entry_count; i++) {
             FAT32DirEntry *slot = dir_chain_entry(&old_chain, start + (uint32_t)i);
             if (!slot) {
                 dir_chain_free(&old_chain);
-                spinlock_release(&fs->lock);
+                mutex_unlock(&fs->lock);
                 return -1;
             }
             *slot = entries[i];
         }
         bool ok = dir_chain_save(&old_chain);
         dir_chain_free(&old_chain);
-        spinlock_release(&fs->lock);
+        mutex_unlock(&fs->lock);
         return ok ? 0 : -1;
     }
 
     DirChain new_chain;
     if (!dir_chain_load(fs, (uint32_t)new_dir->inode_id, &new_chain)) {
         dir_chain_free(&old_chain);
-        spinlock_release(&fs->lock);
+        mutex_unlock(&fs->lock);
         return -1;
     }
     if (dir_find_record(&new_chain, new_name, nullptr)) {
         dir_chain_free(&old_chain);
         dir_chain_free(&new_chain);
-        spinlock_release(&fs->lock);
+        mutex_unlock(&fs->lock);
         return -1;
     }
 
@@ -2683,14 +2683,14 @@ static int fat32_vfs_rename(VNode *old_dir, const char *old_name, VNode *new_dir
     if (entry_count <= 0) {
         dir_chain_free(&old_chain);
         dir_chain_free(&new_chain);
-        spinlock_release(&fs->lock);
+        mutex_unlock(&fs->lock);
         return -1;
     }
     uint32_t new_start = 0;
     if (!dir_find_free_range(&new_chain, (uint32_t)entry_count, &new_start)) {
         dir_chain_free(&old_chain);
         dir_chain_free(&new_chain);
-        spinlock_release(&fs->lock);
+        mutex_unlock(&fs->lock);
         return -1;
     }
     for (int i = 0; i < entry_count; i++) {
@@ -2698,7 +2698,7 @@ static int fat32_vfs_rename(VNode *old_dir, const char *old_name, VNode *new_dir
         if (!slot) {
             dir_chain_free(&old_chain);
             dir_chain_free(&new_chain);
-            spinlock_release(&fs->lock);
+            mutex_unlock(&fs->lock);
             return -1;
         }
         *slot = entries[i];
@@ -2706,26 +2706,26 @@ static int fat32_vfs_rename(VNode *old_dir, const char *old_name, VNode *new_dir
     if (!dir_chain_save(&new_chain)) {
         dir_chain_free(&old_chain);
         dir_chain_free(&new_chain);
-        spinlock_release(&fs->lock);
+        mutex_unlock(&fs->lock);
         return -1;
     }
     dir_chain_free(&new_chain);
 
     if (!dir_mark_deleted(&old_chain, record.entry_start_index, record.entry_count)) {
         dir_chain_free(&old_chain);
-        spinlock_release(&fs->lock);
+        mutex_unlock(&fs->lock);
         return -1;
     }
     bool old_ok = dir_chain_save(&old_chain);
     dir_chain_free(&old_chain);
     if (!old_ok) {
-        spinlock_release(&fs->lock);
+        mutex_unlock(&fs->lock);
         return -1;
     }
 
     if (record.is_dir)
         update_directory_parent(fs, record.cluster, (uint32_t)new_dir->inode_id);
-    spinlock_release(&fs->lock);
+    mutex_unlock(&fs->lock);
     return 0;
 }
 
@@ -2743,7 +2743,7 @@ static int fat32_vfs_link(VNode *old_dir, const char *old_name, VNode *new_dir, 
         return -EXDEV;
     FAT32Filesystem *fs = old_data->fs;
 
-    spinlock_acquire(&fs->lock);
+    mutex_lock(&fs->lock);
     DirChain old_chain = {};
     DirChain new_chain = {};
     bool old_loaded = false;
@@ -2898,7 +2898,7 @@ static int fat32_vfs_link(VNode *old_dir, const char *old_name, VNode *new_dir, 
         dir_chain_free(&old_chain);
     if (new_loaded)
         dir_chain_free(&new_chain);
-    spinlock_release(&fs->lock);
+    mutex_unlock(&fs->lock);
     return result;
 }
 
@@ -2977,7 +2977,7 @@ static int fat32_vfs_symlink(VNode *dir, const char *name, const char *target)
     if (target_len > UINT32_MAX)
         return -EFBIG;
 
-    spinlock_acquire(&fs->lock);
+    mutex_lock(&fs->lock);
     DirChain chain = {};
     bool loaded = false;
     FAT32DirEntry entries[21];
@@ -3057,7 +3057,7 @@ static int fat32_vfs_symlink(VNode *dir, const char *name, const char *target)
 
     if (loaded)
         dir_chain_free(&chain);
-    spinlock_release(&fs->lock);
+    mutex_unlock(&fs->lock);
     return result;
 }
 
@@ -3209,11 +3209,11 @@ int fat32_statfs(VNode *root, struct statfs *out)
     if (!fs)
         return -ENODEV;
 
-    const uint64_t flags = spinlock_acquire_irqsave(&fs->lock);
+    mutex_lock(&fs->lock);
     out->f_bsize = out->f_frsize = fs->bytes_per_sector * fs->sectors_per_cluster;
     out->f_blocks = fs->cluster_count;
     out->f_bfree = out->f_bavail = fs->free_cluster_count;
-    spinlock_release_irqrestore(&fs->lock, flags);
+    mutex_unlock(&fs->lock);
     return 0;
 }
 

@@ -1,6 +1,6 @@
 #pragma once
 #include <kernel/fs/block_dev.h>
-#include <kernel/sync/spinlock.h>
+#include <kernel/sync/mutex.h>
 #include <stdint.h>
 #include <uapi/statfs.h>
 
@@ -29,9 +29,9 @@ struct FAT32Filesystem
     uint8_t *fat_cache_data;
     bool fat_cache_valid;
     // Serializes every FAT/directory mutation (and the read-modify-write
-    // walks behind them). Zero-initialized mounts are valid: {0} ==
-    // SPINLOCK_INIT.
-    Spinlock lock;
+    // walks behind them). Device I/O can block, so waiters must sleep rather
+    // than spin with preemption disabled. Zero-initialized mounts are valid.
+    Mutex lock;
     char volume_label[64];
 };
 
