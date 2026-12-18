@@ -16,6 +16,8 @@ _Noreturn void abort(void);
 #endif
 void qsort(void *base, size_t nmemb, size_t size, int (*compare)(const void *, const void *));
 
+void *bsearch(const void *key, const void *base, size_t nmemb, size_t size, int (*compare)(const void *, const void *));
+
 int atoi(const char *str);
 long atol(const char *str);
 long long atoll(const char *str);

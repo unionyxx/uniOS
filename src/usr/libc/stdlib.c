@@ -406,6 +406,25 @@ void qsort(void *base, size_t nmemb, size_t size, int (*compare)(const void *, c
     }
 }
 
+void *bsearch(const void *key, const void *base, size_t nmemb, size_t size, int (*compare)(const void *, const void *))
+{
+    size_t low = 0;
+    size_t high = nmemb;
+    const unsigned char *bytes = base;
+    while (low < high) {
+        const size_t middle = low + (high - low) / 2;
+        const void *element = bytes + middle * size;
+        const int order = compare(key, element);
+        if (order < 0)
+            high = middle;
+        else if (order > 0)
+            low = middle + 1;
+        else
+            return (void *)element;
+    }
+    return NULL;
+}
+
 typedef struct NumScan
 {
     const char *end;

@@ -1,5 +1,8 @@
 #include <errno.h>
+#include <limits.h>
+#include <poll.h>
 #include <string.h>
+#include <sys/select.h>
 #include <sys/socket.h>
 #include <uapi/syscalls.h>
 
@@ -113,6 +116,89 @@ int getsockopt(int sockfd, int level, int optname, void *optval, socklen_t *optl
 {
     return ret_int((int64_t)syscall5(SYS_GETSOCKOPT, (uint64_t)sockfd, (uint64_t)level, (uint64_t)optname,
                                      (uint64_t)optval, (uint64_t)optlen));
+}
+
+static int select_timeout_ms(const struct timeval *timeout)
+{
+    if (!timeout)
+        return -1;
+
+    /* poll takes integer milliseconds. Round up so a positive select timeout
+     * cannot expire early, and saturate values poll cannot represent. */
+    if (timeout->tv_sec > (time_t)(INT_MAX / 1000))
+        return INT_MAX;
+    const int seconds_ms = (int)timeout->tv_sec * 1000;
+    const int microseconds_ms = (int)((timeout->tv_usec + 999) / 1000);
+    if (seconds_ms > INT_MAX - microseconds_ms)
+        return INT_MAX;
+    return seconds_ms + microseconds_ms;
+}
+
+int select(int nfds, fd_set *readfds, fd_set *writefds, fd_set *exceptfds, struct timeval *timeout)
+{
+    if (nfds < 0 || nfds > FD_SETSIZE) {
+        errno = EINVAL;
+        return -1;
+    }
+    if (timeout && (timeout->tv_sec < 0 || timeout->tv_usec < 0 || timeout->tv_usec >= 1000000)) {
+        errno = EINVAL;
+        return -1;
+    }
+
+    struct pollfd fds[FD_SETSIZE];
+    nfds_t count = 0;
+    for (int fd = 0; fd < nfds; fd++) {
+        short events = 0;
+        if (readfds && FD_ISSET(fd, readfds))
+            events |= POLLIN;
+        if (writefds && FD_ISSET(fd, writefds))
+            events |= POLLOUT;
+        if (exceptfds && FD_ISSET(fd, exceptfds))
+            events |= POLLPRI;
+        if (events == 0)
+            continue;
+        fds[count].fd = fd;
+        fds[count].events = events;
+        fds[count].revents = 0;
+        count++;
+    }
+
+    const int polled = poll(count ? fds : NULL, count, select_timeout_ms(timeout));
+    if (polled < 0)
+        return -1;
+    for (nfds_t i = 0; i < count; i++) {
+        if ((fds[i].revents & POLLNVAL) != 0) {
+            errno = EBADF;
+            return -1;
+        }
+    }
+
+    if (readfds)
+        FD_ZERO(readfds);
+    if (writefds)
+        FD_ZERO(writefds);
+    if (exceptfds)
+        FD_ZERO(exceptfds);
+
+    int ready = 0;
+    for (nfds_t i = 0; i < count; i++) {
+        const short events = fds[i].events;
+        const short revents = fds[i].revents;
+        const int fd = fds[i].fd;
+        if ((events & POLLIN) != 0 && (revents & (POLLIN | POLLRDNORM | POLLERR | POLLHUP)) != 0) {
+            FD_SET(fd, readfds);
+            ready++;
+        }
+        if ((events & POLLOUT) != 0 && (revents & (POLLOUT | POLLWRNORM | POLLERR | POLLHUP)) != 0) {
+            FD_SET(fd, writefds);
+            ready++;
+        }
+        if ((events & POLLPRI) != 0 && (revents & POLLPRI) != 0) {
+            FD_SET(fd, exceptfds);
+            ready++;
+        }
+    }
+    return ready;
 }
 
 // ---- uniOS extensions -----------------------------------------------------------

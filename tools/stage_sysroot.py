@@ -75,6 +75,7 @@ PUBLIC_HEADERS = (
     "src/usr/libc/stdio.h",
     "src/usr/libc/stdlib.h",
     "src/usr/libc/string.h",
+    "src/usr/libc/sys/select.h",
     "src/usr/libc/termios.h",
     "src/usr/libc/time.h",
     "src/usr/libc/unistd.h",
@@ -190,7 +191,10 @@ def stage(args: argparse.Namespace) -> None:
         source = source_root / relative
         if not source.is_file():
             raise RuntimeError(f"allowlisted public header not found: {source}")
-        destination = include_output / Path(relative).name if relative.startswith("src/usr/libc/") else output / relative
+        if relative.startswith("src/usr/libc/"):
+            destination = include_output / Path(relative).relative_to("src/usr/libc")
+        else:
+            destination = output / relative
         destination.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source, destination)
 
