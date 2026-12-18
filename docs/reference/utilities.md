@@ -38,6 +38,8 @@ Every command follows the same rules.
 | `echo` | `[-n] [string ...]` | Prints the arguments separated by spaces; `-n` omits the newline. |
 | `env` | `[-i] [-u name] [name=value ...] [utility [argument ...]]` | Prints or modifies the environment, then runs a utility when one is given. |
 | `false` | | Does nothing and exits 1. |
+| `find` | `[-H\|-L\|-P] [path ...] [expression]` | Traverses trees deterministically with name/type/depth/empty predicates, boolean expressions, pruning, and per-result `-exec`. |
+| `grep` | `[-EFHhicLlnsqvwx] [-e pattern] [-f file] [pattern] [file ...]` | Selects lines matching byte-oriented BRE/ERE patterns or fixed strings, with file lists, counts, inversion, and quiet mode. |
 | `head` | `[-n lines \| -c bytes] [file ...]` | Prints the first lines or bytes. `-20` is the old spelling of `-n 20`. |
 | `id` | `[-u\|-g\|-G] [-r] [-n] [user]` | Prints real or effective user and group identity with numeric IDs or names. |
 | `ln` | `[-sf] source ... target` | Creates hard links, or symbolic links with `-s`; `-f` replaces an existing destination. |
@@ -46,6 +48,7 @@ Every command follows the same rules.
 | `mv` | `[-f] source ... target` | Renames when possible and otherwise moves by recursive copy and removal. |
 | `pwd` | `[-L\|-P]` | Prints the working directory. |
 | `rm` | `[-f] [-r\|-R] file ...` | Removes files or recursive directory trees; `-f` ignores missing operands. |
+| `sed` | `[-E] [-n] [-e script] [-f file] [script] [file ...]` | Edits line streams with addresses, groups, substitution/transliteration, hold-space operations, and file input/output commands. |
 | `seq` | `[-w] [-s separator] [first [increment]] last` | Prints a sequence of numbers; `-w` pads to equal width and `-s` sets the separator. |
 | `sleep` | `duration ...` | Waits for the sum of the durations; `s`, `m`, `h` and `d` suffixes are accepted. |
 | `sort` | `[-nruf] [-o output] [file ...]` | Stably sorts arbitrary-length lines with numeric, reverse, unique and ASCII case-folding options. |
@@ -56,7 +59,9 @@ Every command follows the same rules.
 | `tr` | `[-c\|-C] [-d] [-s] string1 [string2]` | Translates, deletes and squeezes bytes, with ranges, escapes, character classes and complements. |
 | `true` | | Does nothing and exits 0. |
 | `uname` | `[-asnrvm]` | Prints the system name, node, kernel commit, build type and architecture selected by short flags. |
+| `uniq` | `[-cdu] [-f fields] [-s chars] [input [output]]` | Filters adjacent repeated lines with counts, repeated-only or unique-only selection, and field/character skipping. |
 | `wc` | `[-c \| -m] [-lw] [file ...]` | Counts lines, words and bytes, or characters with `-m`; several files add a `total` line. |
+| `xargs` | `[-0prt] [-d delim] [-E eof] [-I repl] [-L lines] [-n count] [utility ...]` | Builds argument lists from delimited or quoted input, with replacement, prompting, tracing, and recursive size-based batching. |
 
 With more than one file, `head` and `tail` separate the files with `==> name <==` headers.
 
@@ -83,6 +88,10 @@ Details worth knowing:
 - `uname` takes its commit and build type from the running kernel's `SystemProfile`. `id` reads the real or effective process IDs and resolves names through passwd/group lookup; the primary group is the only group currently available.
 - `date` uses UTC for `time(NULL)`, local zone conversion by default and UTC conversion with `-u`. Its default format is `%a %b %e %T %Z %Y`; a `+format` operand is passed to `strftime`.
 
+`grep` and `sed` share the byte-oriented `cu_regex` engine, with BRE/ERE alternation, captures, bracket classes, and bounded empty-repeat handling. It uses ASCII case folding and leftmost-first matching, not locale-aware or POSIX leftmost-longest matching. Dynamic line buffers are filled in 64 KiB chunks, so input lines are not capped at 64 KiB.
+
+`find` sorts each directory before traversal, tracks symlink cycles, supports `!`, implicit/explicit AND, OR and parentheses, and executes one command per result with a complete-argument `{}` replacement. `xargs` preserves empty items, handles shell-style quoting and NUL-delimited input, and splits oversized batches recursively on `E2BIG`. Its exec-error pipe distinguishes utility statuses 126/127 from an actual exec failure.
+
 ## Reading Files Efficiently
 
 `cat`, `cp`, `head`, `tail` and `wc` treat a regular file as memory: `mmap` maps the file read-only and the command reads the shared pages directly, so the data is copied once on its way out instead of twice. A file that cannot be mapped falls back to a heap copy, and everything else (pipes, terminals, character devices) streams through 64 KiB buffers.
@@ -104,4 +113,4 @@ Debug boots run the threadtest `coreutils` scenario, which:
 
 ## Boundaries
 
-This is not a complete Unix userland. There is no pattern matching yet, so `grep`, `sed` and `expr` are absent; `uniq` is still absent. `touch` has no free-form `-d` date parser, and `chown` cannot change ownership because the account and filesystem models have only root. `ls` has no recursive mode, color or column layout, and `df` has no human-readable mode. `sort` uses byte order and ASCII case folding, with no locale collation or `-k` field keys. `cut -c` and `tr` operate on bytes, not locale-specific multibyte characters. `test -h` and `test -L` use `lstat`, while normal `stat` follows links with a depth limit. `pwd -L` uses an absolute `$PWD` when it names the same directory, and `pwd -P` uses the physical path returned by `getcwd`. The base64 decoder ignores newlines but no other non-alphabet bytes. `head` does not accept negative counts, and `echo` does not interpret escapes. `dd` works on files and standard streams; there are no `/dev/zero`, `/dev/null`, `/dev/urandom` or raw block-device nodes, and no per-file `fsync` conversion. The [POSIX compatibility baseline](compatibility.md) makes no claim about these utilities beyond the scenario above.
+This is not a complete Unix userland. Regex intervals and backreferences are unsupported, and pathological expressions can require substantial backtracking. `grep` has no recursive/context/only-matching modes, `sed` has no in-place editing, labels/branching or multiline `N/D/P`, `uniq` has no zero-delimited or full repeated-group modes, `find` has no regex/time/size/permission predicates or `-delete`, and `xargs` has no `-s`, `-a`, or parallel `-P`. `expr` is absent. `touch` has no free-form `-d` date parser, and `chown` cannot change ownership because the account and filesystem models have only root. `ls` has no recursive mode, color or column layout, and `df` has no human-readable mode. `sort` uses byte order and ASCII case folding, with no locale collation or `-k` field keys. `cut -c` and `tr` operate on bytes, not locale-specific multibyte characters. `test -h` and `test -L` use `lstat`, while normal `stat` follows links with a depth limit. `pwd -L` uses an absolute `$PWD` when it names the same directory, and `pwd -P` uses the physical path returned by `getcwd`. `head` does not accept negative counts, and `echo` does not interpret escapes. `dd` works on files and standard streams; there are no `/dev/zero`, `/dev/null`, `/dev/urandom` or raw block-device nodes, and no per-file `fsync` conversion. The [POSIX compatibility baseline](compatibility.md) makes no claim about these utilities beyond the scenario above.
