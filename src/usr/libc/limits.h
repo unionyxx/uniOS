@@ -5,8 +5,8 @@
 #define SCHAR_MIN (-__SCHAR_MAX__ - 1)
 #define SCHAR_MAX __SCHAR_MAX__
 #define UCHAR_MAX (__SCHAR_MAX__ * 2 + 1)
-#define CHAR_MIN (-__CHAR_MAX__ - 1)
-#define CHAR_MAX __CHAR_MAX__
+#define CHAR_MIN (-__SCHAR_MAX__ - 1)
+#define CHAR_MAX __SCHAR_MAX__
 #define SHRT_MIN (-__SHRT_MAX__ - 1)
 #define SHRT_MAX __SHRT_MAX__
 #define USHRT_MAX (__SHRT_MAX__ * 2 + 1)

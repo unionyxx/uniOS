@@ -168,9 +168,12 @@ class CrossChecks:
         source = direct / "probe.c"
         source.write_text(
             r"""#include <stddef.h>
+#include <limits.h>
 #include <string.h>
 #include <sys/types.h>
 #include <unistd.h>
+
+_Static_assert(CHAR_MIN < 0 && CHAR_MAX > 0, "x86-64 char limits must use the signed-char compiler macros");
 
 static ssize_t (*check_read)(int, void *, size_t) = read;
 static ssize_t (*check_write)(int, const void *, size_t) = write;
