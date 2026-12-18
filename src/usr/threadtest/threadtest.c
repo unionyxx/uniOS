@@ -1884,9 +1884,10 @@ out:
     }
 
 static const char *const coreutil_names[] = {
-    "[",       "base64", "basename", "cat",  "chmod", "chown", "clear", "cp",    "cut", "date",  "dd",    "df",
-    "dirname", "du",     "echo",     "env",  "false", "head",  "id",    "ln",    "ls",  "mkdir", "mv",    "pwd",
-    "rm",      "seq",    "sleep",    "sort", "tail",  "tee",   "test",  "touch", "tr",  "true",  "uname", "wc",
+    "[",    "base64",  "basename", "cat",  "chmod", "chown", "clear", "cp",    "cut",  "date", "dd",
+    "df",   "dirname", "du",       "echo", "env",   "false", "find",  "grep",  "head", "id",   "ln",
+    "ls",   "mkdir",   "mv",       "pwd",  "rm",    "sed",   "seq",   "sleep", "sort", "tail", "tee",
+    "test", "touch",   "tr",       "true", "uname", "uniq",  "wc",    "xargs",
 };
 
 // Reads a descriptor to its end into `buffer`.
@@ -2132,6 +2133,7 @@ static bool scenario_coreutils(void)
     ok &= coreutil_check("true", (char *const[]){"/bin/true", NULL}, 0, "", "", NULL);
     ok &= coreutil_check("false", (char *const[]){"/bin/false", NULL}, 1, "", "", NULL);
     ok &= coreutil_check("clear", CU_ARGS("/bin/clear"), 0, "\x1b[2J\x1b[H", "", NULL);
+    ok &= coreutil_check("clear --", CU_ARGS("/bin/clear", "--"), 0, "\x1b[2J\x1b[H", "", NULL);
     ok &= coreutil_check("clear help", CU_ARGS("/bin/clear", "--help"), 0,
                          "usage: clear\n\nclear the terminal screen\n", "", NULL);
     ok &= coreutil_check("clear version", CU_ARGS("/bin/clear", "--version"), 0, "clear (uniOS coreutils) 1.0\n", "",
@@ -2154,8 +2156,15 @@ static bool scenario_coreutils(void)
     ok &= coreutil_check("tail +3", CU_ARGS("/bin/tail", "-n", "+3", fixture), 0, "gamma\ndelta\n", "", NULL);
     ok &= coreutil_check("tail whole", CU_ARGS("/bin/tail", "-c", "99", fixture), 0, content, "", NULL);
     ok &= coreutil_check("tail none", CU_ARGS("/bin/tail", "-n", "0", fixture), 0, "", "", NULL);
+    // Repeated '-' operands share one offset. head resumes after the lines it
+    // emitted; tail consumed the whole regular input on its first operand.
+    ok &= coreutil_check("head repeated regular stdin", CU_ARGS("/bin/head", "-n", "1", "-", "-"), 0,
+                         "==> - <==\nalpha\n\n==> - <==\nbeta\n", "", fixture);
+    ok &= coreutil_check("tail repeated regular stdin", CU_ARGS("/bin/tail", "-n", "1", "-", "-"), 0,
+                         "==> - <==\ndelta\n\n==> - <==\n", "", fixture);
 
     ok &= coreutil_check("wc", CU_ARGS("/bin/wc", fixture), 0, "4 4 23 /cu-fixture.txt\n", "", NULL);
+    ok &= coreutil_check("wc dash", CU_ARGS("/bin/wc", "-"), 0, "4 4 23 -\n", "", fixture);
     ok &= coreutil_check("wc -l", CU_ARGS("/bin/wc", "-l", fixture), 0, "4 /cu-fixture.txt\n", "", NULL);
     ok &= coreutil_check("wc -c", CU_ARGS("/bin/wc", "-c", utf8), 0, "7 /cu-utf8.txt\n", "", NULL);
     ok &= coreutil_check("wc -m", CU_ARGS("/bin/wc", "-m", utf8), 0, "6 /cu-utf8.txt\n", "", NULL);
@@ -2172,16 +2181,22 @@ static bool scenario_coreutils(void)
     ok &= coreutil_check("seq zero step", CU_ARGS("/bin/seq", "1", "0", "5"), 1, "", "seq: increment cannot be zero\n",
                          NULL);
     ok &= coreutil_check("seq bad number", CU_ARGS("/bin/seq", "x"), 2, "", "seq: operand: 'x'\n", NULL);
+    ok &= coreutil_check("seq infinity", CU_ARGS("/bin/seq", "inf"), 2, "", "seq: operand: 'inf'\n", NULL);
+    ok &= coreutil_check("seq NaN", CU_ARGS("/bin/seq", "nan"), 2, "", "seq: operand: 'nan'\n", NULL);
 
     ok &= coreutil_check("basename suffix", CU_ARGS("/bin/basename", "/usr/lib/libc.so", ".so"), 0, "libc\n", "", NULL);
     ok &= coreutil_check("basename slash", CU_ARGS("/bin/basename", "/a/b/"), 0, "b\n", "", NULL);
     ok &= coreutil_check("basename root", CU_ARGS("/bin/basename", "/"), 0, "/\n", "", NULL);
     ok &= coreutil_check("basename file", CU_ARGS("/bin/basename", "a.txt", ".txt"), 0, "a\n", "", NULL);
+    ok &= coreutil_check("basename --", CU_ARGS("/bin/basename", "--", "-dir/file"), 0, "file\n", "", NULL);
     ok &= coreutil_check("dirname", CU_ARGS("/bin/dirname", "/usr/bin"), 0, "/usr\n", "", NULL);
     ok &= coreutil_check("dirname relative", CU_ARGS("/bin/dirname", "usr"), 0, ".\n", "", NULL);
     ok &= coreutil_check("dirname many", CU_ARGS("/bin/dirname", "/a/b/", "/"), 0, "/a\n/\n", "", NULL);
+    ok &= coreutil_check("dirname --", CU_ARGS("/bin/dirname", "--", "-dir/file"), 0, "-dir\n", "", NULL);
 
     ok &= coreutil_check("sleep bad", CU_ARGS("/bin/sleep", "x"), 2, "", "sleep: time interval: 'x'\n", NULL);
+    ok &= coreutil_check("sleep infinity", CU_ARGS("/bin/sleep", "inf"), 2, "", "sleep: time interval: 'inf'\n", NULL);
+    ok &= coreutil_check("sleep NaN", CU_ARGS("/bin/sleep", "nan"), 2, "", "sleep: time interval: 'nan'\n", NULL);
     {
         struct timespec before;
         struct timespec after;
@@ -2231,12 +2246,15 @@ static bool scenario_coreutils(void)
     static char encoded[] = "/cu-encoded.txt";
     static char encoded_one[] = "/cu-encoded-one.txt";
     static char bad64[] = "/cu-bad64.txt";
+    static char bad64_one_bits[] = "/cu-bad64-one-bits.txt";
+    static char bad64_two_bits[] = "/cu-bad64-two-bits.txt";
     ok &= coreutil_write_fixture(fields, "a:b:c\n") && coreutil_write_fixture(plain, "abc\n") &&
           coreutil_write_fixture(cut_lines, "\nabc\na:b:c\n::\n") && coreutil_write_fixture(small, "aabbaa\n") &&
           coreutil_write_fixture(letters, "a1") && coreutil_write_fixture(space, "a b\n") &&
           coreutil_write_fixture(upper, "AbC\n") && coreutil_write_fixture(digits, "a1b2\n") &&
           coreutil_write_fixture(encoded, "YWxwaGEKYmV0YQpnYW1tYQpkZWx0YQo=\n") &&
-          coreutil_write_fixture(encoded_one, "YWxwaGEK\n") && coreutil_write_fixture(bad64, "A!");
+          coreutil_write_fixture(encoded_one, "YWxwaGEK\n") && coreutil_write_fixture(bad64, "A!") &&
+          coreutil_write_fixture(bad64_one_bits, "YR==") && coreutil_write_fixture(bad64_two_bits, "YWJ=");
 
     ok &= coreutil_check("env -i", CU_ARGS("/bin/env", "-i"), 0, "", "", NULL);
     ok &= coreutil_check("env -i FOO=bar", CU_ARGS("/bin/env", "-i", "FOO=bar", "/bin/env"), 0, "FOO=bar\n", "", NULL);
@@ -2278,8 +2296,9 @@ static bool scenario_coreutils(void)
     ok &= coreutil_check("test -o", CU_ARGS("/bin/test", "-f", "/no/such/cu", "-o", "-f", "/etc/passwd"), 0, "", "",
                          NULL);
     ok &= coreutil_check("test and or", CU_ARGS("/bin/test", "1", "-eq", "2", "-o", "1", "-eq", "1"), 0, "", "", NULL);
-    ok &= coreutil_check("test no unary operand", CU_ARGS("/bin/test", "-n"), 2, "",
-                         "test: unary operator expected: -n\n", NULL);
+    ok &= coreutil_check("test one option-shaped string", CU_ARGS("/bin/test", "-n"), 0, "", "", NULL);
+    ok &= coreutil_check("test one negation-shaped string", CU_ARGS("/bin/test", "!"), 0, "", "", NULL);
+    ok &= coreutil_check("test three argument parentheses", CU_ARGS("/bin/test", "(", "x", ")"), 0, "", "", NULL);
 
     ok &= coreutil_check("bracket x", CU_ARGS("/bin/[", "x", "]"), 0, "", "", NULL);
     ok &= coreutil_check("bracket ! x", CU_ARGS("/bin/[", "!", "x", "]"), 1, "", "", NULL);
@@ -2301,6 +2320,8 @@ static bool scenario_coreutils(void)
     ok &= coreutil_check("cut repeated byte", CU_ARGS("/bin/cut", "-b1,1", plain), 0, "a\n", "", NULL);
     ok &= coreutil_check("cut trailing comma", CU_ARGS("/bin/cut", "-b1,", plain), 2, "", "cut: invalid list: 1,\n",
                          NULL);
+    ok &=
+        coreutil_check("cut bare range", CU_ARGS("/bin/cut", "-b", "-", plain), 2, "", "cut: invalid list: -\n", NULL);
 
     ok &= coreutil_check("tr a b", CU_ARGS("/bin/tr", "a", "b"), 0, "blphb\nbetb\ngbmmb\ndeltb\n", "", fixture);
     ok &= coreutil_check("tr -d a", CU_ARGS("/bin/tr", "-d", "a"), 0, "lph\nbet\ngmm\ndelt\n", "", fixture);
@@ -2318,6 +2339,8 @@ static bool scenario_coreutils(void)
     ok &= coreutil_check("tr trailing escape", CU_ARGS("/bin/tr", "\\", "x"), 2, "", "tr: invalid set: \\\n", NULL);
     ok &= coreutil_check("tr delete extra set", CU_ARGS("/bin/tr", "-d", "a", "b"), 2, "",
                          "usage: tr [-c|-C] [-d] [-s] string1 [string2]\n", NULL);
+    ok &= coreutil_check("tr empty SET2", CU_ARGS("/bin/tr", "a", ""), 2, "",
+                         "tr: SET2 cannot be empty when translation is required\n", plain);
     ok &= coreutil_check("tr space tab", CU_ARGS("/bin/tr", " ", "\t"), 0, "a\tb\n", "", space);
 
     ok &= coreutil_check("base64", CU_ARGS("/bin/base64", fixture), 0, "YWxwaGEKYmV0YQpnYW1tYQpkZWx0YQo=\n", "", NULL);
@@ -2328,6 +2351,10 @@ static bool scenario_coreutils(void)
     ok &= coreutil_check("base64 -d one", CU_ARGS("/bin/base64", "-d", "-"), 0, "alpha\n", "", encoded_one);
     ok &= coreutil_check("base64 -d whole", CU_ARGS("/bin/base64", "-d", "-"), 0, content, "", encoded);
     ok &= coreutil_check("base64 bad", CU_ARGS("/bin/base64", "-d", "-"), 1, "", "base64: invalid input\n", bad64);
+    ok &= coreutil_check("base64 one-byte padding bits", CU_ARGS("/bin/base64", "-d", "-"), 1, "",
+                         "base64: invalid input\n", bad64_one_bits);
+    ok &= coreutil_check("base64 two-byte padding bits", CU_ARGS("/bin/base64", "-d", "-"), 1, "",
+                         "base64: invalid input\n", bad64_two_bits);
 
     coreutil_cleanup_tree("/cu-ls", 0);
     if (mkdir("/cu-ls", 0755) != 0 || mkdir("/cu-ls/sub", 0755) != 0 || !coreutil_write_fixture("/cu-ls/a", "abc\n") ||
@@ -2374,6 +2401,7 @@ static bool scenario_coreutils(void)
         snprintf(expected, sizeof(expected), "uniOS unios %s %s x86_64 x86_64 uniOS\n", uname_profile.kernel_commit,
                  uname_profile.kernel_build_debug ? "debug" : "release");
         ok &= coreutil_check("uname -a", CU_ARGS("/bin/uname", "-a"), 0, expected, "", NULL);
+        ok &= coreutil_check("uname -am", CU_ARGS("/bin/uname", "-am"), 0, expected, "", NULL);
     } else {
         ok = false;
     }
@@ -2598,6 +2626,16 @@ static bool scenario_coreutils(void)
     }
     ok &= coreutil_check("ln directory refused", CU_ARGS("/bin/ln", "/cu-links", "/cu-links/dir-link"), 1, "",
                          "ln: /cu-links/dir-link: Operation not permitted\n", NULL);
+    ok &= coreutil_write_fixture("/cu-links/force-source", "force-source\n") &&
+          coreutil_write_fixture("/cu-links/force-destination", "force-destination\n");
+    ok &= coreutil_check("ln -f missing source",
+                         CU_ARGS("/bin/ln", "-f", "/cu-links/missing-source", "/cu-links/force-destination"), 1, "",
+                         "ln: /cu-links/force-destination: No such file or directory\n", NULL) &&
+          zlib_file_matches("/cu-links/force-destination", "force-destination\n", 18);
+    ok &=
+        coreutil_check("ln -f same path", CU_ARGS("/bin/ln", "-f", "/cu-links/force-source", "/cu-links/force-source"),
+                       1, "", "ln: /cu-links/force-source and /cu-links/force-source are the same file\n", NULL) &&
+        zlib_file_matches("/cu-links/force-source", "force-source\n", 13);
     ok &= coreutil_check("rm original link name", CU_ARGS("/bin/rm", "/cu-links/source"), 0, "", "", NULL) &&
           stat("/cu-links/hard", &link_a) == 0 && link_a.st_nlink == 1 &&
           zlib_file_matches("/cu-links/hard", content, strlen(content));
@@ -2643,8 +2681,12 @@ static bool scenario_coreutils(void)
 
     static char sort_text[] = "/cu-sort-text.txt";
     static char sort_numeric[] = "/cu-sort-numeric.txt";
+    static char sort_unterminated[] = "/cu-sort-unterminated.txt";
     ok &= coreutil_write_fixture(sort_text, "pear\napple\nOrange\nbanana\napple\n") &&
-          coreutil_write_fixture(sort_numeric, "10\n-2\n1.0\n1\n20\n1.5\n");
+          coreutil_write_fixture(sort_numeric, "10\n-2\n1.0\n1\n20\n1.5\n") &&
+          coreutil_write_fixture(sort_unterminated, "zeta\nalpha\nmiddle");
+    ok &= coreutil_check("sort unterminated records", CU_ARGS("/bin/sort", sort_unterminated), 0,
+                         "alpha\nmiddle\nzeta\n", "", NULL);
     ok &= coreutil_check("sort text", CU_ARGS("/bin/sort", sort_text), 0, "Orange\napple\napple\nbanana\npear\n", "",
                          NULL);
     ok &= coreutil_check("sort -f", CU_ARGS("/bin/sort", "-f", sort_text), 0, "apple\napple\nbanana\nOrange\npear\n",
@@ -2678,9 +2720,246 @@ static bool scenario_coreutils(void)
           zlib_file_matches("/cu-sort-long-output", sort_long_expected, sizeof(sort_long_expected));
     unlink(sort_text);
     unlink(sort_numeric);
+    unlink(sort_unterminated);
     unlink("/cu-sort-output.txt");
     unlink("/cu-sort-long-input");
     unlink("/cu-sort-long-output");
+
+    // Text matching and editing, adjacent-line filters, tree expressions and
+    // argv construction all run as separate native programs.
+    static char grep_text[] = "/cu-grep.txt";
+    static char grep_dots[] = "/cu-grep-dots.txt";
+    static char grep_patterns[] = "/cu-grep-patterns.txt";
+    static char uniq_text[] = "/cu-uniq.txt";
+    static char uniq_fields[] = "/cu-uniq-fields.txt";
+    static char uniq_chars[] = "/cu-uniq-chars.txt";
+    ok &= coreutil_write_fixture(grep_text, "alpha\nBeta 123\nalphabet\nAAA\nfoo bar\nlast") &&
+          coreutil_write_fixture(grep_dots, "a.c\nabc\n") &&
+          coreutil_write_fixture(grep_patterns, "^Beta [0-9]+$\n^last$\n") &&
+          coreutil_write_fixture(uniq_text, "one\none\ntwo\ntwo\ntwo\nthree\none\n") &&
+          coreutil_write_fixture(uniq_fields, "x same\ny same\nz other\n") &&
+          coreutil_write_fixture(uniq_chars, "aaX\nabX\nbbY\n");
+
+    ok &= coreutil_check("grep basic", CU_ARGS("/bin/grep", "alpha", grep_text), 0, "alpha\nalphabet\n", "", NULL);
+    ok &= coreutil_check("grep no match", CU_ARGS("/bin/grep", "absent", grep_text), 1, "", "", NULL);
+    ok &= coreutil_check("grep ERE anchors", CU_ARGS("/bin/grep", "-nE", "^(alpha|AAA)$", grep_text), 0,
+                         "1:alpha\n4:AAA\n", "", NULL);
+    ok &= coreutil_check("grep inverted final line", CU_ARGS("/bin/grep", "-v", "^a", grep_text), 0,
+                         "Beta 123\nAAA\nfoo bar\nlast", "", NULL);
+    ok &= coreutil_check("grep word", CU_ARGS("/bin/grep", "-w", "alpha", grep_text), 0, "alpha\n", "", NULL);
+    ok &= coreutil_check("grep whole line", CU_ARGS("/bin/grep", "-x", "alpha", grep_text), 0, "alpha\n", "", NULL);
+    ok &= coreutil_check("grep regex dot", CU_ARGS("/bin/grep", "a.c", grep_dots), 0, "a.c\nabc\n", "", NULL);
+    ok &= coreutil_check("grep fixed dot", CU_ARGS("/bin/grep", "-F", "a.c", grep_dots), 0, "a.c\n", "", NULL);
+    ok &= coreutil_check("grep patterns and fold", CU_ARGS("/bin/grep", "-i", "-e", "beta", "-e", "aaa", grep_text), 0,
+                         "Beta 123\nAAA\n", "", NULL);
+    ok &= coreutil_check("grep pattern file", CU_ARGS("/bin/grep", "-E", "-f", grep_patterns, grep_text), 0,
+                         "Beta 123\nlast", "", NULL);
+    ok &= coreutil_check("grep counts and names", CU_ARGS("/bin/grep", "-c", "alpha", grep_text, grep_text), 0,
+                         "/cu-grep.txt:2\n/cu-grep.txt:2\n", "", NULL);
+    ok &= coreutil_check("grep files with matches", CU_ARGS("/bin/grep", "-l", "alpha", grep_text, grep_dots), 0,
+                         "/cu-grep.txt\n", "", NULL);
+    ok &= coreutil_check("grep files without matches", CU_ARGS("/bin/grep", "-L", "alpha", grep_text, grep_dots), 0,
+                         "/cu-grep-dots.txt\n", "", NULL);
+    ok &= coreutil_check("grep missing", CU_ARGS("/bin/grep", "x", "/cu-no-such-file"), 2, "",
+                         "grep: /cu-no-such-file: No such file or directory\n", NULL);
+    ok &= coreutil_check("grep silent missing", CU_ARGS("/bin/grep", "-s", "x", "/cu-no-such-file"), 2, "", "", NULL);
+    ok &= coreutil_check("grep invalid regex", CU_ARGS("/bin/grep", "[", grep_text), 2, "",
+                         "grep: unterminated bracket expression\n", NULL);
+    ok &= coreutil_check("grep usage", CU_ARGS("/bin/grep"), 2, "",
+                         "usage: grep [-EFHhLchilnqsvwx] [-e pattern] [-f file] [pattern] [file ...]\n", NULL);
+    ok &= coreutil_check("grep help", CU_ARGS("/bin/grep", "--help"), 0,
+                         "usage: grep [-EFHhLchilnqsvwx] [-e pattern] [-f file] [pattern] [file ...]\n\n"
+                         "print lines matching a pattern\n",
+                         "", NULL);
+    ok &= coreutil_pipeline(CU_ARGS("/bin/seq", "10"), CU_ARGS("/bin/grep", "-E", "^[2468]$|10"), "2\n4\n6\n8\n10\n");
+
+    ok &= coreutil_check("uniq", CU_ARGS("/bin/uniq", uniq_text), 0, "one\ntwo\nthree\none\n", "", NULL);
+    ok &= coreutil_check("uniq counts", CU_ARGS("/bin/uniq", "-c", uniq_text), 0,
+                         "      2 one\n      3 two\n      1 three\n      1 one\n", "", NULL);
+    ok &= coreutil_check("uniq repeated", CU_ARGS("/bin/uniq", "-d", uniq_text), 0, "one\ntwo\n", "", NULL);
+    ok &= coreutil_check("uniq unique", CU_ARGS("/bin/uniq", "-u", uniq_text), 0, "three\none\n", "", NULL);
+    ok &= coreutil_check("uniq repeated and unique", CU_ARGS("/bin/uniq", "-du", uniq_text), 0, "", "", NULL);
+    ok &=
+        coreutil_check("uniq skip fields", CU_ARGS("/bin/uniq", "-f1", uniq_fields), 0, "x same\nz other\n", "", NULL);
+    ok &= coreutil_check("uniq skip bytes", CU_ARGS("/bin/uniq", "-s2", uniq_chars), 0, "aaX\nbbY\n", "", NULL);
+    ok &= coreutil_check("uniq output file", CU_ARGS("/bin/uniq", uniq_text, "/cu-uniq-output"), 0, "", "", NULL) &&
+          zlib_file_matches("/cu-uniq-output", "one\ntwo\nthree\none\n", sizeof("one\ntwo\nthree\none\n") - 1);
+    ok &= coreutil_check("uniq missing", CU_ARGS("/bin/uniq", "/cu-no-such-file"), 1, "",
+                         "uniq: /cu-no-such-file: No such file or directory\n", NULL);
+    ok &= coreutil_check("uniq bad skip", CU_ARGS("/bin/uniq", "-f", "x"), 2, "", "uniq: field count: 'x'\n", NULL);
+    ok &= coreutil_pipeline(CU_ARGS("/bin/cat", uniq_text), CU_ARGS("/bin/uniq", "-d"), "one\ntwo\n");
+
+    ok &= coreutil_check("sed global substitute", CU_ARGS("/bin/sed", "s/a/A/g", fixture), 0,
+                         "AlphA\nbetA\ngAmmA\ndeltA\n", "", NULL);
+    ok &= coreutil_check("sed numbered substitute", CU_ARGS("/bin/sed", "s/a/@/2", fixture), 0,
+                         "alph@\nbeta\ngamm@\ndelta\n", "", NULL);
+    ok &= coreutil_check("sed zero-length global", CU_ARGS("/bin/sed", "s/x*/-/g", plain), 0, "-a-b-c-\n", "", NULL);
+    ok &= coreutil_check("sed address range", CU_ARGS("/bin/sed", "-n", "2,3p", fixture), 0, "beta\ngamma\n", "", NULL);
+    ok &= coreutil_check("sed last address", CU_ARGS("/bin/sed", "-n", "$p", fixture), 0, "delta\n", "", NULL);
+    ok &= coreutil_check("sed negated address", CU_ARGS("/bin/sed", "2!d", fixture), 0, "beta\n", "", NULL);
+    ok &= coreutil_check("sed ERE captures", CU_ARGS("/bin/sed", "-En", "s/^(.*)a$/[\\1]/p", fixture), 0,
+                         "[alph]\n[bet]\n[gamm]\n[delt]\n", "", NULL);
+    ok &= coreutil_check("sed command group", CU_ARGS("/bin/sed", "-n", "2,3{s/a/X/;p;}", fixture), 0, "betX\ngXmma\n",
+                         "", NULL);
+    ok &= coreutil_check("sed transliterate", CU_ARGS("/bin/sed", "y/ab/AB/", fixture), 0,
+                         "AlphA\nBetA\ngAmmA\ndeltA\n", "", NULL);
+    ok &= coreutil_check("sed append and insert", CU_ARGS("/bin/sed", "2a after\n3i before", fixture), 0,
+                         "alpha\nbeta\nafter\nbefore\ngamma\ndelta\n", "", NULL);
+    ok &= coreutil_check("sed change range", CU_ARGS("/bin/sed", "2,3cchange", fixture), 0, "alpha\nchange\ndelta\n",
+                         "", NULL);
+    ok &= coreutil_check("sed hold and next", CU_ARGS("/bin/sed", "-n", "h;n;g;p", fixture), 0, "alpha\ngamma\n", "",
+                         NULL);
+    ok &= coreutil_check("sed next print", CU_ARGS("/bin/sed", "-n", "n;p", fixture), 0, "beta\ndelta\n", "", NULL);
+    ok &= coreutil_check("sed multiple scripts", CU_ARGS("/bin/sed", "-n", "-e", "2p", "-e", "3p", fixture), 0,
+                         "beta\ngamma\n", "", NULL);
+    ok &= coreutil_check("sed previous regex", CU_ARGS("/bin/sed", "-e", "s/a/A/", "-e", "s//X/", fixture), 0,
+                         "AlphX\nbetA\ngAmmX\ndeltA\n", "", NULL);
+    ok &= coreutil_write_fixture("/cu-sed-script", "2d\n$s/a/A/\n") &&
+          coreutil_check("sed script file", CU_ARGS("/bin/sed", "-f", "/cu-sed-script", fixture), 0,
+                         "alpha\ngamma\ndeltA\n", "", NULL);
+    ok &= coreutil_check("sed write file", CU_ARGS("/bin/sed", "-n", "s/a/A/w /cu-sed-write", fixture), 0, "", "",
+                         NULL) &&
+          zlib_file_matches("/cu-sed-write", "Alpha\nbetA\ngAmma\ndeltA\n", sizeof("Alpha\nbetA\ngAmma\ndeltA\n") - 1);
+    ok &= coreutil_check("sed read file", CU_ARGS("/bin/sed", "2r /cu-plain.txt", fixture), 0,
+                         "alpha\nbeta\nabc\ngamma\ndelta\n", "", NULL);
+    ok &= coreutil_check("sed empty script", CU_ARGS("/bin/sed", "", fixture), 0, content, "", NULL);
+    ok &= coreutil_check("sed missing", CU_ARGS("/bin/sed", "p", "/cu-no-such-file"), 1, "",
+                         "sed: /cu-no-such-file: No such file or directory\n", NULL);
+    ok &= coreutil_check("sed bad occurrence", CU_ARGS("/bin/sed", "s/a/b/0", fixture), 2, "",
+                         "sed: substitution occurrence starts at 1\n", NULL);
+    ok &= coreutil_check("sed unsupported interval", CU_ARGS("/bin/sed", "s/a\\{2\\}/x/", fixture), 2, "",
+                         "sed: interval expressions are not supported\n", NULL);
+    ok &= coreutil_pipeline(CU_ARGS("/bin/cat", fixture), CU_ARGS("/bin/sed", "-n", "2,4p"), "beta\ngamma\ndelta\n");
+
+    coreutil_cleanup_tree("/cu-find-tree", 0);
+    if (mkdir("/cu-find-tree", 0755) != 0 || mkdir("/cu-find-tree/a", 0755) != 0 ||
+        mkdir("/cu-find-tree/a/sub", 0755) != 0 || mkdir("/cu-find-tree/empty", 0755) != 0 ||
+        !coreutil_write_fixture("/cu-find-tree/a/one.txt", "one\n") ||
+        !coreutil_write_fixture("/cu-find-tree/a/sub/two.txt", "two\n") ||
+        !coreutil_write_fixture("/cu-find-tree/root.c", "root\n") ||
+        !coreutil_write_fixture("/cu-find-tree/empty-file", "") || symlink("a/one.txt", "/cu-find-tree/link") != 0) {
+        LOG_ERROR(LOG_SCOPE, "%s", "scenario coreutils: could not create find fixtures");
+        ok = false;
+    }
+    ok &= coreutil_check("find names", CU_ARGS("/bin/find", "/cu-find-tree", "-name", "*.txt"), 0,
+                         "/cu-find-tree/a/one.txt\n/cu-find-tree/a/sub/two.txt\n", "", NULL);
+    ok &= coreutil_check("find types", CU_ARGS("/bin/find", "/cu-find-tree", "-type", "f"), 0,
+                         "/cu-find-tree/a/one.txt\n/cu-find-tree/a/sub/two.txt\n/cu-find-tree/empty-file\n"
+                         "/cu-find-tree/root.c\n",
+                         "", NULL);
+    ok &= coreutil_check("find depth", CU_ARGS("/bin/find", "/cu-find-tree", "-maxdepth", "1", "-type", "f"), 0,
+                         "/cu-find-tree/empty-file\n/cu-find-tree/root.c\n", "", NULL);
+    ok &= coreutil_check("find empty directory", CU_ARGS("/bin/find", "/cu-find-tree", "-type", "d", "-empty"), 0,
+                         "/cu-find-tree/empty\n", "", NULL);
+    ok &= coreutil_check("find prune",
+                         CU_ARGS("/bin/find", "/cu-find-tree", "-name", "a", "-prune", "-o", "-type", "f", "-print"), 0,
+                         "/cu-find-tree/empty-file\n/cu-find-tree/root.c\n", "", NULL);
+    ok &= coreutil_check("find path", CU_ARGS("/bin/find", "/cu-find-tree", "-path", "*/sub/*"), 0,
+                         "/cu-find-tree/a/sub/two.txt\n", "", NULL);
+    ok &= coreutil_check("find link", CU_ARGS("/bin/find", "/cu-find-tree", "-type", "l"), 0, "/cu-find-tree/link\n",
+                         "", NULL);
+    ok &= coreutil_check("find follow root", CU_ARGS("/bin/find", "-L", "/cu-find-tree/link", "-type", "f"), 0,
+                         "/cu-find-tree/link\n", "", NULL);
+    ok &= coreutil_check("find default print", CU_ARGS("/bin/find", "/cu-find-tree", "-maxdepth", "0"), 0,
+                         "/cu-find-tree\n", "", NULL);
+    ok &= coreutil_check(
+        "find exec", CU_ARGS("/bin/find", "/cu-find-tree", "-maxdepth", "0", "-exec", "/bin/echo", "GOT", "{}", ";"), 0,
+        "GOT /cu-find-tree\n", "", NULL);
+    ok &= coreutil_check("find missing", CU_ARGS("/bin/find", "/cu-no-such-file"), 1, "",
+                         "find: /cu-no-such-file: No such file or directory\n", NULL);
+    ok &= coreutil_check("find bad predicate", CU_ARGS("/bin/find", "/cu-find-tree", "-bogus"), 2, "",
+                         "find: unknown predicate: -bogus\n", NULL);
+    ok &= coreutil_check("find bad type", CU_ARGS("/bin/find", "/cu-find-tree", "-type", "z"), 2, "",
+                         "find: invalid file type: z\n", NULL);
+    {
+        static const char find_zero[] = "/cu-find-tree\0";
+        ok &= coreutil_check(
+                  "find print0",
+                  CU_ARGS("/bin/dash.elf", "-c", "/bin/find /cu-find-tree -maxdepth 0 -print0 > /cu-find-zero"), 0, "",
+                  "", NULL) &&
+              zlib_file_matches("/cu-find-zero", find_zero, sizeof(find_zero) - 1);
+    }
+
+    static char xargs_text[] = "/cu-xargs.txt";
+    static char xargs_replace[] = "/cu-xargs-replace.txt";
+    static char xargs_lines[] = "/cu-xargs-lines.txt";
+    ok &= coreutil_write_fixture(xargs_text, "one \"two words\" three\nfour\n") &&
+          coreutil_write_fixture(xargs_replace, "  one  \n\"two words\"\n") &&
+          coreutil_write_fixture(xargs_lines, "a 1\nb 2\nc 3\n") && coreutil_write_fixture("/cu-empty", "");
+    ok &= coreutil_check("xargs quoting and batches", CU_ARGS("/bin/xargs", "-n2", "echo"), 0,
+                         "one two words\nthree four\n", "", xargs_text);
+    ok &= coreutil_check("xargs trace", CU_ARGS("/bin/xargs", "-n2", "-t", "echo"), 0, "one two words\nthree four\n",
+                         "echo one 'two words'\necho three four\n", xargs_text);
+    ok &= coreutil_check("xargs replace", CU_ARGS("/bin/xargs", "-I{}", "echo", "<{}>"), 0, "<one  >\n<two words>\n",
+                         "", xargs_replace);
+    ok &= coreutil_check("xargs logical lines", CU_ARGS("/bin/xargs", "-L2", "echo"), 0, "a 1 b 2\nc 3\n", "",
+                         xargs_lines);
+    {
+        static const uint8_t zero_items[] = {'a', 0, 't', 'w', 'o', ' ', 'w', 'o', 'r', 'd', 's', 0, 0};
+        ok &= zlib_write_file("/cu-xargs-zero", zero_items, sizeof(zero_items)) &&
+              coreutil_check("xargs NUL items", CU_ARGS("/bin/xargs", "-0", "-n1", "echo"), 0, "a\ntwo words\n\n", "",
+                             "/cu-xargs-zero");
+    }
+    ok &= coreutil_write_fixture("/cu-xargs-colon", "a:b c::") &&
+          coreutil_check("xargs delimiter", CU_ARGS("/bin/xargs", "-d", ":", "-n1", "echo"), 0, "a\nb c\n\n", "",
+                         "/cu-xargs-colon");
+    ok &= coreutil_write_fixture("/cu-xargs-eof", "one two STOP three\n") &&
+          coreutil_check("xargs logical EOF", CU_ARGS("/bin/xargs", "-E", "STOP", "echo"), 0, "one two\n", "",
+                         "/cu-xargs-eof");
+    ok &= coreutil_check("xargs empty default", CU_ARGS("/bin/xargs", "echo"), 0, "\n", "", "/cu-empty");
+    ok &= coreutil_check("xargs empty -r", CU_ARGS("/bin/xargs", "-r", "echo"), 0, "", "", "/cu-empty");
+    ok &= coreutil_check("xargs not found", CU_ARGS("/bin/xargs", "/no/such/cu"), 127, "",
+                         "xargs: /no/such/cu: No such file or directory\n", "/cu-empty");
+    ok &= coreutil_check("xargs false", CU_ARGS("/bin/xargs", "/bin/false"), 123, "", "", "/cu-empty");
+    ok &= coreutil_check("xargs abort 255", CU_ARGS("/bin/xargs", "/bin/dash.elf", "-c", "exit 255"), 124, "",
+                         "xargs: /bin/dash.elf: exited with status 255; aborting\n", "/cu-empty");
+    ok &= coreutil_write_fixture("/cu-xargs-bad", "\"unterminated") &&
+          coreutil_check("xargs unmatched quote", CU_ARGS("/bin/xargs", "echo"), 1, "", "xargs: unmatched quote\n",
+                         "/cu-xargs-bad");
+    ok &= coreutil_check("xargs bad batch", CU_ARGS("/bin/xargs", "-n0"), 2, "", "xargs: argument count: '0'\n", NULL);
+    ok &= coreutil_pipeline(CU_ARGS("/bin/seq", "5"), CU_ARGS("/bin/xargs", "-n2", "echo"), "1 2\n3 4\n5\n");
+    ok &= coreutil_check("dash text pipeline",
+                         CU_ARGS("/bin/dash.elf", "-c", "seq 8 | grep -E '^[2468]$' | sed 's/^/n=/' | xargs -n2 echo"),
+                         0, "n=2 n=4\nn=6 n=8\n", "", NULL);
+    ok &= coreutil_check("dash find pipeline",
+                         CU_ARGS("/bin/dash.elf", "-c", "find /cu-find-tree -name '*.txt' | sed 's!.*/!!' | sort"), 0,
+                         "one.txt\ntwo.txt\n", "", NULL);
+    coreutil_cleanup_tree("/cu-find-tree", 0);
+    unlink("/cu-find-zero");
+
+    // A line can cross the 64 KiB reader buffer in each line-oriented filter.
+    ok &= zlib_write_file("/cu-long-line", sort_long, sizeof(sort_long)) &&
+          coreutil_check("grep long line", CU_ARGS("/bin/dash.elf", "-c", "grep -F xxx /cu-long-line > /cu-grep-long"),
+                         0, "", "", NULL) &&
+          zlib_file_matches("/cu-grep-long", sort_long, sizeof(sort_long)) &&
+          coreutil_check("sed long line", CU_ARGS("/bin/dash.elf", "-c", "sed '' /cu-long-line > /cu-sed-long"), 0, "",
+                         "", NULL) &&
+          zlib_file_matches("/cu-sed-long", sort_long, sizeof(sort_long)) &&
+          coreutil_check("uniq long line", CU_ARGS("/bin/dash.elf", "-c", "uniq /cu-long-line /cu-uniq-long"), 0, "",
+                         "", NULL) &&
+          zlib_file_matches("/cu-uniq-long", sort_long, sizeof(sort_long));
+
+    unlink(grep_text);
+    unlink(grep_dots);
+    unlink(grep_patterns);
+    unlink(uniq_text);
+    unlink(uniq_fields);
+    unlink(uniq_chars);
+    unlink("/cu-uniq-output");
+    unlink("/cu-sed-script");
+    unlink("/cu-sed-write");
+    unlink(xargs_text);
+    unlink(xargs_replace);
+    unlink(xargs_lines);
+    unlink("/cu-xargs-zero");
+    unlink("/cu-xargs-colon");
+    unlink("/cu-xargs-eof");
+    unlink("/cu-xargs-bad");
+    unlink("/cu-empty");
+    unlink("/cu-long-line");
+    unlink("/cu-grep-long");
+    unlink("/cu-sed-long");
+    unlink("/cu-uniq-long");
 
     // File creation, trees, block copies, disk usage and rename fallback.
     coreutil_cleanup_tree("/cu-fileops", 0);
@@ -2884,6 +3163,8 @@ static bool scenario_coreutils(void)
     unlink(encoded);
     unlink(encoded_one);
     unlink(bad64);
+    unlink(bad64_one_bits);
+    unlink(bad64_two_bits);
     unlink(fixture);
     unlink(utf8);
     unlink(tee_path);
