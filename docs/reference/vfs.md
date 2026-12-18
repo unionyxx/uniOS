@@ -21,7 +21,7 @@ Uid-only model: uid 0 bypasses checks; otherwise owner bits apply when the uid m
 ## Open Semantics
 
 - `O_CREAT` creates through the parent directory's `create` op, then looks up.
-- `O_TRUNC`, `ftruncate`, and path truncation refuse to resize a file while the same file is open through another vnode or has any live file mapping. The mapped-file registry covers never-faulted, clean-populated, and private-COW mappings. Truncation shares the same cache barrier: dirty pages are written back and cached pages are invalidated before the filesystem changes its storage layout; a pinned or mapped page returns `EBUSY`, and an unflushable dirty page returns `EIO` without discarding it.
+- `O_TRUNC`, `ftruncate`, and path truncation refuse to resize a file while the same file is open through another vnode or has any live file mapping. The mapped-file registry covers never-faulted, clean-populated, and private-COW mappings. Truncation shares the same cache barrier: dirty pages are written back and cached pages are invalidated before the filesystem changes its storage layout; a pinned or mapped page returns `EBUSY`, and an unflushable dirty page returns `EIO` without discarding it. Explicit `utimensat`/`futimens` changes flush older dirty data before storing the selected times, so close-time writeback cannot replace them with a later write timestamp.
 - `O_APPEND` anchors every write at the current EOF.
 - Descriptors: 128 per process, allocation starts at fd 3.
 

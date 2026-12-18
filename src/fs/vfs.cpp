@@ -2722,6 +2722,14 @@ static int vfs_set_times(VNode *node, const struct timespec *times)
     }
     if (mask == 0)
         return 0;
+    if (node->ops == &fat32_file_ops || node->ops == &unifs_file_ops) {
+        // Dirty data written before the explicit timestamp must reach the
+        // filesystem first. Otherwise close-time writeback can mark the file
+        // modified again and replace the time the caller just selected.
+        const int flush_result = pc_purge_vnode(node);
+        if (flush_result != 0)
+            return flush_result;
+    }
     return vfs_setattr(node, &attrs, mask);
 }
 
