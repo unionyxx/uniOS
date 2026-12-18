@@ -70,6 +70,7 @@ PUBLIC_HEADERS = (
     "src/usr/libc/pthread.h",
     "src/usr/libc/pwd.h",
     "src/usr/libc/pty.h",
+    "src/usr/libc/sched.h",
     "src/usr/libc/setjmp.h",
     "src/usr/libc/signal.h",
     "src/usr/libc/stdio.h",

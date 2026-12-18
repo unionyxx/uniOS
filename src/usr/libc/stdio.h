@@ -33,6 +33,9 @@ void perror(const char *s);
 int remove(const char *path);
 
 FILE *fopen(const char *path, const char *mode);
+/* The old file is closed even if reopening fails. Mode-only reopening with a
+ * null path is unsupported and fails with ENOTSUP. */
+FILE *freopen(const char *path, const char *mode, FILE *stream);
 FILE *tmpfile(void);
 FILE *fdopen(int fd, const char *mode);
 int fclose(FILE *stream);

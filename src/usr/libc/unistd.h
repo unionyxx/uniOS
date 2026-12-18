@@ -1,4 +1,5 @@
 #pragma once
+#include <sched.h>
 #include <signal.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -72,7 +73,6 @@ unsigned int alarm(unsigned int seconds);
 unsigned int sleep(unsigned int seconds);
 int usleep(useconds_t usec);
 int pause(void);
-int sched_yield(void);
 void yield(void); // older name of sched_yield
 
 /* ---- Descriptors and files ---------------------------------------------- */

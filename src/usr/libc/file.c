@@ -623,6 +623,17 @@ static int parse_mode(const char *mode, uint32_t *flags, int *open_flags)
     return 0;
 }
 
+static void file_set_initial_position(FILE *file)
+{
+    if ((file->flags & FILE_APPEND) != 0) {
+        const int64_t end = lseek(file->fd, 0, SEEK_END);
+        file->position = end >= 0 ? end : 0;
+    } else {
+        const int64_t current = lseek(file->fd, 0, SEEK_CUR);
+        file->position = current >= 0 ? current : 0;
+    }
+}
+
 static FILE *file_alloc(int fd, uint32_t flags)
 {
     FILE *file = calloc(1, sizeof(*file));
@@ -633,13 +644,7 @@ static FILE *file_alloc(int fd, uint32_t flags)
     file->fd = fd;
     file->flags = flags;
     file->capacity = BUFSIZ;
-    if ((flags & FILE_APPEND) != 0) {
-        const int64_t end = lseek(fd, 0, SEEK_END);
-        file->position = end >= 0 ? end : 0;
-    } else {
-        const int64_t current = lseek(fd, 0, SEEK_CUR);
-        file->position = current >= 0 ? current : 0;
-    }
+    file_set_initial_position(file);
     file_list_add(file);
     return file;
 }
@@ -723,6 +728,54 @@ FILE *fopen(const char *path, const char *mode)
     close(fd);
     errno = error;
     return NULL;
+}
+
+FILE *freopen(const char *path, const char *mode, FILE *file)
+{
+    if (!file_valid(file))
+        return NULL;
+
+    const uint32_t static_flag = file->flags & FILE_STATIC;
+    if ((file->flags & FILE_LAST_WRITE) != 0)
+        (void)file_flush_output(file);
+    /* freopen closes the old file first and ignores flush/close failures. */
+    (void)close(file->fd);
+    if ((file->flags & FILE_BUFFER_OWNED) != 0)
+        free(file->buffer);
+
+    file->fd = -1;
+    file->flags = static_flag | FILE_CLOSED;
+    file->buffer = NULL;
+    file->capacity = BUFSIZ;
+    file->pos = 0;
+    file->len = 0;
+    file->position = 0;
+    file->error = 0;
+    file->eof = 0;
+    file->has_unget = 0;
+    if (file == &g_stdout)
+        g_stdout_mode_initialized = false;
+
+    uint32_t flags = 0;
+    int open_flags = 0;
+    if (!path) {
+        errno = ENOTSUP;
+        return NULL;
+    }
+    if (parse_mode(mode, &flags, &open_flags) != 0) {
+        errno = EINVAL;
+        return NULL;
+    }
+    const int fd = open(path, open_flags, 0666);
+    if (fd < 0)
+        return NULL;
+
+    file->fd = fd;
+    file->flags = static_flag | flags;
+    if (file == &g_stderr)
+        file->flags |= FILE_UNBUFFERED;
+    file_set_initial_position(file);
+    return file;
 }
 
 FILE *tmpfile(void)
