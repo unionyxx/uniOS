@@ -373,6 +373,30 @@ void gui_blit_alpha(Surface *dest, Surface *src, int32_t dest_x, int32_t dest_y)
 // the source here is straight alpha, so opaque pixels overwrite and partial
 // pixels blend against the destination. Shared by imageviewer and files thumbnails.
 void gui_blit_argb(Surface *dest, const uint32_t *pixels, int32_t src_w, int32_t src_h, int32_t dest_x, int32_t dest_y);
+
+typedef struct
+{
+    int radius;
+    int blur_radius;
+    // Straight-alpha tint applied to the blurred backdrop. The RGB channels
+    // are also the solid/fallback body color.
+    uint32_t tint;
+    // Body coverage: 0 leaves the backdrop untouched, 255 selects a solid body.
+    uint8_t opacity;
+    uint8_t saturation_pct;
+    uint32_t rim_color;
+} GuiGlassPanelStyle;
+
+GuiGlassPanelStyle gui_glass_panel_style_for_ui(int radius, uint32_t transparency_level);
+GuiGlassPanelStyle gui_glass_menu_style_for_ui(int radius, uint32_t transparency_level);
+// Render one panel over an already-composed opaque surface. Reads may extend
+// blur_radius beyond panel, but writes are restricted to panel intersect clip
+// and the surface. An empty clip selects the full surface. Reused bounded
+// scratch keeps rendering allocation-free. False means solid fallback was used.
+bool gui_draw_glass_panel(Surface *surface, Rect panel, Rect clip, const GuiGlassPanelStyle *style);
+// Theme-independent foregrounds sampled from the actual glass backdrop.
+uint32_t gui_glass_text_color(uint32_t backdrop, bool muted);
+
 void gui_blit_rect(Surface *dest, Surface *src, int32_t dx, int32_t dy, int32_t sx, int32_t sy, int32_t w, int32_t h);
 void gui_blit_rect_fill(Surface *dest, Surface *src, int32_t dx, int32_t dy, int32_t sx, int32_t sy, int32_t w,
                         int32_t h, uint32_t fill);
@@ -381,9 +405,15 @@ void gui_blit_to_screen_rect(Surface *src, int32_t x, int32_t y, int32_t w, int3
 bool gui_load_uoic(const char *path, uint32_t logical_px, uint32_t display_scale_pct, Surface *out);
 bool gui_load_uowp(const char *path, uint16_t preferred_variant, uint32_t target_width, uint32_t target_height,
                    Surface *out);
+// Wallpaper packages and ordinary images share one loader. max_file_bytes is
+// an optional source-size bound for lazy previews; zero applies no extra bound.
+bool gui_wallpaper_name_supported(const char *name);
+bool gui_load_wallpaper(const char *path, uint16_t preferred_variant, uint32_t target_width, uint32_t target_height,
+                        uint32_t max_file_bytes, Surface *out);
 bool gui_load_uocu(const char *path, uint16_t cursor_role, uint32_t logical_px, uint32_t display_scale_pct,
                    uint16_t preferred_variant, Surface *out, uint16_t *hotspot_x, uint16_t *hotspot_y,
                    uint32_t *frame_duration_ms);
+// Smooth center-crop cover scaling with straight-alpha source compositing.
 void gui_blit_scaled_cover(Surface *dest, const Surface *src);
 
 bool gui_intersect_rect(int x1, int y1, int w1, int h1, int x2, int y2, int w2, int h2, int *ox, int *oy, int *ow,
@@ -403,6 +433,7 @@ int gui_storage_mode(void);
 // from a user action, never from a draw path.
 bool gui_storage_wait_writable(uint32_t timeout_ms);
 void gui_apply_theme(GuiThemeMode mode);
+void gui_apply_accent_color(uint32_t rgb);
 bool gui_sync_theme_from_registry(void);
 int gui_ui_scale_pct(void);
 int gui_scaled_metric(int base_px);
@@ -511,11 +542,19 @@ int gui_popup_menu_hit_test(const GuiMenuItem *items, int count, int x, int y, i
 void gui_draw_popup_menu(Surface *s, int x, int y, int w, const GuiMenuItem *items, int count, int hovered_index);
 void gui_draw_popup_menu_ext(Surface *s, int x, int y, int w, const GuiMenuItem *items, int count, int hovered_index,
                              const char *const *accel_labels, const bool *checked_flags);
-// Compositor-safe variant: the translucent shadow is blended only inside the
-// clip rect. Overlay redraws run once per damage rect; an unclipped shadow
-// re-blends over pixels a previous rect already shadowed and darkens further
-// with every extra rect (cursor movement, hover). Menu body and items are
-// opaque and therefore safe unclipped.
+typedef enum GuiPopupMenuMaterial
+{
+    GUI_POPUP_MENU_OPAQUE = 0,
+    GUI_POPUP_MENU_GLASS,
+    GUI_POPUP_MENU_CONTENTS,
+} GuiPopupMenuMaterial;
+// Compositor-safe variants clip every translucent operation. GLASS samples an
+// opaque surface in place; CONTENTS draws only items over a panel supplied by
+// the compositor, which is required for transparent shell canvases.
+void gui_draw_popup_menu_material_clipped(Surface *s, int x, int y, int w, const GuiMenuItem *items, int count,
+                                          int hovered_index, const char *const *accel_labels, const bool *checked_flags,
+                                          GuiPopupMenuMaterial material, const GuiGlassPanelStyle *glass_style,
+                                          int32_t clip_x, int32_t clip_y, int32_t clip_w, int32_t clip_h);
 void gui_draw_popup_menu_clipped(Surface *s, int x, int y, int w, const GuiMenuItem *items, int count,
                                  int hovered_index, int32_t clip_x, int32_t clip_y, int32_t clip_w, int32_t clip_h);
 void gui_draw_popup_menu_ext_clipped(Surface *s, int x, int y, int w, const GuiMenuItem *items, int count,

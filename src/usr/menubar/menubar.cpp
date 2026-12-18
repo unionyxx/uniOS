@@ -640,41 +640,60 @@ static Rect menubar_menu_shadow_rect(const Rect &menu_rect)
     return Rect{menu_rect.x - pad, menu_rect.y - pad, menu_rect.w + pad * 2, menu_rect.h + pad * 2};
 }
 
-// A menubar dropdown hangs directly off the bar, so the top of its shadow
-// falls in the bar's own rows. The bar is a transparent overlay, and this
-// band is drawn before the labels so they stay crisp on top of it. The menu
-// itself is drawn later with a clip that starts at its top edge, so nothing
-// is drawn twice.
-static void draw_menu_shadow_top(Surface *canvas, int x, int y, int w, int h)
+static void publish_dropdown_rect(Registry *reg, const Rect &rect)
 {
-    int pad = gui_panel_shadow_pad();
-    gui_draw_panel_shadow_clipped(canvas, x, y, w, h, gui_corner_radius(w, h, gui_radius_utility()), x - pad, y - pad,
-                                  w + pad * 2, pad);
+    if (!reg)
+        return;
+    if (reg->mb_dropdown_x == rect.x && reg->mb_dropdown_y == rect.y && reg->mb_dropdown_w == rect.w &&
+        reg->mb_dropdown_h == rect.h) {
+        return;
+    }
+    reg->mb_dropdown_seq++;
+    asm volatile("sfence" ::: "memory");
+    reg->mb_dropdown_x = rect.x;
+    reg->mb_dropdown_y = rect.y;
+    reg->mb_dropdown_w = rect.w;
+    reg->mb_dropdown_h = rect.h;
+    asm volatile("sfence" ::: "memory");
+    reg->mb_dropdown_seq++;
+    asm volatile("sfence" ::: "memory");
 }
 
-// The dropdown itself is clipped to start at its top edge; the shadow above
-// it comes from draw_menu_shadow_top().
-static void menubar_menu_clip(int menu_y0, int32_t *cx, int32_t *cy, int32_t *cw, int32_t *ch, const Surface *canvas)
+static void menubar_menu_clip(int menu_y0, const Rect &dirty, int32_t *cx, int32_t *cy, int32_t *cw, int32_t *ch,
+                              const Surface *canvas)
 {
     *cx = 0;
     *cy = menu_y0;
     *cw = (int32_t)canvas->width;
     *ch = (int32_t)canvas->height - menu_y0;
+    int32_t ix = 0, iy = 0, iw = 0, ih = 0;
+    if (gui_intersect_rect(*cx, *cy, *cw, *ch, dirty.x, dirty.y, dirty.w, dirty.h, &ix, &iy, &iw, &ih)) {
+        *cx = ix;
+        *cy = iy;
+        *cw = iw;
+        *ch = ih;
+    } else {
+        *cw = 0;
+        *ch = 0;
+    }
 }
 
-void draw_menu(Surface *canvas, Registry *reg, int mx, int my)
+void draw_menu(Surface *canvas, Registry *reg, int mx, int my, const Rect &dirty)
 {
     SystemMenuModel model = build_system_menu_model(reg);
     int menu_x0 = menu_x();
     int menu_y0 = menu_y();
+    publish_dropdown_rect(reg, {menu_x0, menu_y0, model.width, model.height});
     int hovered_index = gui_popup_menu_hit_test(model.items, model.count, menu_x0, menu_y0, model.width, mx, my);
     int32_t cx, cy, cw, ch;
-    menubar_menu_clip(menu_y0, &cx, &cy, &cw, &ch, canvas);
-    gui_draw_popup_menu_clipped(canvas, menu_x0, menu_y0, model.width, model.items, model.count, hovered_index, cx, cy,
-                                cw, ch);
+    menubar_menu_clip(menu_y0, dirty, &cx, &cy, &cw, &ch, canvas);
+    if (cw > 0 && ch > 0)
+        gui_draw_popup_menu_material_clipped(canvas, menu_x0, menu_y0, model.width, model.items, model.count,
+                                             hovered_index, nullptr, nullptr, GUI_POPUP_MENU_CONTENTS, nullptr, cx, cy,
+                                             cw, ch);
 }
 
-void draw_menubar(Surface *canvas, Registry *reg)
+void draw_menubar(Surface *canvas, Registry *reg, const Rect &dirty)
 {
     int bar_h = menubar_h();
     const GuiFont *app_font = gui_font_title();
@@ -716,16 +735,8 @@ void draw_menubar(Surface *canvas, Registry *reg)
         date_hot = reg->cp_open || (mx >= g_date_btn_x && mx < g_date_btn_x + g_date_btn_w && my >= logo_y() &&
                                     my < logo_y() + logo_h());
     }
-    if (g_menu_open) {
-        SystemMenuModel model = build_system_menu_model(reg);
-        draw_menu_shadow_top(canvas, menu_x(), menu_y(), model.width, model.height);
-    } else if (g_open_app_menu >= 0) {
-        ComposedAppMenus &cm = compose_app_menus(reg);
-        if (cm.valid && g_open_app_menu < cm.count) {
-            const AppMenuDropdown &d = cm.menus[g_open_app_menu];
-            draw_menu_shadow_top(canvas, g_app_menu_btn_x[g_open_app_menu], menu_y(), d.width, d.height);
-        }
-    }
+    if (!g_menu_open && g_open_app_menu < 0)
+        publish_dropdown_rect(reg, {});
     if (logo_hot) {
         gui_fill_rounded_rect(canvas, g_logo_btn_x, logo_y(), g_logo_btn_w, logo_h(), gui_radius_sm(), hover_fill);
     }
@@ -772,7 +783,7 @@ void draw_menubar(Surface *canvas, Registry *reg)
     }
 
     if (g_menu_open)
-        draw_menu(canvas, reg, pointer_local_x(reg), pointer_local_y(reg));
+        draw_menu(canvas, reg, pointer_local_x(reg), pointer_local_y(reg), dirty);
     else if (g_open_app_menu >= 0) {
         ComposedAppMenus &cm = compose_app_menus(reg);
         if (cm.valid && g_open_app_menu < cm.count) {
@@ -780,11 +791,19 @@ void draw_menubar(Surface *canvas, Registry *reg)
             int bx = g_app_menu_btn_x[g_open_app_menu];
             int hovered = gui_popup_menu_hit_test(d.items, d.count, bx, menu_y(), d.width, pointer_local_x(reg),
                                                   pointer_local_y(reg));
+            publish_dropdown_rect(reg, {bx, menu_y(), d.width, d.height});
             int32_t cx, cy, cw, ch;
-            menubar_menu_clip(menu_y(), &cx, &cy, &cw, &ch, canvas);
-            gui_draw_popup_menu_ext_clipped(canvas, bx, menu_y(), d.width, d.items, d.count, hovered, d.accel_ptrs,
-                                            d.checked, cx, cy, cw, ch);
+            menubar_menu_clip(menu_y(), dirty, &cx, &cy, &cw, &ch, canvas);
+            if (cw > 0 && ch > 0)
+                gui_draw_popup_menu_material_clipped(canvas, bx, menu_y(), d.width, d.items, d.count, hovered,
+                                                     d.accel_ptrs, d.checked, GUI_POPUP_MENU_CONTENTS, nullptr, cx, cy,
+                                                     cw, ch);
         }
+    }
+    if (!g_menu_open && g_open_app_menu >= 0) {
+        ComposedAppMenus &cm = compose_app_menus(reg);
+        if (!cm.valid || g_open_app_menu >= cm.count)
+            publish_dropdown_rect(reg, {});
     }
 }
 
@@ -853,7 +872,7 @@ extern "C" int main(int argc, char **argv)
         sleep_ms(50);
     }
 
-    gui_apply_theme((registry->theme_mode == GUI_THEME_LIGHT) ? GUI_THEME_LIGHT : GUI_THEME_DARK);
+    gui_sync_theme_from_registry();
 
     uint64_t canvas_map = syscall1(SYS_SHM_MAP, (uint64_t)registry->mb_shm_id);
     if (canvas_map == 0 || canvas_map == (uint64_t)-1)
@@ -872,7 +891,7 @@ extern "C" int main(int argc, char **argv)
     asm volatile("sfence" ::: "memory");
 
     memset(local_buffer, 0, (size_t)screen_w * (size_t)canvas_h * sizeof(uint32_t));
-    draw_menubar(&local_canvas, registry);
+    draw_menubar(&local_canvas, registry, {0, 0, static_cast<int>(screen_w), menubar_h()});
 
     gui_copy_to_canvas((volatile uint32_t *)canvas_ptr, local_buffer, screen_w, (uint32_t)menubar_h());
     submit_damage(registry->windows[0], {0, 0, (int)screen_w, menubar_h()});
@@ -1122,7 +1141,7 @@ extern "C" int main(int argc, char **argv)
             }
 
             clear_rect(&local_canvas, dirty);
-            draw_menubar(&local_canvas, registry);
+            draw_menubar(&local_canvas, registry, dirty);
 
             gui_copy_rect_to_canvas((volatile uint32_t *)canvas_ptr, screen_w, local_buffer, screen_w, dirty);
             submit_damage(registry->windows[0], dirty);

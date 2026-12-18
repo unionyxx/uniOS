@@ -1,6 +1,8 @@
 #include "wm_damage.h"
+#include "wm_desktop.h"
 #include "wm_input.h"
 #include "wm_metrics.h"
+#include "wm_overlays.h"
 #include "wm_present.h"
 #include "wm_render.h"
 #include "wm_window.h"
@@ -134,8 +136,10 @@ static void compose_desktop_for_glass(Surface *dst, const DirtyRect &clip, int o
         }
     }
 
-    if (!covered)
+    if (!covered) {
         gui_blit_rect(dst, &g_wallpaper, shifted_clip.x, shifted_clip.y, clip.x, clip.y, clip.w, clip.h);
+        wm_desktop_draw_clipped(dst, clip, offset_x, offset_y);
+    }
 
     start_index = (start_index < WM_FIRST_USER_WINDOW) ? WM_FIRST_USER_WINDOW : start_index;
 
@@ -178,6 +182,9 @@ static void mark_shell_glass_dirty(Registry *registry, const DirtyRect &screen_r
 
 void recapture_shell_glass_sources(Registry *registry)
 {
+    // A full recapture also invalidates every overlay field. This covers
+    // wallpaper replacement even when the dock has no optical buffer.
+    wm_note_backdrop_changed();
     DirtyRect capture = {};
     if (!g_dock_glass_source.buffer || !dock_glass_capture_rect(registry, &capture))
         return;
@@ -208,24 +215,10 @@ static uint32_t dock_body_color(Registry *registry)
 
 static void dock_glass_style(Registry *registry, GlassStyle &style)
 {
-    style = {};
-    style.radius = shell_dock_panel_radius(static_cast<int>(g_dock_glass.width), static_cast<int>(g_dock_glass.height));
-    style.scale_pct = gui_ui_scale_pct();
-    const float scale = (float)style.scale_pct * 0.01f;
-    const float height = (float)g_dock_glass.height;
-    style.bezel = height * 0.36f < 26.0f * scale ? height * 0.36f : 26.0f * scale;
-    style.thickness = 30.0f * scale;
-    style.dispersion = 0.06f;
-    style.blur = 1.5f * scale;
-    style.preblur = 2.0f * scale;
-    const bool is_light = registry->theme_mode == GUI_THEME_LIGHT;
-    style.tint_mix = is_light ? 0.0f : 0.42f * 0.55f;
-    style.saturation = 1.25f;
-    style.rim = 0.45f * 0.20f;
-    style.grain = 0.03f * 0.3f;
-    style.magnify = 0.08f;
-    style.shadow_amount = 0.60f;
-    style.dark = is_light ? 0 : 1;
+    style = wm_shared_glass_style(
+        static_cast<int>(g_dock_glass.height),
+        shell_dock_panel_radius(static_cast<int>(g_dock_glass.width), static_cast<int>(g_dock_glass.height)),
+        registry->transparency_level, registry->theme_mode == GUI_THEME_LIGHT);
 }
 
 bool init_shell_glass_buffers(Registry *registry, uint32_t dock_w, uint32_t dock_h)
@@ -275,28 +268,26 @@ bool init_shell_glass_buffers(Registry *registry, uint32_t dock_w, uint32_t dock
 
 void capture_shell_backdrop_for_rect(const DirtyRect &rect, Registry *registry)
 {
+    if (rect.w > 0 && rect.h > 0)
+        wm_note_backdrop_changed(&rect);
     mark_shell_glass_dirty(registry, rect);
 }
 
-// While a window is dragged or a resize edge is hovered the backdrop is left
-// as it is: it would be recomposed and refracted every frame for content
-// that is about to move again.
-static bool glass_frozen()
+bool dock_glass_live_preview_bounds(DirtyRect *panel)
 {
-    return (g_input.pointer_down && g_input.drag_index >= WM_FIRST_USER_WINDOW) ||
-           g_input.hover_resize_edges != RESIZE_NONE;
+    if (!panel || !g_dock_glass.buffer)
+        return false;
+    const bool window_drag = g_input.pointer_down && g_input.drag_index >= WM_FIRST_USER_WINDOW;
+    const bool glass_drag = g_control_center.open && g_control_center.display_dragging;
+    if (!window_drag && !glass_drag)
+        return false;
+    Registry *registry = gui_registry();
+    return registry && registry->transparency_level < 255 && dock_panel_screen_rect(registry, panel);
 }
 
 bool shell_glass_pending()
 {
-    return g_dock_glass_dirty && !glass_frozen();
-}
-
-static inline bool rect_touch_or_overlap(const DirtyRect &a, const DirtyRect &b)
-{
-    if (a.w <= 0 || a.h <= 0 || b.w <= 0 || b.h <= 0)
-        return false;
-    return a.x <= b.x + b.w && a.x + a.w >= b.x && a.y <= b.y + b.h && a.y + a.h >= b.y;
+    return g_dock_glass_dirty;
 }
 
 void flush_shell_glass_updates(Registry *registry)
@@ -318,6 +309,7 @@ void flush_shell_glass_updates(Registry *registry)
             glass_solid(&g_dock_glass, style, fill, color_over(fill, gui_window_outer_stroke_color()),
                         color_over(fill, gui_window_inner_rim_color()));
             g_dock_glass_solid = true;
+            wm_note_backdrop_changed(&panel);
             enqueue_damage_rect(panel.x, panel.y, panel.w, panel.h);
         }
         g_dock_glass_dirty = false;
@@ -325,27 +317,22 @@ void flush_shell_glass_updates(Registry *registry)
         return;
     }
 
-    static bool s_was_frozen = false;
-    if (glass_frozen()) {
-        s_was_frozen = true;
+    static bool was_live_preview = false;
+    DirtyRect preview = {};
+    if (dock_glass_live_preview_bounds(&preview)) {
+        const bool entering = !was_live_preview;
+        was_live_preview = true;
+        // A cold or evicted entry has not received source damage from
+        // wm_note_backdrop_changed. Entering also rejects a retained preview:
+        // the regular dock may have been painted since that capture.
+        wm_request_optical_overlay_source(preview, entering);
         return;
     }
-    if (s_was_frozen) {
-        // A drag or resize that touched the capture area moved windows over
-        // the dock: take the whole area again.
-        s_was_frozen = false;
-        DirtyRect capture = {};
-        if (dock_glass_capture_rect(registry, &capture)) {
-            for (int i = WM_FIRST_USER_WINDOW; i < g_window_count; i++) {
-                if (!is_window_visible(g_windows[i]))
-                    continue;
-                if (rect_touch_or_overlap(window_outer_bounds(g_windows[i]), capture)) {
-                    recapture_shell_glass_sources(registry);
-                    break;
-                }
-            }
-        }
+    if (was_live_preview) {
+        was_live_preview = false;
+        recapture_shell_glass_sources(registry);
     }
+
     // Back from solid mode: the backdrop was not tracked meanwhile.
     if (g_dock_glass_solid) {
         g_dock_glass_solid = false;
@@ -376,7 +363,10 @@ void flush_shell_glass_updates(Registry *registry)
         const uint32_t fill = dock_body_color(registry);
         glass_solid(&g_dock_glass, style, fill, fill, fill);
     }
-    // The panel is composed with the rest of this frame.
+    // The panel is composed with the rest of this frame. Tail optical fields
+    // sample after shell output, so propagate the regenerated shell pixels
+    // without dirtying the dock's own desktop capture again.
+    wm_note_backdrop_changed(&panel);
     enqueue_damage_rect(panel.x, panel.y, panel.w, panel.h);
 }
 
@@ -395,6 +385,17 @@ void draw_dock_glass_under(Surface *dst, const DirtyRect &clip)
     }
 
     const uint32_t dst_stride = dst->pitch / 4u;
+    DirtyRect panel = {dock.x + shell_dock_panel_x((uint32_t)dock.w), dock.y + shell_dock_panel_y(),
+                       (int)g_dock_glass.width, (int)g_dock_glass.height};
+    DirtyRect area = {};
+    const bool panel_in_clip = rect_intersection(clip, panel, &area);
+    DirtyRect live_preview = {};
+    // Never capture from an unrecomposed panel. Margin-only damage must leave
+    // the previous optical field alone; actual panel draws still capture before
+    // applying the shadow so the lens cannot sample its own output.
+    const bool optical_live = panel_in_clip && dock_glass_live_preview_bounds(&live_preview) &&
+                              wm_optical_overlay_begin(dst, panel, shell_dock_panel_radius(panel.w, panel.h),
+                                                       gui_registry()->transparency_level);
 
     // The shadow darkens the desktop wherever this frame touches the dock window.
     if (g_dock_shadow.buffer) {
@@ -408,12 +409,12 @@ void draw_dock_glass_under(Surface *dst, const DirtyRect &clip)
         }
     }
 
-    // The panel as it was allocated at boot, at the dock's panel origin.
-    DirtyRect panel = {dock.x + shell_dock_panel_x((uint32_t)dock.w), dock.y + shell_dock_panel_y(),
-                       (int)g_dock_glass.width, (int)g_dock_glass.height};
-    DirtyRect area = {};
-    if (!rect_intersection(clip, panel, &area))
+    if (!panel_in_clip)
         return;
+    if (optical_live) {
+        wm_optical_overlay_emit_panel(dst, panel, clip);
+        return;
+    }
     const uint32_t glass_stride = g_dock_glass.pitch / 4u;
     for (int y = area.y; y < area.y + area.h; ++y)
         glass_over_row(&dst->buffer[(size_t)y * dst_stride + (size_t)area.x],

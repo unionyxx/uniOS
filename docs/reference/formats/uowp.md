@@ -52,7 +52,7 @@ typedef struct {
 
 ## Runtime Use
 
-The GUI loader (`gui_load_uowp`) selects an entry by preferred theme variant and target size, then `gui_blit_scaled_cover` scales and crops it to cover the desktop. The window manager resolves the active path from `/data/WALLPAPR.CFG` (fallback `/etc/wallpaper.conf`), the registry request, or the default:
+The UOWP loader (`gui_load_uowp`) selects an entry by preferred theme variant and target size. The shared wallpaper loader (`gui_load_wallpaper`) also accepts ordinary image formats, and `gui_blit_scaled_cover` performs smooth scaling and center cropping for the desktop and Settings previews. The window manager resolves the active path from `/data/WALLPAPR.CFG` (fallback `/etc/wallpaper.conf`), the registry request, or the default:
 
 ```text
 /usr/share/wallpapers/default.uowp

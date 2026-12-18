@@ -61,6 +61,19 @@ constexpr int clamp_i64_to_i32(int64_t value)
     return value < INT32_MIN ? INT32_MIN : (value > INT32_MAX ? INT32_MAX : (int)value);
 }
 
+struct WindowMovePosition
+{
+    int x;
+    int y;
+};
+
+// Titlebar drags are intentionally unrestricted, including fully off-screen
+// positions. This policy is only for moves, never resize or maximized geometry.
+constexpr WindowMovePosition titlebar_drag_position(int pointer_x, int pointer_y, int grab_offset_x, int grab_offset_y)
+{
+    return {clamp_i64_to_i32((int64_t)pointer_x - grab_offset_x), clamp_i64_to_i32((int64_t)pointer_y - grab_offset_y)};
+}
+
 constexpr int64_t rect_right_i64(const DirtyRect &rect)
 {
     return (int64_t)rect.x + (int64_t)rect.w;
@@ -85,8 +98,7 @@ constexpr DirtyRect rect_union(const DirtyRect &a, const DirtyRect &b)
     int64_t y1 = ((int64_t)a.y < (int64_t)b.y) ? (int64_t)a.y : (int64_t)b.y;
     int64_t x2 = (rect_right_i64(a) > rect_right_i64(b)) ? rect_right_i64(a) : rect_right_i64(b);
     int64_t y2 = (rect_bottom_i64(a) > rect_bottom_i64(b)) ? rect_bottom_i64(a) : rect_bottom_i64(b);
-    return {clamp_i64_to_i32(x1), clamp_i64_to_i32(y1), clamp_i64_to_i32(x2 - x1),
-            clamp_i64_to_i32(y2 - y1)};
+    return {clamp_i64_to_i32(x1), clamp_i64_to_i32(y1), clamp_i64_to_i32(x2 - x1), clamp_i64_to_i32(y2 - y1)};
 }
 
 inline bool clip_rect_to_screen(DirtyRect &rect, int screen_w, int screen_h)
@@ -110,8 +122,7 @@ inline bool clip_rect_to_screen(DirtyRect &rect, int screen_w, int screen_h)
     if (x2 <= x1 || y2 <= y1)
         return false;
 
-    rect = {clamp_i64_to_i32(x1), clamp_i64_to_i32(y1), clamp_i64_to_i32(x2 - x1),
-            clamp_i64_to_i32(y2 - y1)};
+    rect = {clamp_i64_to_i32(x1), clamp_i64_to_i32(y1), clamp_i64_to_i32(x2 - x1), clamp_i64_to_i32(y2 - y1)};
     return true;
 }
 
@@ -256,8 +267,7 @@ constexpr bool rect_intersection(const DirtyRect &a, const DirtyRect &b, DirtyRe
     int64_t y2 = (rect_bottom_i64(a) < rect_bottom_i64(b)) ? rect_bottom_i64(a) : rect_bottom_i64(b);
     if (x2 <= x1 || y2 <= y1)
         return false;
-    out = {clamp_i64_to_i32(x1), clamp_i64_to_i32(y1), clamp_i64_to_i32(x2 - x1),
-           clamp_i64_to_i32(y2 - y1)};
+    out = {clamp_i64_to_i32(x1), clamp_i64_to_i32(y1), clamp_i64_to_i32(x2 - x1), clamp_i64_to_i32(y2 - y1)};
     return true;
 }
 

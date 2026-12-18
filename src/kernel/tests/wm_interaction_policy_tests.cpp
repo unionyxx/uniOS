@@ -242,6 +242,35 @@ KTEST(gui_damage_overflow_counts_each_dropped_update)
     KTEST_EXPECT_EQ(damage_take_dropped_updates(&damage), 2u);
 }
 
+KTEST(wm_titlebar_drag_position_preserves_pointer_grab)
+{
+    wm::WindowMovePosition pos = wm::titlebar_drag_position(240, 180, 32, 28);
+    KTEST_EXPECT_EQ(pos.x, 208);
+    KTEST_EXPECT_EQ(pos.y, 152);
+}
+
+KTEST(wm_titlebar_drag_position_allows_fully_offscreen_moves)
+{
+    wm::WindowMovePosition negative = wm::titlebar_drag_position(20, 30, 900, 700);
+    KTEST_EXPECT_EQ(negative.x, -880);
+    KTEST_EXPECT_EQ(negative.y, -670);
+
+    wm::WindowMovePosition beyond = wm::titlebar_drag_position(10000, 9000, 0, 0);
+    KTEST_EXPECT_EQ(beyond.x, 10000);
+    KTEST_EXPECT_EQ(beyond.y, 9000);
+}
+
+KTEST(wm_titlebar_drag_position_saturates_only_integer_overflow)
+{
+    wm::WindowMovePosition low = wm::titlebar_drag_position(INT32_MIN, INT32_MIN, 1, 1);
+    KTEST_EXPECT_EQ(low.x, INT32_MIN);
+    KTEST_EXPECT_EQ(low.y, INT32_MIN);
+
+    wm::WindowMovePosition high = wm::titlebar_drag_position(INT32_MAX, INT32_MAX, -1, -1);
+    KTEST_EXPECT_EQ(high.x, INT32_MAX);
+    KTEST_EXPECT_EQ(high.y, INT32_MAX);
+}
+
 KTEST(gui_window_action_capabilities)
 {
     KTEST_EXPECT(gui_window_can_close(0));

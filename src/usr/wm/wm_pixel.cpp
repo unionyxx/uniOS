@@ -256,25 +256,3 @@ void copy_surface_rect(Surface *dst, int dst_x, int dst_y, const Surface *src, i
             memcpy(drow, srow, static_cast<size_t>(w) * sizeof(uint32_t));
     }
 }
-
-bool ensure_surface_capacity(Surface *surface, uint32_t width, uint32_t height)
-{
-    if (!surface)
-        return false;
-    if (surface->buffer && surface->capacity_w >= width && surface->capacity_h >= height) {
-        surface->width = width;
-        surface->height = height;
-        return true;
-    }
-
-    gui_destroy_surface(surface);
-    uint32_t padded_w = (width + 255u) & ~255u;
-    uint32_t padded_h = (height + 255u) & ~255u;
-    *surface = gui_create_surface(padded_w, padded_h);
-    if (surface->buffer) {
-        surface->width = width;
-        surface->height = height;
-        return true;
-    }
-    return false;
-}

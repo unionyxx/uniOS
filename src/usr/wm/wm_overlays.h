@@ -29,8 +29,9 @@ void draw_index_overlay_clipped(const DirtyRect &clip, const Registry *registry)
 
 // Control center.
 DirtyRect control_center_bounds();
+DirtyRect notification_center_bounds();
 // Union of the control-center panel and the notification-center panel below it,
-// each expanded for shadow; the region to damage when either content changes.
+// each expanded for shadow and blur; the region to damage when either changes.
 DirtyRect control_center_damage_bounds();
 void toggle_control_center();
 void close_control_center();
@@ -49,6 +50,7 @@ void open_context_menu(const Registry *registry, ContextMenuKind kind, int targe
 void close_context_menu();
 void update_context_menu_hover(const Registry *registry, int mouse_x, int mouse_y);
 bool activate_context_menu_item(Registry *registry, int index);
+DirtyRect context_menu_panel_bounds();
 DirtyRect context_menu_bounds();
 int build_context_menu_items(const Registry *registry, GuiMenuItem *items, int max_items);
 void draw_context_menu_overlay(const Registry *registry);
@@ -73,11 +75,13 @@ void wm_push_notification(const char *title, const char *message);
 // desktop with the hardware cursor plane otherwise builds no frames at all).
 void wm_pump_notification_expiry(void);
 bool toast_overlay_active();
+DirtyRect toast_overlay_bounds();
+DirtyRect toast_overlay_damage_bounds();
 void draw_toast_overlay_clipped(const DirtyRect &clip);
 void draw_notification_center_clipped(const DirtyRect &clip, int start_y);
 // Shared height of a notification pill: the live toast and notification-center
 // cards use the same metric so the two contexts always match.
 int notification_pill_h(void);
-// Height of the notification-center panel, sized to exactly contain up to three
-// toast-sized cards (plus header and padding); grows with the live count.
+// Height of the notification-center panel. Up to three toast-sized cards are
+// fitted below the control center; short screens show fewer or none.
 int notification_center_panel_h(void);

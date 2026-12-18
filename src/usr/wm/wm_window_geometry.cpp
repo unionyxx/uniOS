@@ -128,6 +128,14 @@ bool is_user_window(const Window &w)
     return w.entry && (w.entry->flags & WIN_FLAG_SYSTEM) == 0;
 }
 
+DirtyRect window_traffic_cluster_bounds(const Window &w)
+{
+    DirtyRect bounds = window_button_bounds(w, 0);
+    for (int i = 1; i < WM_TRAFFIC_COUNT; ++i)
+        bounds = rect_union(bounds, window_button_bounds(w, i));
+    return rect_expand(bounds, 1);
+}
+
 bool window_traffic_button_enabled(const Window &w, int button_index)
 {
     if (!w.entry || w.transparent)

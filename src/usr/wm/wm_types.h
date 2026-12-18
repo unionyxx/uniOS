@@ -23,6 +23,7 @@
 #include "../shell_layout.h"
 
 #define MAX_WINDOWS 32
+static constexpr int WM_MENUBAR_WINDOW = 0;
 static constexpr int WM_DOCK_WINDOW = 1;
 static constexpr int WM_FIRST_USER_WINDOW = 2; // Indices 0=menubar, 1=dock are system windows
 #define MAX_DIRTY_RECTS 128
@@ -105,9 +106,12 @@ enum ControlPanelItem
     CONTROL_ITEM_CLOCK_SECONDS,
     CONTROL_ITEM_ANIMATIONS,
     CONTROL_ITEM_TRANSPARENCY,
+    CONTROL_ITEM_MEDIA,
     CONTROL_ITEM_VOLUME,
     CONTROL_ITEM_STORAGE,
     CONTROL_ITEM_SETTINGS,
+    CONTROL_ITEM_EDIT_CONTROLS,
+    CONTROL_ITEM_DISPLAY,
 };
 
 struct DirtyRect
@@ -267,6 +271,7 @@ struct WmBenchState
 struct RuntimeGuiSettings
 {
     GuiThemeMode theme_mode;
+    uint32_t accent_color; // 0x00RRGGBB
     uint32_t system_flags;
     bool ethernet_enabled;
     bool ethernet_use_dhcp;
@@ -338,6 +343,7 @@ struct ControlCenterState
     bool animations_enabled;
     uint32_t transparency_level;
     bool volume_dragging;
+    bool display_dragging;
 };
 
 struct WmInputState

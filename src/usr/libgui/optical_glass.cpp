@@ -1,9 +1,15 @@
+#include "optical_glass.h"
+
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
-#include "wm_rect.h"
-#include "wm_render.h"
+static inline float wm_sqrtf(float value)
+{
+    float result;
+    asm("sqrtss %1, %0" : "=x"(result) : "x"(value));
+    return result;
+}
 
 // A rounded-box distance field describes the panel. A convex bezel turns its
 // edge direction into a surface normal, Snell's law refracts the viewing ray,
@@ -52,12 +58,20 @@ static uint16_t g_tap_weight12[GLASS_TAPS / 2];
 static uint16_t g_tap_weight_single[1] = {65535};
 static bool g_pattern_ready = false;
 
-static GlassTexel *g_glass_map = nullptr;
-static int g_glass_map_w = 0;
-static int g_glass_map_h = 0;
-static int g_glass_map_margin_x = 0;
-static int g_glass_map_margin_y = 0;
-static GlassStyle g_glass_map_style = {};
+struct GlassMapCacheEntry
+{
+    GlassTexel *map;
+    int width;
+    int height;
+    int margin_x;
+    int margin_y;
+    GlassStyle style;
+    uint32_t age;
+};
+
+static constexpr int GLASS_MAP_CACHE_ENTRIES = 4;
+static GlassMapCacheEntry g_glass_map_cache[GLASS_MAP_CACHE_ENTRIES] = {};
+static uint32_t g_glass_map_cache_age = 0;
 
 static Surface g_glass_levels[GLASS_MIPS] = {};
 static Surface g_glass_pass = {};
@@ -90,6 +104,11 @@ static inline int glass_clampi(int value, int low, int high)
     if (value > high)
         return high;
     return value;
+}
+
+static inline uint32_t glass_div255(uint32_t value)
+{
+    return static_cast<uint32_t>((static_cast<uint64_t>(value) * 0x8081u) >> 23);
 }
 
 static inline float glass_smooth(float t)
@@ -272,27 +291,28 @@ static GlassDistance glass_distance(float qx, float qy, float hx, float hy, floa
     return {shape.distance, shape.gradient_x, shape.gradient_y};
 }
 
-static bool glass_map_style_matches(const GlassStyle &style)
+static bool glass_map_style_matches(const GlassStyle &cached, const GlassStyle &style)
 {
-    return g_glass_map_style.radius == style.radius && g_glass_map_style.scale_pct == style.scale_pct &&
-           g_glass_map_style.bezel == style.bezel && g_glass_map_style.thickness == style.thickness &&
-           g_glass_map_style.dispersion == style.dispersion && g_glass_map_style.blur == style.blur &&
-           g_glass_map_style.magnify == style.magnify && g_glass_map_style.rim == style.rim &&
-           g_glass_map_style.grain == style.grain && g_glass_map_style.dark == style.dark;
+    return cached.radius == style.radius && cached.scale_pct == style.scale_pct && cached.bezel == style.bezel &&
+           cached.thickness == style.thickness && cached.dispersion == style.dispersion && cached.blur == style.blur &&
+           cached.magnify == style.magnify && cached.rim == style.rim && cached.grain == style.grain &&
+           cached.dark == style.dark;
 }
 
 static const GlassTexel *glass_build_map(int width, int height, int margin_x, int margin_y, const GlassStyle &style)
 {
-    if (g_glass_map && g_glass_map_w == width && g_glass_map_h == height && g_glass_map_margin_x == margin_x &&
-        g_glass_map_margin_y == margin_y && glass_map_style_matches(style))
-        return g_glass_map;
+    GlassMapCacheEntry *victim = &g_glass_map_cache[0];
+    for (GlassMapCacheEntry &entry : g_glass_map_cache) {
+        if (entry.map && entry.width == width && entry.height == height && entry.margin_x == margin_x &&
+            entry.margin_y == margin_y && glass_map_style_matches(entry.style, style)) {
+            entry.age = ++g_glass_map_cache_age;
+            return entry.map;
+        }
+        if (!entry.map || (victim->map && entry.age < victim->age))
+            victim = &entry;
+    }
 
     glass_prepare_patterns();
-    free(g_glass_map);
-    g_glass_map = nullptr;
-    g_glass_map_w = 0;
-    g_glass_map_h = 0;
-
     const size_t count = (size_t)width * (size_t)height;
     if (count > SIZE_MAX / sizeof(GlassTexel))
         return nullptr;
@@ -400,13 +420,15 @@ static const GlassTexel *glass_build_map(int width, int height, int margin_x, in
         }
     }
 
-    g_glass_map = map;
-    g_glass_map_w = width;
-    g_glass_map_h = height;
-    g_glass_map_margin_x = margin_x;
-    g_glass_map_margin_y = margin_y;
-    g_glass_map_style = style;
-    return g_glass_map;
+    free(victim->map);
+    victim->map = map;
+    victim->width = width;
+    victim->height = height;
+    victim->margin_x = margin_x;
+    victim->margin_y = margin_y;
+    victim->style = style;
+    victim->age = ++g_glass_map_cache_age;
+    return map;
 }
 
 // --- Backdrop mip chain ------------------------------------------------------
@@ -757,8 +779,8 @@ static inline uint32_t glass_premultiplied(int r, int g, int b, int alpha)
 {
     if (alpha == 255)
         return 0xFF000000u | ((uint32_t)r << 16) | ((uint32_t)g << 8) | (uint32_t)b;
-    return ((uint32_t)alpha << 24) | (div255((uint32_t)(r * alpha)) << 16) | (div255((uint32_t)(g * alpha)) << 8) |
-           div255((uint32_t)(b * alpha));
+    return ((uint32_t)alpha << 24) | (glass_div255((uint32_t)(r * alpha)) << 16) |
+           (glass_div255((uint32_t)(g * alpha)) << 8) | glass_div255((uint32_t)(b * alpha));
 }
 
 // --- Glass --------------------------------------------------------------------
@@ -952,9 +974,9 @@ void glass_over_row(uint32_t *__restrict__ dst, const uint32_t *__restrict__ src
         }
         const uint32_t rest = 255u - alpha;
         const uint32_t d = dst[i];
-        dst[i] = 0xFF000000u | ((((p >> 16) & 0xFFu) + div255(((d >> 16) & 0xFFu) * rest)) << 16) |
-                 ((((p >> 8) & 0xFFu) + div255(((d >> 8) & 0xFFu) * rest)) << 8) |
-                 (((p & 0xFFu) + div255((d & 0xFFu) * rest)));
+        dst[i] = 0xFF000000u | ((((p >> 16) & 0xFFu) + glass_div255(((d >> 16) & 0xFFu) * rest)) << 16) |
+                 ((((p >> 8) & 0xFFu) + glass_div255(((d >> 8) & 0xFFu) * rest)) << 8) |
+                 (((p & 0xFFu) + glass_div255((d & 0xFFu) * rest)));
     }
 }
 
@@ -965,8 +987,8 @@ void glass_shade_row(uint32_t *__restrict__ dst, const uint32_t *__restrict__ ma
         if (m == 255)
             continue;
         const uint32_t d = dst[i];
-        dst[i] = 0xFF000000u | (div255(((d >> 16) & 0xFFu) * m) << 16) | (div255(((d >> 8) & 0xFFu) * m) << 8) |
-                 div255((d & 0xFFu) * m);
+        dst[i] = 0xFF000000u | (glass_div255(((d >> 16) & 0xFFu) * m) << 16) |
+                 (glass_div255(((d >> 8) & 0xFFu) * m) << 8) | glass_div255((d & 0xFFu) * m);
     }
 }
 
@@ -1112,4 +1134,49 @@ bool glass_self_test(void)
         (mask_buffer[64 * 128 + 32] & 0xFFu) >= (mask_buffer[64 * 128 + 31] & 0xFFu))
         return false;
     return true;
+}
+
+bool ensure_surface_capacity(Surface *surface, uint32_t width, uint32_t height)
+{
+    if (!surface)
+        return false;
+    if (surface->buffer && surface->capacity_w >= width && surface->capacity_h >= height) {
+        surface->width = width;
+        surface->height = height;
+        return true;
+    }
+
+    gui_destroy_surface(surface);
+    const uint32_t padded_w = (width + 255u) & ~255u;
+    const uint32_t padded_h = (height + 255u) & ~255u;
+    *surface = gui_create_surface(padded_w, padded_h);
+    if (surface->buffer) {
+        surface->width = width;
+        surface->height = height;
+        return true;
+    }
+    return false;
+}
+
+GlassStyle gui_optical_glass_style(int height, int radius, uint32_t transparency_level, bool light)
+{
+    GlassStyle style = {};
+    style.radius = radius;
+    style.scale_pct = gui_ui_scale_pct();
+    const float scale = static_cast<float>(style.scale_pct) * 0.01f;
+    const float bezel = static_cast<float>(height) * 0.36f;
+    style.bezel = bezel < 26.0f * scale ? bezel : 26.0f * scale;
+    style.thickness = 30.0f * scale;
+    style.dispersion = 0.06f;
+    style.blur = 1.5f * scale;
+    style.preblur = 2.0f * scale;
+    const float opacity = (transparency_level > 255 ? 255 : transparency_level) / 255.0f;
+    style.tint_mix = (light ? 0.34f : 0.42f) * 0.55f * opacity;
+    style.saturation = 1.25f;
+    style.rim = 0.45f * 0.20f;
+    style.grain = 0.03f * 0.3f;
+    style.magnify = 0.08f;
+    style.shadow_amount = 0.60f;
+    style.dark = light ? 0 : 1;
+    return style;
 }

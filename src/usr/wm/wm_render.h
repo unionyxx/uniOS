@@ -1,5 +1,6 @@
 #pragma once
 
+#include "../libgui/optical_glass.h"
 #include "wm_window.h"
 
 // Pixel and surface primitives.
@@ -11,41 +12,53 @@ void blit_alpha_blend_rect(uint32_t *__restrict__ dst, uint32_t dst_stride, cons
                            uint32_t src_stride, int w, int h);
 bool wm_alpha_blit_self_test();
 void copy_surface_rect(Surface *dst, int dst_x, int dst_y, const Surface *src, int src_x, int src_y, int w, int h);
-bool ensure_surface_capacity(Surface *surface, uint32_t width, uint32_t height);
 
-// Glass.
-struct GlassStyle
+// Lightweight Glass for overlays and app popups. The backdrop is sampled from
+// the already-composed opaque target; no secondary scene capture is needed.
+static inline int wm_overlay_shadow_margin()
 {
-    int radius;    // Corner radius in output pixels.
-    int scale_pct; // UI scale, for solid-mode rings and shadow offsets.
-    // Optical parameters, already scaled to output pixels where applicable.
-    float bezel;         // Bezel parameter before the reference profile's 1.45 widening.
-    float thickness;     // Refracted ray travel before the reference 1.35 gain.
-    float dispersion;    // Chromatic split; the sampler applies the reference 0.6 gain.
-    float blur;          // Residual golden-spiral blur radius.
-    float preblur;       // Gaussian sigma of the captured backdrop.
-    float tint_mix;      // Flat tint amount, 0..1.
-    float saturation;    // Backdrop saturation, 1 is unchanged.
-    float rim;           // Specular rim strength.
-    float grain;         // Triangular noise amplitude, 0..1 of full channel range.
-    float magnify;       // Vertical lens parameter; the map applies the reference 1.5 gain.
-    float shadow_amount; // Drop-shadow strength, 0..1.
-    uint8_t dark;        // 0 light, 1 dark.
-};
-// Refract `src`, the backdrop with a margin round the panel, into the premultiplied `dst` (the panel).
-bool glass_surface(const Surface *src, Surface *dst, const GlassStyle &style);
-// An opaque body through the panel's silhouette: `fill`, a ring of `edge` on the outline and one of `inner` inside it.
-void glass_solid(Surface *dst, const GlassStyle &style, uint32_t fill, uint32_t edge, uint32_t inner);
-// Fill `mask`, laid out like the dock window, with the multipliers (0..255 in each channel) of the drop shadow the
-// panel at (panel_x, panel_y) casts: black, moved `offset_y` down, with the reference smooth falloff and `opacity` /
-// 255.
-void glass_shadow(Surface *mask, int panel_x, int panel_y, int panel_w, int panel_h, int radius, int offset_y,
-                  int opacity);
-// Compositing primitives for the dock backdrop: source-over of premultiplied pixels onto an opaque row, and
-// darkening an opaque row by a shadow mask row.
-void glass_over_row(uint32_t *__restrict__ dst, const uint32_t *__restrict__ src, int count);
-void glass_shade_row(uint32_t *__restrict__ dst, const uint32_t *__restrict__ mask, int count);
-bool glass_self_test(void);
+    return gui_panel_shadow_pad();
+}
+
+static inline DirtyRect wm_overlay_damage_bounds(const DirtyRect &panel)
+{
+    return rect_expand(panel, wm_overlay_shadow_margin());
+}
+
+static inline DirtyRect wm_optical_overlay_source_bounds(const DirtyRect &panel)
+{
+    return rect_expand(panel, gui_scaled_metric(64));
+}
+
+static inline GuiGlassPanelStyle wm_overlay_glass_style(int radius, uint32_t transparency_level)
+{
+    return gui_glass_panel_style_for_ui(radius, transparency_level);
+}
+
+static inline bool wm_draw_overlay_glass(Surface *dst, const DirtyRect &panel, const DirtyRect &clip, int radius,
+                                         uint32_t transparency_level)
+{
+    GuiGlassPanelStyle style = wm_overlay_glass_style(radius, transparency_level);
+    return gui_draw_glass_panel(dst, gui_rect_make(panel.x, panel.y, panel.w, panel.h),
+                                gui_rect_make(clip.x, clip.y, clip.w, clip.h), &style);
+}
+
+// Shared optical material used by the dock and shell overlays.
+GlassStyle wm_shared_glass_style(int height, int radius, uint32_t transparency_level, bool light);
+// A null rectangle invalidates every visible field; a real damage rectangle
+// invalidates only fields whose optical source intersects it.
+void wm_note_backdrop_changed(const DirtyRect *changed = nullptr);
+// Prepare shell fields after the user backdrop and tail fields after the shell.
+// Every emission later in the corresponding pass reuses these clean captures.
+void wm_prepare_shell_optical_overlays(const Registry *registry);
+void wm_prepare_overlay_glass(const Registry *registry);
+// Guarantee clean-source damage for a live field with no usable cache entry;
+// force_invalidation also rejects a clean entry left by an earlier preview.
+void wm_request_optical_overlay_source(const DirtyRect &panel, bool force_invalidation);
+bool wm_optical_overlay_begin(Surface *backdrop, const DirtyRect &panel, int radius, uint32_t transparency_level);
+void wm_optical_overlay_emit_panel(Surface *dst, const DirtyRect &panel, const DirtyRect &clip);
+void wm_optical_overlay_emit_capsule(Surface *dst, const DirtyRect &panel, const DirtyRect &capsule, int radius,
+                                     const DirtyRect &clip);
 
 // Window decoration and client drawing.
 void invalidate_window_decoration_cache(Window &w);
@@ -78,6 +91,7 @@ bool init_shell_glass_buffers(Registry *registry, uint32_t dock_w, uint32_t dock
 void capture_shell_backdrop_for_rect(const DirtyRect &rect, Registry *registry);
 void recapture_shell_glass_sources(Registry *registry);
 bool shell_glass_pending();
+bool dock_glass_live_preview_bounds(DirtyRect *panel);
 // Compose the backdrop captured since the last call, refract it and join the
 // panel to the frame's damage. Runs before the compose pass of a frame that
 // is going to be built.
@@ -88,8 +102,11 @@ void draw_dock_glass_under(Surface *dst, const DirtyRect &clip);
 bool dock_glass_hit_test(int px, int py);
 
 // Composition helpers.
+DirtyRect menubar_dropdown_bounds(const Registry *registry);
 bool move_backbuffer_rect(const DirtyRect &old_rect, const DirtyRect &new_rect);
 bool compose_rect_clipped(const DirtyRect &r, int focused_index, int hover_frame_index, int hover_button,
                           const Registry *registry);
 void compose_rect_unclipped(const DirtyRect &r, int focused_index, int hover_frame_index, int hover_button,
                             const Registry *registry);
+void compose_shell_rect(const DirtyRect &r, const Registry *registry);
+void compose_overlays_rect(const DirtyRect &r, const Registry *registry);

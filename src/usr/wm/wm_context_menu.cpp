@@ -1,4 +1,5 @@
 #include "wm_damage.h"
+#include "wm_desktop.h"
 #include "wm_input.h"
 #include "wm_metrics.h"
 #include "wm_overlays.h"
@@ -84,6 +85,7 @@ void open_context_menu(const Registry *registry, ContextMenuKind kind, int targe
 {
     if (!registry || kind == CONTEXT_MENU_NONE)
         return;
+    wm_desktop_cancel();
     if (g_context_menu.open) {
         DirtyRect prev = context_menu_bounds();
         enqueue_damage_rect(prev.x, prev.y, prev.w, prev.h);
@@ -126,6 +128,7 @@ void open_context_menu(const Registry *registry, ContextMenuKind kind, int targe
         g_context_menu.y = wm_menubar_h();
     g_context_menu.hovered_index =
         gui_popup_menu_hit_test(items, count, g_context_menu.x, g_context_menu.y, g_context_menu.w, anchor_x, anchor_y);
+    wm_note_backdrop_changed();
     // Damage the full bounds (including the drop shadow), matching the close
     // and hover paths, so the shadow is composed in immediately.
     DirtyRect bounds = context_menu_bounds();
@@ -138,6 +141,7 @@ void close_context_menu()
         return;
     DirtyRect bounds = context_menu_bounds();
     enqueue_damage_rect(bounds.x, bounds.y, bounds.w, bounds.h);
+    wm_note_backdrop_changed();
     g_context_menu = {};
 }
 
@@ -175,7 +179,7 @@ bool activate_context_menu_item(Registry *registry, int index)
         else if (index == 3)
             open_storage_prompt();
         else if (index == 4)
-            enqueue_damage_rect(0, 0, g_screen.width, g_screen.height);
+            wm_desktop_reload();
         else
             return false;
         close_context_menu();
@@ -221,25 +225,24 @@ bool activate_context_menu_item(Registry *registry, int index)
     return false;
 }
 
-DirtyRect context_menu_bounds()
+DirtyRect context_menu_panel_bounds()
 {
     if (!g_context_menu.open)
         return {0, 0, 0, 0};
+    return {g_context_menu.x, g_context_menu.y, g_context_menu.w, g_context_menu.h};
+}
+
+DirtyRect context_menu_bounds()
+{
     // Symmetric: gui_draw_panel_shadow spreads gui_panel_shadow_pad() on all
     // four sides of the popup, so the damage/menubar-bounds rect must too.
-    int pad = gui_panel_shadow_pad();
-    return {g_context_menu.x - pad, g_context_menu.y - pad, g_context_menu.w + pad * 2, g_context_menu.h + pad * 2};
+    return wm_overlay_damage_bounds(context_menu_panel_bounds());
 }
 
 void draw_context_menu_overlay(const Registry *registry)
 {
-    if (!g_context_menu.open)
-        return;
-    GuiMenuItem items[8];
-    int count = build_context_menu_items(registry, items, 8);
-    if (count > 0)
-        gui_draw_popup_menu(&g_backbuffer, g_context_menu.x, g_context_menu.y, g_context_menu.w, items, count,
-                            g_context_menu.hovered_index);
+    draw_context_menu_overlay_clipped({0, 0, static_cast<int>(g_screen.width), static_cast<int>(g_screen.height)},
+                                      registry);
 }
 
 void draw_context_menu_overlay_clipped(const DirtyRect &clip, const Registry *registry)
@@ -251,7 +254,22 @@ void draw_context_menu_overlay_clipped(const DirtyRect &clip, const Registry *re
         return;
     GuiMenuItem items[8];
     int count = build_context_menu_items(registry, items, 8);
-    if (count > 0)
-        gui_draw_popup_menu_clipped(&g_backbuffer, g_context_menu.x, g_context_menu.y, g_context_menu.w, items, count,
-                                    g_context_menu.hovered_index, clip.x, clip.y, clip.w, clip.h);
+    if (count <= 0)
+        return;
+    const DirtyRect body = context_menu_panel_bounds();
+    const int radius = gui_corner_radius(body.w, body.h, gui_radius_utility());
+    const uint32_t level = g_control_center.transparency_level;
+    if (wm_optical_overlay_begin(&g_backbuffer, body, radius, level)) {
+        gui_draw_panel_shadow_clipped(&g_backbuffer, body.x, body.y, body.w, body.h, radius, clip.x, clip.y, clip.w,
+                                      clip.h);
+        wm_optical_overlay_emit_panel(&g_backbuffer, body, clip);
+        gui_draw_popup_menu_material_clipped(&g_backbuffer, body.x, body.y, body.w, items, count,
+                                             g_context_menu.hovered_index, nullptr, nullptr, GUI_POPUP_MENU_CONTENTS,
+                                             nullptr, clip.x, clip.y, clip.w, clip.h);
+        return;
+    }
+    const GuiGlassPanelStyle style = gui_glass_menu_style_for_ui(radius, level);
+    gui_draw_popup_menu_material_clipped(&g_backbuffer, body.x, body.y, body.w, items, count,
+                                         g_context_menu.hovered_index, nullptr, nullptr, GUI_POPUP_MENU_GLASS, &style,
+                                         clip.x, clip.y, clip.w, clip.h);
 }

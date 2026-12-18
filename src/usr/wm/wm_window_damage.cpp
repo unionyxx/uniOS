@@ -39,6 +39,14 @@ void mark_window_chrome_damage(const Window &w)
         enqueue_damage_rect(overlap_right, overlap.y, outer_right - overlap_right, overlap.h);
 }
 
+void mark_window_traffic_damage(const Window &w)
+{
+    if (w.transparent)
+        return;
+    DirtyRect cluster = window_traffic_cluster_bounds(w);
+    enqueue_damage_rect(cluster.x, cluster.y, cluster.w, cluster.h);
+}
+
 void mark_window_decoration_damage(const Window &w)
 {
     if (w.transparent)

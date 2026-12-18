@@ -1,4 +1,5 @@
 #include "wm_damage.h"
+#include "wm_desktop.h"
 #include "wm_input.h"
 #include "wm_metrics.h"
 #include "wm_overlays.h"
@@ -46,6 +47,8 @@ void wm_handle_events(Registry *registry, Event &ev)
             apply_mouse_move(registry, g_input.pending_mouse_x, g_input.pending_mouse_y);
             g_input.have_pending_move = false;
         }
+        if (g_context_menu.open || g_storage_prompt.visible || g_index.active || g_control_center.open)
+            wm_desktop_cancel();
 
         if (g_storage_prompt.visible) {
             if (ev.type == EVT_MOUSE_DOWN && ev.mouse.button == 1) {
@@ -102,8 +105,10 @@ void wm_handle_events(Registry *registry, Event &ev)
                 g_input.drag_index = -1;
                 g_input.drag_edges = RESIZE_NONE;
                 if (ev.mouse.button == 1) {
-                    if (!handle_control_center_pointer_down(registry, g_input.mouse_x, g_input.mouse_y))
+                    if (!handle_control_center_pointer_down(registry, g_input.mouse_x, g_input.mouse_y) &&
+                        !point_in_rect(notification_center_bounds(), g_input.mouse_x, g_input.mouse_y)) {
                         close_control_center();
+                    }
                 } else {
                     close_control_center();
                 }
@@ -135,8 +140,10 @@ void wm_handle_events(Registry *registry, Event &ev)
                 bool menu_open = registry->windows[0].h > wm_menubar_h();
                 registry->mb_menu_dismiss_requested = true;
                 smp_wmb();
-                if (menu_open)
+                if (menu_open) {
+                    wm_desktop_cancel();
                     continue;
+                }
             }
         }
 
@@ -163,6 +170,7 @@ void wm_handle_events(Registry *registry, Event &ev)
             int hit_idx = -1;
             bool fwd_client = false;
             bool clicked_titlebar = false;
+            bool window_action = false;
             int sys_hit = system_window_hit(g_input.mouse_x, g_input.mouse_y);
 
             if (sys_hit >= 0) {
@@ -213,11 +221,13 @@ void wm_handle_events(Registry *registry, Event &ev)
                 if (point_in_button(w, g_input.mouse_x, g_input.mouse_y, 0)) {
                     close_window(focus_window(i, true));
                     hit_idx = -1;
+                    window_action = true;
                     break;
                 }
                 if (point_in_button(w, g_input.mouse_x, g_input.mouse_y, 1)) {
                     minimize_window(focus_window(i, true));
                     hit_idx = -1;
+                    window_action = true;
                     break;
                 }
                 if (point_in_button(w, g_input.mouse_x, g_input.mouse_y, 2)) {
@@ -330,7 +340,8 @@ void wm_handle_events(Registry *registry, Event &ev)
                 g_input.titlebar_click_owner_pid = 0;
             }
             if (hit_idx >= 0) {
-                if (hit_idx >= 2 && fwd_client) {
+                wm_desktop_cancel();
+                if (hit_idx >= WM_FIRST_USER_WINDOW && fwd_client) {
                     int focused_idx = focus_window(hit_idx, true);
                     post_mouse_event_to_window(g_windows[focused_idx], EVT_MOUSE_DOWN, g_input.mouse_x, g_input.mouse_y,
                                                ev.mouse.button);
@@ -340,8 +351,13 @@ void wm_handle_events(Registry *registry, Event &ev)
             } else {
                 clear_window_focus(registry);
                 g_input.drag_index = -1;
+                if (!window_action)
+                    wm_desktop_pointer_down(g_input.mouse_x, g_input.mouse_y);
+                else
+                    wm_desktop_cancel();
             }
         } else if (ev.type == EVT_MOUSE_DOWN && ev.mouse.button == 2) {
+            wm_desktop_cancel();
             g_input.pointer_down = false;
             g_input.drag_index = -1;
             g_input.drag_edges = RESIZE_NONE;
@@ -404,6 +420,7 @@ void wm_handle_events(Registry *registry, Event &ev)
                 open_context_menu(registry, CONTEXT_MENU_DESKTOP, -1, g_input.mouse_x, g_input.mouse_y);
             }
         } else if (ev.type == EVT_MOUSE_UP && ev.mouse.button == 1) {
+            bool desktop_release = wm_desktop_pointer_up(g_input.mouse_x, g_input.mouse_y);
             int c_idx = g_input.drag_index;
             g_input.pointer_down = false;
             g_input.drag_index = -1;
@@ -423,7 +440,7 @@ void wm_handle_events(Registry *registry, Event &ev)
                     title_h = outer.h;
                 enqueue_damage_rect(outer.x, outer.y, outer.w, title_h);
             }
-            if (c_idx < 2) {
+            if (!desktop_release && c_idx < WM_FIRST_USER_WINDOW) {
                 int grabbed = g_input.client_grab_entry ? find_window_by_entry(g_input.client_grab_entry) : -1;
                 if (g_input.client_grab_button == 1 && grabbed >= WM_FIRST_USER_WINDOW &&
                     is_window_visible(g_windows[grabbed])) {

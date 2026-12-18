@@ -739,7 +739,7 @@ extern "C" int main(int argc, char **argv)
         sleep_ms(50);
     }
 
-    gui_apply_theme((registry->theme_mode == GUI_THEME_LIGHT) ? GUI_THEME_LIGHT : GUI_THEME_DARK);
+    gui_sync_theme_from_registry();
     load_dock_icons();
 
     uint64_t shm_bytes = syscall1(SYS_SHM_INFO, (uint64_t)registry->dk_shm_id);
@@ -780,17 +780,17 @@ extern "C" int main(int argc, char **argv)
 
     int last_hovered = -1;
     uint32_t last_sig = dock_visual_signature(registry);
-    bool last_theme_dark = (registry->theme_mode != GUI_THEME_LIGHT);
+    uint32_t last_settings_generation = registry->settings_generation;
     uint64_t next_frame_ticks = get_ticks() + 16;
 
     while (1) {
-        bool current_theme_dark = (registry->theme_mode != GUI_THEME_LIGHT);
-        if (current_theme_dark != last_theme_dark) {
-            gui_apply_theme(current_theme_dark ? GUI_THEME_DARK : GUI_THEME_LIGHT);
-            last_theme_dark = current_theme_dark;
-            draw_dock(&local_canvas, registry, last_hovered);
-            gui_copy_to_canvas((volatile uint32_t *)canvas_ptr, local_buffer, dock_w, dock_h);
-            submit_damage(registry->windows[1], dock_full_rect(dock_w, dock_h));
+        if (registry->settings_generation != last_settings_generation) {
+            last_settings_generation = registry->settings_generation;
+            if (gui_sync_theme_from_registry()) {
+                draw_dock(&local_canvas, registry, last_hovered);
+                gui_copy_to_canvas((volatile uint32_t *)canvas_ptr, local_buffer, dock_w, dock_h);
+                submit_damage(registry->windows[1], dock_full_rect(dock_w, dock_h));
+            }
         }
 
         int dirty_items[SHELL_DOCK_ITEM_COUNT];

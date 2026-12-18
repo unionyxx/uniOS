@@ -1,8 +1,10 @@
 #include "wm_damage.h"
+#include "wm_desktop.h"
 #include "wm_input.h"
 #include "wm_metrics.h"
 #include "wm_overlays.h"
 #include "wm_present.h"
+#include "wm_render.h"
 #include "wm_window.h"
 
 WmInputState g_input;
@@ -64,6 +66,16 @@ void apply_mouse_move(Registry *registry, int new_x, int new_y)
     g_input.last_cursor_x = g_input.mouse_x;
     g_input.last_cursor_y = g_input.mouse_y;
 
+    if (g_context_menu.open || g_storage_prompt.visible || g_index.active || g_control_center.open)
+        wm_desktop_cancel();
+    if (wm_desktop_pointer_active()) {
+        clear_move_target_with_leave();
+        wm_desktop_pointer_move(g_input.mouse_x, g_input.mouse_y);
+        mark_cursor_transition_damage(g_input.old_mouse_x, g_input.old_mouse_y, g_input.cursor_kind, g_input.mouse_x,
+                                      g_input.mouse_y, g_input.cursor_kind);
+        return;
+    }
+
     if (update_control_center_drag(g_input.mouse_x, g_input.mouse_y)) {
         clear_move_target_with_leave();
         mark_cursor_transition_damage(g_input.old_mouse_x, g_input.old_mouse_y, g_input.cursor_kind, g_input.mouse_x,
@@ -77,10 +89,12 @@ void apply_mouse_move(Registry *registry, int new_x, int new_y)
         clear_move_target_with_leave();
         Window &w = g_windows[g_input.drag_index];
         if (g_input.drag_edges == RESIZE_NONE) {
-            int nx = g_input.mouse_x - g_input.drag_offset_x;
-            int ny = g_input.mouse_y - g_input.drag_offset_y;
+            const wm::WindowMovePosition position = wm::titlebar_drag_position(
+                g_input.mouse_x, g_input.mouse_y, g_input.drag_offset_x, g_input.drag_offset_y);
+            int nx = position.x;
+            int ny = position.y;
             apply_window_move_snap(w, &nx, &ny, g_input.drag_origin.w, g_input.drag_origin.h);
-            set_window_bounds(w, nx, ny, g_input.drag_origin.w, g_input.drag_origin.h);
+            set_window_drag_bounds(w, nx, ny, g_input.drag_origin.w, g_input.drag_origin.h);
         } else {
             int dx = g_input.mouse_x - g_input.drag_origin_mouse_x, dy = g_input.mouse_y - g_input.drag_origin_mouse_y;
             int nx = g_input.drag_origin.x, ny = g_input.drag_origin.y, nw = g_input.drag_origin.w,
@@ -226,14 +240,32 @@ void update_hover_feedback()
     if (nhf == g_input.hover_frame_index && nre == g_input.hover_resize_edges && nhb == g_input.hover_button)
         return;
     int old_hover_frame = g_input.hover_frame_index;
-    if (old_hover_frame >= WM_FIRST_USER_WINDOW && old_hover_frame < g_window_count)
+    int old_hover_button = g_input.hover_button;
+    if (old_hover_frame >= WM_FIRST_USER_WINDOW && old_hover_frame < g_window_count) {
         mark_window_chrome_damage(g_windows[old_hover_frame]);
+        if (old_hover_button >= 0)
+            mark_window_traffic_damage(g_windows[old_hover_frame]);
+    }
     g_input.hover_frame_index = nhf;
     g_input.hover_resize_edges = nre;
     g_input.hover_button = nhb;
+    if (g_input.hover_frame_index >= WM_FIRST_USER_WINDOW && g_input.hover_frame_index < g_window_count) {
+        if (g_input.hover_frame_index != old_hover_frame)
+            mark_window_chrome_damage(g_windows[g_input.hover_frame_index]);
+        if (nhb >= 0)
+            mark_window_traffic_damage(g_windows[g_input.hover_frame_index]);
+    }
+
+    // Chrome and traffic-hover pixels are real backdrop content even though
+    // they do not arrive as client canvas damage.
+    if (old_hover_frame >= WM_FIRST_USER_WINDOW && old_hover_frame < g_window_count &&
+        is_window_visible(g_windows[old_hover_frame])) {
+        capture_shell_backdrop_for_rect(window_outer_bounds(g_windows[old_hover_frame]), gui_registry());
+    }
     if (g_input.hover_frame_index >= WM_FIRST_USER_WINDOW && g_input.hover_frame_index < g_window_count &&
-        g_input.hover_frame_index != old_hover_frame)
-        mark_window_chrome_damage(g_windows[g_input.hover_frame_index]);
+        g_input.hover_frame_index != old_hover_frame && is_window_visible(g_windows[g_input.hover_frame_index])) {
+        capture_shell_backdrop_for_rect(window_outer_bounds(g_windows[g_input.hover_frame_index]), gui_registry());
+    }
 }
 
 void update_cursor_kind()
@@ -247,8 +279,8 @@ void update_cursor_kind()
                        : GUI_CURSOR_RESIZE_D2;
         return h ? GUI_CURSOR_RESIZE_H : (v ? GUI_CURSOR_RESIZE_V : GUI_CURSOR_ARROW);
     };
-    // As on macOS, the pointer stays the arrow over a window's drag zone and
-    // for the whole move; only the resize grips change its shape.
+    // The pointer stays the arrow over a window's drag zone and for the whole
+    // move; only the resize grips change its shape.
     int edges = g_input.pointer_down && g_input.drag_index >= WM_FIRST_USER_WINDOW ? g_input.drag_edges
                                                                                    : g_input.hover_resize_edges;
     GuiCursorKind n_k = ck_edges(edges);

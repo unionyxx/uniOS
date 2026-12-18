@@ -394,16 +394,14 @@ void wm_commit_windows(Registry *registry)
                     DirtyRect visible = {};
                     if (rect_intersection(damaged, client, &visible)) {
                         enqueue_damage_rect(visible.x, visible.y, visible.w, visible.h);
-                        // User-window content changes what sits behind the
-                        // dock Glass (compose_desktop_for_glass composes
-                        // user windows over the wallpaper), so re-capture the
-                        // backdrop for this rect. Shell windows
-                        // (menubar/dock, i < WM_FIRST_USER_WINDOW) are NOT
-                        // part of the Glass source: the compositor paints
-                        // the Glass itself, and their redraw damage must not
-                        // feed back into a re-render.
+                        // User windows are part of the dock's desktop source.
+                        // Shell canvases are excluded from that source to avoid
+                        // feedback, but tail overlays are captured after shell
+                        // composition and must still observe their new pixels.
                         if (i >= WM_FIRST_USER_WINDOW)
                             capture_shell_backdrop_for_rect(visible, registry);
+                        else
+                            wm_note_backdrop_changed(&visible);
                     }
                 }
                 w.active = true;
@@ -442,6 +440,15 @@ void wm_apply_focus_requests()
         }
         if (is_window_visible(g_windows[i]) && g_windows[i].needs_full_redraw) {
             mark_window_frame_damage(g_windows[i]);
+            // Buffer replacement and dropped damage can change pixels without
+            // supplying a complete per-rect capture list. User windows dirty
+            // the dock's desktop source; shell output invalidates only the
+            // later optical passes and never feeds back into that source.
+            const DirtyRect outer = window_outer_bounds(g_windows[i]);
+            if (i >= WM_FIRST_USER_WINDOW)
+                capture_shell_backdrop_for_rect(outer, gui_registry());
+            else
+                wm_note_backdrop_changed(&outer);
             g_windows[i].needs_full_redraw = false;
         }
     }

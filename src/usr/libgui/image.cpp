@@ -4,6 +4,7 @@
 #include <unistd.h>
 
 #include "gui.h"
+#include "gui_canvas_utils.h"
 
 static constexpr uint32_t UOIC_MAGIC = 0x43494F55u; // "UOIC", little-endian
 static constexpr uint16_t UOIC_VERSION = 1;
@@ -120,7 +121,6 @@ struct QoiPixel
     uint8_t b;
     uint8_t a;
 };
-
 
 static uint32_t read_be32(const uint8_t *data)
 {
@@ -515,8 +515,6 @@ static bool uocu_raw_decode_to_surface(const uint8_t *encoded, uint32_t encoded_
 
 extern "C" {
 
-
-
 bool gui_load_uoic(const char *path, uint32_t logical_px, uint32_t display_scale_pct, Surface *out)
 {
     if (!out)
@@ -682,8 +680,8 @@ bool gui_load_uocu(const char *path, uint16_t cursor_role, uint32_t logical_px, 
     const UocuEntry *entry =
         uocu_select_entry(entries, header->entry_count, size, cursor_role, preferred_variant, physical_px);
     if (!entry && preferred_variant != GUI_UOCU_VARIANT_DEFAULT) {
-        entry = uocu_select_entry(entries, header->entry_count, size, cursor_role, GUI_UOCU_VARIANT_DEFAULT,
-                                  physical_px);
+        entry =
+            uocu_select_entry(entries, header->entry_count, size, cursor_role, GUI_UOCU_VARIANT_DEFAULT, physical_px);
     }
     if (!entry) {
         free(data);
@@ -720,40 +718,74 @@ void gui_blit_scaled_cover(Surface *dest, const Surface *src)
         src->height == 0)
         return;
 
-    uint64_t scaled_w_by_h = (uint64_t)src->width * dest->height;
-    uint64_t scaled_h_by_w = (uint64_t)src->height * dest->width;
-    uint32_t sample_w = src->width;
-    uint32_t sample_h = src->height;
-    uint32_t src_x0 = 0;
-    uint32_t src_y0 = 0;
-
+    // Fixed-point center crop followed by bilinear sampling. Keeping the crop
+    // in 16.16 avoids the visible drift caused by integer-cropped cover blits.
+    uint64_t sample_w_fp = static_cast<uint64_t>(src->width) << 16;
+    uint64_t sample_h_fp = static_cast<uint64_t>(src->height) << 16;
+    const uint64_t scaled_w_by_h = static_cast<uint64_t>(src->width) * dest->height;
+    const uint64_t scaled_h_by_w = static_cast<uint64_t>(src->height) * dest->width;
     if (scaled_w_by_h > scaled_h_by_w) {
-        sample_w = (uint32_t)(((uint64_t)src->height * dest->width) / dest->height);
-        if (sample_w == 0)
-            sample_w = 1;
-        if (sample_w > src->width)
-            sample_w = src->width;
-        src_x0 = (src->width - sample_w) / 2u;
+        sample_w_fp = ((static_cast<uint64_t>(src->height) * dest->width) << 16) / dest->height;
     } else if (scaled_h_by_w > scaled_w_by_h) {
-        sample_h = (uint32_t)(((uint64_t)src->width * dest->height) / dest->width);
-        if (sample_h == 0)
-            sample_h = 1;
-        if (sample_h > src->height)
-            sample_h = src->height;
-        src_y0 = (src->height - sample_h) / 2u;
+        sample_h_fp = ((static_cast<uint64_t>(src->width) * dest->height) << 16) / dest->width;
     }
+    if (sample_w_fp < (1u << 16))
+        sample_w_fp = 1u << 16;
+    if (sample_h_fp < (1u << 16))
+        sample_h_fp = 1u << 16;
+    sample_w_fp = sample_w_fp < (static_cast<uint64_t>(src->width) << 16) ? sample_w_fp
+                                                                          : (static_cast<uint64_t>(src->width) << 16);
+    sample_h_fp = sample_h_fp < (static_cast<uint64_t>(src->height) << 16) ? sample_h_fp
+                                                                           : (static_cast<uint64_t>(src->height) << 16);
 
-    uint32_t dest_stride = dest->pitch / 4;
-    uint32_t src_stride = src->pitch / 4;
+    const int64_t src_x0 = ((static_cast<int64_t>(src->width) << 16) - static_cast<int64_t>(sample_w_fp)) / 2;
+    const int64_t src_y0 = ((static_cast<int64_t>(src->height) << 16) - static_cast<int64_t>(sample_h_fp)) / 2;
+    const uint64_t step_x = sample_w_fp / dest->width;
+    const uint64_t step_y = sample_h_fp / dest->height;
+    const uint32_t dest_stride = dest->pitch / 4u;
+    const uint32_t src_stride = src->pitch / 4u;
+
     for (uint32_t y = 0; y < dest->height; y++) {
-        uint32_t sy = src_y0 + (uint32_t)(((uint64_t)y * sample_h) / dest->height);
-        if (sy >= src->height)
-            sy = src->height - 1u;
+        int64_t fy = src_y0 + static_cast<int64_t>(y * step_y + step_y / 2u) - 32768;
+        fy = fy > 0 ? fy : 0;
+        uint32_t sy0 = static_cast<uint32_t>(fy >> 16);
+        if (sy0 >= src->height) {
+            sy0 = src->height - 1u;
+            fy = static_cast<int64_t>(sy0) << 16;
+        }
+        const uint32_t sy1 = sy0 + 1u < src->height ? sy0 + 1u : sy0;
+        const uint32_t wy = (static_cast<uint32_t>(fy) >> 8) & 0xFFu;
+        const uint32_t *src_row0 = src->buffer + static_cast<size_t>(sy0) * src_stride;
+        const uint32_t *src_row1 = src->buffer + static_cast<size_t>(sy1) * src_stride;
+        uint32_t *dst_row = dest->buffer + static_cast<size_t>(y) * dest_stride;
+
         for (uint32_t x = 0; x < dest->width; x++) {
-            uint32_t sx = src_x0 + (uint32_t)(((uint64_t)x * sample_w) / dest->width);
-            if (sx >= src->width)
-                sx = src->width - 1u;
-            dest->buffer[(size_t)y * dest_stride + x] = src->buffer[(size_t)sy * src_stride + sx];
+            int64_t fx = src_x0 + static_cast<int64_t>(x * step_x + step_x / 2u) - 32768;
+            fx = fx > 0 ? fx : 0;
+            uint32_t sx0 = static_cast<uint32_t>(fx >> 16);
+            if (sx0 >= src->width) {
+                sx0 = src->width - 1u;
+                fx = static_cast<int64_t>(sx0) << 16;
+            }
+            const uint32_t sx1 = sx0 + 1u < src->width ? sx0 + 1u : sx0;
+            const uint32_t wx = (static_cast<uint32_t>(fx) >> 8) & 0xFFu;
+            const uint32_t p00 = src_row0[sx0];
+            const uint32_t p10 = src_row0[sx1];
+            const uint32_t p01 = src_row1[sx0];
+            const uint32_t p11 = src_row1[sx1];
+            uint32_t pixel = 0;
+            for (uint32_t shift = 0; shift < 32; shift += 8) {
+                const uint32_t c00 = (p00 >> shift) & 0xFFu;
+                const uint32_t c10 = (p10 >> shift) & 0xFFu;
+                const uint32_t c01 = (p01 >> shift) & 0xFFu;
+                const uint32_t c11 = (p11 >> shift) & 0xFFu;
+                const uint32_t top = c00 * (256u - wx) + c10 * wx;
+                const uint32_t bottom = c01 * (256u - wx) + c11 * wx;
+                const uint32_t value = (top * (256u - wy) + bottom * wy + 32768u) >> 16;
+                pixel |= value << shift;
+            }
+            uint32_t &dst = dst_row[x];
+            dst = gui_blend_pixel(dst, pixel, 255);
         }
     }
 }

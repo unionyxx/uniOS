@@ -65,6 +65,7 @@ void get_window_opaque_cover_rects(const Window &w, DirtyRect *out_rects, int *o
 bool is_window_visible(const Window &w);
 bool is_user_window(const Window &w);
 bool window_traffic_button_enabled(const Window &w, int button_index);
+DirtyRect window_traffic_cluster_bounds(const Window &w);
 int find_top_visible_user_window();
 int find_registry_focused_user_window(const Registry *registry);
 int find_window_by_shm(int shm_id);
@@ -88,6 +89,7 @@ void maximize_window(int index);
 void toggle_maximize_window(int index);
 void restore_window(int index, bool raise);
 void set_window_bounds(Window &w, int x, int y, int width, int height);
+void set_window_drag_bounds(Window &w, int x, int y, int width, int height);
 void apply_window_bounds_now(Window &w, int x, int y, int width, int height, bool publish);
 void apply_pending_window_bounds();
 void apply_window_move_snap(const Window &w, int *x, int *y, int width, int height);
@@ -111,6 +113,7 @@ void wm_commit_snapshot_release(Window &w);
 // Damage marking.
 void mark_window_frame_damage(const Window &w);
 void mark_window_chrome_damage(const Window &w);
+void mark_window_traffic_damage(const Window &w);
 void mark_window_decoration_damage(const Window &w);
 void mark_exposed_transition_damage(const DirtyRect &old_outer, const DirtyRect &new_outer);
 void mark_window_transition_damage(const Window &old_w, const Window &new_w);

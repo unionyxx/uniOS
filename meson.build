@@ -464,6 +464,13 @@ libgui = static_library(
   cpp_args : user_cpp_args,
 )
 
+libopticalglass = static_library(
+  'uni_libopticalglass',
+  ['src/usr/libgui/optical_glass.cpp'],
+  include_directories : [kernel_inc, user_inc],
+  cpp_args : user_cpp_args,
+)
+
 libapp = static_library(
   'uni_libapp',
   [
@@ -488,6 +495,15 @@ libmedia = static_library(
   ],
   include_directories : [kernel_inc, user_inc],
   c_args : user_c_args,
+  cpp_args : user_cpp_args,
+)
+
+# Wallpaper decoding is needed only by Settings and the WM. Keeping it out of
+# libgui avoids pulling every image codec into every graphical application.
+libwallpaper = static_library(
+  'uni_libwallpaper',
+  ['src/usr/libgui/wallpaper.cpp'],
+  include_directories : [kernel_inc, user_inc],
   cpp_args : user_cpp_args,
 )
 
@@ -539,8 +555,13 @@ foreach app_name, search_roots : app_sources
   # Heavy libraries linked without --whole-archive: only translation units
   # that resolve undefined symbols are pulled into the final binary.
   app_link_with_lazy = []
-  if app_name == 'imageviewer' or app_name == 'files' or app_name == 'threadtest' or app_name == 'musicplayer'
+  if app_name == 'preferences' or app_name == 'wm'
+    app_link_with_lazy += [libwallpaper, libmedia]
+  elif app_name == 'imageviewer' or app_name == 'files' or app_name == 'threadtest' or app_name == 'musicplayer'
     app_link_with_lazy += [libmedia]
+  endif
+  if app_name == 'wm' or app_name == 'files'
+    app_link_with_lazy += [libopticalglass]
   endif
   app_archive = static_library(
     '@0@_objs'.format(app_name),

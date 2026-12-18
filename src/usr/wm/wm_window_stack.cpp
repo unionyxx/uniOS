@@ -98,14 +98,20 @@ void clear_window_focus(Registry *registry)
     int previous = find_registry_focused_user_window(registry);
     if (focus_window_owner(nullptr))
         publish_focus(registry, nullptr);
-    if (previous >= WM_FIRST_USER_WINDOW && previous < g_window_count && is_window_visible(g_windows[previous]))
+    if (previous >= WM_FIRST_USER_WINDOW && previous < g_window_count && is_window_visible(g_windows[previous])) {
         mark_window_chrome_damage(g_windows[previous]);
+        mark_window_traffic_damage(g_windows[previous]);
+        capture_shell_backdrop_for_rect(window_outer_bounds(g_windows[previous]), gui_registry());
+    }
 }
 
 void clear_hover_feedback_state()
 {
-    if (g_input.hover_frame_index >= WM_FIRST_USER_WINDOW && g_input.hover_frame_index < g_window_count)
+    if (g_input.hover_frame_index >= WM_FIRST_USER_WINDOW && g_input.hover_frame_index < g_window_count) {
         mark_window_chrome_damage(g_windows[g_input.hover_frame_index]);
+        mark_window_traffic_damage(g_windows[g_input.hover_frame_index]);
+        capture_shell_backdrop_for_rect(window_outer_bounds(g_windows[g_input.hover_frame_index]), gui_registry());
+    }
     g_input.hover_frame_index = -1;
     g_input.hover_resize_edges = RESIZE_NONE;
     g_input.hover_button = -1;
@@ -212,15 +218,23 @@ int focus_window(int index, bool raise)
         capture_shell_backdrop_for_rect(window_outer_bounds(w), gui_registry());
     } else if (focus_changed || hover_cleared_on_target) {
         mark_window_chrome_damage(w);
+        mark_window_traffic_damage(w);
+        capture_shell_backdrop_for_rect(window_outer_bounds(w), gui_registry());
     }
     int updated_prev = find_window_by_entry(prev_entry);
     if (updated_prev >= 2 && updated_prev < g_window_count && updated_prev != index &&
-        is_window_visible(g_windows[updated_prev]))
+        is_window_visible(g_windows[updated_prev])) {
         mark_window_chrome_damage(g_windows[updated_prev]);
+        mark_window_traffic_damage(g_windows[updated_prev]);
+        capture_shell_backdrop_for_rect(window_outer_bounds(g_windows[updated_prev]), gui_registry());
+    }
     int updated_hover = find_window_by_entry(hover_entry);
     if (updated_hover >= 2 && updated_hover < g_window_count && updated_hover != index &&
-        updated_hover != updated_prev && is_window_visible(g_windows[updated_hover]))
+        updated_hover != updated_prev && is_window_visible(g_windows[updated_hover])) {
         mark_window_chrome_damage(g_windows[updated_hover]);
+        mark_window_traffic_damage(g_windows[updated_hover]);
+        capture_shell_backdrop_for_rect(window_outer_bounds(g_windows[updated_hover]), gui_registry());
+    }
     return index;
 }
 
@@ -330,8 +344,11 @@ void minimize_window(int index)
     Window *focus_target = focus_idx >= 0 ? &g_windows[focus_idx] : nullptr;
     if (focus_window_owner(focus_target))
         publish_focus(gui_registry(), focus_target);
-    if (focus_idx >= WM_FIRST_USER_WINDOW)
+    if (focus_idx >= WM_FIRST_USER_WINDOW) {
         mark_window_chrome_damage(g_windows[focus_idx]);
+        mark_window_traffic_damage(g_windows[focus_idx]);
+        capture_shell_backdrop_for_rect(window_outer_bounds(g_windows[focus_idx]), gui_registry());
+    }
 }
 
 void close_window(int index, bool kill_owner)
@@ -409,8 +426,11 @@ void close_window(int index, bool kill_owner)
     Window *focus_target = focus_idx >= 0 ? &g_windows[focus_idx] : nullptr;
     if (focus_window_owner(focus_target))
         publish_focus(gui_registry(), focus_target);
-    if (focus_idx >= WM_FIRST_USER_WINDOW)
+    if (focus_idx >= WM_FIRST_USER_WINDOW) {
         mark_window_chrome_damage(g_windows[focus_idx]);
+        mark_window_traffic_damage(g_windows[focus_idx]);
+        capture_shell_backdrop_for_rect(window_outer_bounds(g_windows[focus_idx]), gui_registry());
+    }
     // Kill only on user-initiated close. Reaping an already-dead owner (or
     // honoring the app's own request_close) and then killing by PID can hit a
     // recycled PID and terminate an unrelated process.

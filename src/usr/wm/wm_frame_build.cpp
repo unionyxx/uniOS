@@ -57,6 +57,13 @@ bool wm_build_frame(Registry *registry, bool manip, bool inter, bool resizing, u
         refresh_window_visible_regions();
         g_window_visibility_cache_dirty = false;
     }
+    static DirtyRect previous_dropdown = {};
+    const DirtyRect current_dropdown = menubar_dropdown_bounds(registry);
+    if (current_dropdown.x != previous_dropdown.x || current_dropdown.y != previous_dropdown.y ||
+        current_dropdown.w != previous_dropdown.w || current_dropdown.h != previous_dropdown.h) {
+        previous_dropdown = current_dropdown;
+        wm_note_backdrop_changed();
+    }
     normalize_dirty_rects(inter);
     // Collapse only when the rect count actually threatens the budget:
     // collapsing two small distant rects during a resize turns them
@@ -106,29 +113,48 @@ bool wm_build_frame(Registry *registry, bool manip, bool inter, bool resizing, u
         DirtyRect cc_damage = {};
         bool has_cc_damage = false;
         if (g_control_center.open) {
-            DirtyRect cc_box = control_center_bounds();
-            DirtyRect notif_box = {cc_box.x, cc_box.y + cc_box.h + gui_space_1(), cc_box.w,
-                                   notification_center_panel_h()};
-            cc_damage = rect_expand(rect_union(cc_box, notif_box), gui_scaled_metric(14));
-            has_cc_damage = true;
+            cc_damage = control_center_damage_bounds();
+            has_cc_damage = cc_damage.w > 0 && cc_damage.h > 0;
         }
+
+        DirtyRect context_damage = {};
+        bool has_context_damage = false;
+        if (g_context_menu.open) {
+            context_damage = context_menu_bounds();
+            has_context_damage = context_damage.w > 0 && context_damage.h > 0;
+        }
+
+        DirtyRect dock_preview_body = {};
+        const bool has_dock_preview = dock_glass_live_preview_bounds(&dock_preview_body);
+        const DirtyRect dock_preview_damage = wm_overlay_damage_bounds(dock_preview_body);
+
+        const DirtyRect dropdown_body = menubar_dropdown_bounds(registry);
+        const DirtyRect dropdown_damage = wm_overlay_damage_bounds(dropdown_body);
+        const bool has_dropdown_damage = dropdown_body.w > 0 && dropdown_body.h > 0;
 
         DirtyRect toast_damage = {};
         bool has_toast_damage = false;
-        if (g_notifications.count > 0) {
-            int toast_w = gui_scaled_metric(320);
-            int toast_h = notification_pill_h();
-            int margin = gui_space_2();
-            DirtyRect toast_box = {static_cast<int>(g_backbuffer.width) - toast_w - margin, wm_menubar_h() + margin,
-                                   toast_w, toast_h};
-            toast_damage = rect_expand(toast_box, gui_scaled_metric(14));
-            has_toast_damage = true;
+        if (toast_overlay_active()) {
+            toast_damage = toast_overlay_damage_bounds();
+            has_toast_damage = toast_damage.w > 0 && toast_damage.h > 0;
         }
 
         for (int d = 0; d < g_dirty_count; d++) {
             DirtyRect &r = g_dirty_rects[d];
             if (has_cc_damage && rect_intersection(r, cc_damage, nullptr)) {
                 r = rect_union(r, cc_damage);
+                clip_dirty_rect_to_screen(r);
+            }
+            if (has_context_damage && rect_intersection(r, context_damage, nullptr)) {
+                r = rect_union(r, context_damage);
+                clip_dirty_rect_to_screen(r);
+            }
+            if (has_dropdown_damage && rect_intersection(r, dropdown_damage, nullptr)) {
+                r = rect_union(r, dropdown_damage);
+                clip_dirty_rect_to_screen(r);
+            }
+            if (has_dock_preview && rect_intersection(r, dock_preview_damage, nullptr)) {
+                r = rect_union(r, dock_preview_damage);
                 clip_dirty_rect_to_screen(r);
             }
             if (has_toast_damage && rect_intersection(r, toast_damage, nullptr)) {
@@ -181,14 +207,29 @@ bool wm_build_frame(Registry *registry, bool manip, bool inter, bool resizing, u
         uint64_t compose_dirty_revision = dirty_set_revision();
 
         uint64_t compose_tsc_start = wm_tsc_now();
+        // User backdrop, shell and tail overlays are separate passes. Every
+        // optical field is prepared only after all rectangles in its backdrop
+        // are clean, so split damage can never capture stale Glass from an
+        // untouched rectangle. Later emissions hit the prepared cache entries.
         for (int d = 0; d < dirty_count; d++) {
             DirtyRect &r = g_dirty_rects[d];
             if (r.w <= 0 || r.h <= 0)
                 continue;
-
-            if (!compose_rect_clipped(r, focus, g_input.hover_frame_index, g_input.hover_button, registry)) {
+            if (!compose_rect_clipped(r, focus, g_input.hover_frame_index, g_input.hover_button, registry))
                 compose_rect_unclipped(r, focus, g_input.hover_frame_index, g_input.hover_button, registry);
-            }
+        }
+        wm_prepare_shell_optical_overlays(registry);
+        for (int d = 0; d < dirty_count; d++) {
+            const DirtyRect &r = g_dirty_rects[d];
+            if (r.w > 0 && r.h > 0)
+                compose_shell_rect(r, registry);
+        }
+        wm_prepare_overlay_glass(registry);
+        for (int d = 0; d < dirty_count; d++) {
+            DirtyRect &r = g_dirty_rects[d];
+            if (r.w <= 0 || r.h <= 0)
+                continue;
+            compose_overlays_rect(r, registry);
             if (!g_scene_is_presentbuffer)
                 gui_blit_rect(&g_presentbuffer, &g_backbuffer, r.x, r.y, r.x, r.y, r.w, r.h);
         }

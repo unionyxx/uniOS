@@ -54,9 +54,9 @@ GuiChromePalette g_gui_chrome = {};
 // A 4-tier tinted-slate elevation system. Dark mode never uses pure black for
 // content surfaces: the canvas (#1E1E22) lifts through a sidebar/header surface
 // (#26262B) up to boxed-list cards (#2F2F36), giving physical depth without
-// harsh high-contrast edges. The Adwaita blue (#3584E4) anchors only primary
-// CTAs, toggle tracks and focus rings; sidebar selection is a neutral 12% white
-// capsule, never solid blue. Field order matches gui.h — keep aligned.
+// harsh high-contrast edges. The configurable accent anchors primary actions,
+// toggle tracks and focus rings; sidebar selection stays neutral. Field order
+// matches gui.h — keep aligned.
 
 static const GuiStylePalette k_gui_style_dark = {
     0xFF1E1E22, 0xFF26262B, 0xFF2F2F36, 0xFF26262B, 0xFF2F2F36, 0xFF37373C, 0xFF33333A, 0xFF3584E4, 0xFF3C3C44,
@@ -73,6 +73,7 @@ static const GuiChromePalette k_gui_chrome_light = {0xFFECECEC, 0xFFE0E0E0, 0xFF
                                                     0xFFFFBD2E, 0xFF28C840, 0xFFE0E0E0};
 
 static GuiThemeMode g_applied_theme_mode = GUI_THEME_DARK;
+static uint32_t g_applied_accent_color = GUI_ACCENT_DEFAULT;
 static bool g_theme_tables_init = false;
 
 static uint32_t g_font_mask[256][8];
@@ -359,6 +360,22 @@ static bool gui_resize_window_backing(Surface *s, uint32_t target_w, uint32_t ta
     return true;
 }
 
+static void apply_accent_to_theme()
+{
+    const uint32_t accent = 0xFF000000u | (g_applied_accent_color & 0x00FFFFFFu);
+    g_gui_style.accent = accent;
+    g_gui_style.border_focus = accent;
+
+    // Keep the established default soft shades byte-for-byte. Other accents
+    // use the same idea: a restrained wash over the current application floor.
+    if (g_applied_accent_color == GUI_ACCENT_DEFAULT) {
+        g_gui_style.accent_soft = (g_applied_theme_mode == GUI_THEME_LIGHT) ? 0xFFD9E7FAu : 0xFF2A3850u;
+    } else {
+        const uint32_t alpha = (g_applied_theme_mode == GUI_THEME_LIGHT) ? 36u : 56u;
+        g_gui_style.accent_soft = gui_blend_pixel(g_gui_style.app_bg, (alpha << 24) | g_applied_accent_color, 255);
+    }
+}
+
 static void copy_theme_tables(GuiThemeMode mode)
 {
     const GuiStylePalette *style = &k_gui_style_dark;
@@ -370,8 +387,9 @@ static void copy_theme_tables(GuiThemeMode mode)
 
     g_gui_style = *style;
     g_gui_chrome = *chrome;
-    asm volatile("sfence" ::: "memory");
     g_applied_theme_mode = mode;
+    apply_accent_to_theme();
+    asm volatile("sfence" ::: "memory");
     g_theme_tables_init = true;
 }
 
@@ -1407,32 +1425,27 @@ void gui_blit_argb(Surface *dest, const uint32_t *pixels, int32_t src_w, int32_t
 {
     if (!dest || !dest->buffer || dest->pitch == 0 || !pixels || src_w <= 0 || src_h <= 0)
         return;
-    uint32_t stride = dest->pitch / 4;
-    for (int32_t y = 0; y < src_h; y++) {
-        int32_t dy = dest_y + y;
-        if (dy < 0 || dy >= static_cast<int32_t>(dest->height))
-            continue;
-        const uint32_t *src = pixels + static_cast<uint64_t>(y) * src_w;
-        uint32_t *dst = dest->buffer + static_cast<uint64_t>(dy) * stride;
-        for (int32_t x = 0; x < src_w; x++) {
-            int32_t dx = dest_x + x;
-            if (dx < 0 || dx >= static_cast<int32_t>(dest->width))
-                continue;
-            uint32_t p = src[x];
-            uint32_t a = p >> 24;
-            if (a == 255) {
-                dst[dx] = p;
-                continue;
-            }
-            if (a == 0)
-                continue;
-            uint32_t d = dst[dx];
-            uint32_t ia = 255 - a;
-            uint32_t r = (((p >> 16) & 0xFF) * a + ((d >> 16) & 0xFF) * ia + 127) / 255;
-            uint32_t g = (((p >> 8) & 0xFF) * a + ((d >> 8) & 0xFF) * ia + 127) / 255;
-            uint32_t b = ((p & 0xFF) * a + (d & 0xFF) * ia + 127) / 255;
-            dst[dx] = 0xFF000000u | (r << 16) | (g << 8) | b;
-        }
+
+    const int64_t right = static_cast<int64_t>(dest_x) + src_w;
+    const int64_t bottom = static_cast<int64_t>(dest_y) + src_h;
+    const int32_t x0 = dest_x > 0 ? dest_x : 0;
+    const int32_t y0 = dest_y > 0 ? dest_y : 0;
+    const int32_t x1 =
+        right < static_cast<int32_t>(dest->width) ? static_cast<int32_t>(right) : static_cast<int32_t>(dest->width);
+    const int32_t y1 =
+        bottom < static_cast<int32_t>(dest->height) ? static_cast<int32_t>(bottom) : static_cast<int32_t>(dest->height);
+    if (x0 >= x1 || y0 >= y1)
+        return;
+
+    const int32_t src_x = x0 - dest_x;
+    const int32_t src_y = y0 - dest_y;
+    const int32_t width = x1 - x0;
+    const uint32_t stride = dest->pitch / 4u;
+    for (int32_t y = y0; y < y1; y++) {
+        const uint32_t *src = pixels + static_cast<size_t>(src_y + y - y0) * src_w + src_x;
+        uint32_t *dst = dest->buffer + static_cast<size_t>(y) * stride + x0;
+        for (int32_t x = 0; x < width; x++)
+            dst[x] = gui_blend_straight_opaque_dst(dst[x], src[x]);
     }
 }
 
@@ -2154,6 +2167,18 @@ void gui_apply_theme(GuiThemeMode mode)
     copy_theme_tables(mode == GUI_THEME_LIGHT ? GUI_THEME_LIGHT : GUI_THEME_DARK);
 }
 
+void gui_apply_accent_color(uint32_t rgb)
+{
+    rgb &= 0x00FFFFFFu;
+    if (g_applied_accent_color == rgb && theme_tables_initialized())
+        return;
+    g_applied_accent_color = rgb;
+    if (theme_tables_initialized()) {
+        apply_accent_to_theme();
+        asm volatile("sfence" ::: "memory");
+    }
+}
+
 bool gui_sync_theme_from_registry(void)
 {
     Registry *registry = gui_registry();
@@ -2166,12 +2191,13 @@ bool gui_sync_theme_from_registry(void)
     }
 
     GuiThemeMode next = (registry->theme_mode == GUI_THEME_LIGHT) ? GUI_THEME_LIGHT : GUI_THEME_DARK;
-    if (next != g_applied_theme_mode) {
-        g_applied_theme_mode = next;
-        copy_theme_tables(next);
-        return true;
-    }
-    return false;
+    uint32_t next_accent = registry->accent_color & 0x00FFFFFFu;
+    if (next == g_applied_theme_mode && next_accent == g_applied_accent_color)
+        return false;
+
+    g_applied_accent_color = next_accent;
+    copy_theme_tables(next);
+    return true;
 }
 
 // Theme-aware translucent washes (see gui.h). Dark surfaces lift with low-alpha
@@ -3141,7 +3167,7 @@ static inline float gui_point_seg_dist(float px, float py, float ax, float ay, f
     return libgui_sqrt(ex * ex + ey * ey);
 }
 
-static void draw_popup_checkmark(Surface *s, int x, int y, int size, uint32_t fg)
+static void draw_popup_checkmark(Surface *s, int x, int y, int size, uint32_t fg, const Rect &clip)
 {
     if (!s || !s->buffer || s->pitch == 0 || size < 6)
         return;
@@ -3189,6 +3215,14 @@ static void draw_popup_checkmark(Surface *s, int x, int y, int size, uint32_t fg
         x1 = static_cast<int>(s->width);
     if (y1 > static_cast<int>(s->height))
         y1 = static_cast<int>(s->height);
+    if (x0 < clip.x)
+        x0 = clip.x;
+    if (y0 < clip.y)
+        y0 = clip.y;
+    if (x1 > clip.x + clip.w)
+        x1 = clip.x + clip.w;
+    if (y1 > clip.y + clip.h)
+        y1 = clip.y + clip.h;
     if (x0 >= x1 || y0 >= y1)
         return;
 
@@ -3205,7 +3239,37 @@ static void draw_popup_checkmark(Surface *s, int x, int y, int size, uint32_t fg
                 continue;
             uint8_t coverage = cov >= 1.0f ? 255 : static_cast<uint8_t>(cov * 255.0f);
             uint32_t *dst = &row[static_cast<uint32_t>(px)];
-            *dst = gui_blend_straight_opaque_dst_coverage(*dst, fg, coverage);
+            *dst = gui_blend_pixel(*dst, fg, coverage);
+        }
+    }
+}
+
+static void fill_popup_rect(Surface *s, const Rect &rect, const Rect &clip, uint32_t color)
+{
+    Rect visible = {};
+    if (gui_intersect_rect(rect.x, rect.y, rect.w, rect.h, clip.x, clip.y, clip.w, clip.h, &visible.x, &visible.y,
+                           &visible.w, &visible.h)) {
+        gui_fill_rect(s, visible.x, visible.y, visible.w, visible.h, color);
+    }
+}
+
+static void fill_popup_rounded_rect(Surface *s, const Rect &rect, int radius, const Rect &clip, uint32_t color)
+{
+    Rect visible = {};
+    if (!gui_intersect_rect(rect.x, rect.y, rect.w, rect.h, clip.x, clip.y, clip.w, clip.h, &visible.x, &visible.y,
+                            &visible.w, &visible.h)) {
+        return;
+    }
+    radius = gui_corner_radius(rect.w, rect.h, radius);
+    const uint16_t smoothing = gui_corner_smoothing_q15(rect.w, rect.h, radius, GUI_ROUNDED_EDGE_ALL);
+    const uint32_t stride = s->pitch / 4u;
+    for (int py = visible.y; py < visible.y + visible.h; ++py) {
+        uint32_t *row = &s->buffer[static_cast<size_t>(py) * stride];
+        for (int px = visible.x; px < visible.x + visible.w; ++px) {
+            const uint8_t coverage = gui_rounded_rect_coverage_ex(px - rect.x, py - rect.y, rect.w, rect.h, radius,
+                                                                  GUI_ROUNDED_EDGE_ALL, smoothing);
+            if (coverage)
+                row[px] = gui_blend_pixel(row[px], color, coverage);
         }
     }
 }
@@ -3221,65 +3285,100 @@ void gui_draw_popup_menu_ext_clipped(Surface *s, int x, int y, int w, const GuiM
                                      int hovered_index, const char *const *accel_labels, const bool *checked_flags,
                                      int32_t clip_x, int32_t clip_y, int32_t clip_w, int32_t clip_h)
 {
-    if (!s || !items || count <= 0 || w <= 0)
+    gui_draw_popup_menu_material_clipped(s, x, y, w, items, count, hovered_index, accel_labels, checked_flags,
+                                         GUI_POPUP_MENU_OPAQUE, nullptr, clip_x, clip_y, clip_w, clip_h);
+}
+
+void gui_draw_popup_menu_material_clipped(Surface *s, int x, int y, int w, const GuiMenuItem *items, int count,
+                                          int hovered_index, const char *const *accel_labels, const bool *checked_flags,
+                                          GuiPopupMenuMaterial material, const GuiGlassPanelStyle *glass_style,
+                                          int32_t clip_x, int32_t clip_y, int32_t clip_w, int32_t clip_h)
+{
+    if (!s || !s->buffer || !items || count <= 0 || w <= 0)
         return;
 
-    int item_h = gui_popup_menu_item_h();
-    int menu_h = gui_popup_menu_height(items, count);
-    int outer_pad_x = popup_menu_outer_pad_x();
-    int row_pad_x = popup_menu_row_pad_x();
-    int row_gap = popup_menu_row_gap();
-    int separator_inset = popup_menu_separator_inset();
+    Rect clip = {0, 0, static_cast<int>(s->width), static_cast<int>(s->height)};
+    if (clip_w > 0 && clip_h > 0 &&
+        !gui_intersect_rect(0, 0, clip.w, clip.h, clip_x, clip_y, clip_w, clip_h, &clip.x, &clip.y, &clip.w, &clip.h)) {
+        return;
+    }
+
+    const int item_h = gui_popup_menu_item_h();
+    const int menu_h = gui_popup_menu_height(items, count);
+    const int outer_pad_x = popup_menu_outer_pad_x();
+    const int row_pad_x = popup_menu_row_pad_x();
+    const int row_gap = popup_menu_row_gap();
+    const int separator_inset = popup_menu_separator_inset();
     int y_cursor = y + popup_menu_outer_pad_y();
+    const int radius = gui_corner_radius(w, menu_h, gui_radius_utility());
 
-    int radius = gui_corner_radius(w, menu_h, gui_radius_utility());
+    if (material != GUI_POPUP_MENU_CONTENTS) {
+        gui_draw_panel_shadow_clipped(s, x, y, w, menu_h, radius, clip.x, clip.y, clip.w, clip.h);
+        if (material == GUI_POPUP_MENU_GLASS && glass_style) {
+            gui_draw_glass_panel(s, {x, y, w, menu_h}, clip, glass_style);
+        } else {
+            gui_draw_window_frame(s, x, y, w, menu_h, radius, g_gui_style.app_surface);
+        }
+    }
 
-    gui_draw_panel_shadow_clipped(s, x, y, w, menu_h, radius, clip_x, clip_y, clip_w, clip_h);
+    const bool translucent = material != GUI_POPUP_MENU_OPAQUE;
+    uint32_t primary = g_gui_style.text;
+    uint32_t muted = g_gui_style.text_muted;
+    if (translucent) {
+        uint32_t backdrop = g_gui_style.app_surface;
+        if (material == GUI_POPUP_MENU_GLASS && glass_style) {
+            const int px = x + w / 2;
+            const int py = y + menu_h / 2;
+            if (px >= clip.x && py >= clip.y && px < clip.x + clip.w && py < clip.y + clip.h)
+                backdrop = s->buffer[static_cast<size_t>(py) * (s->pitch / 4u) + px];
+        }
+        primary = gui_glass_text_color(backdrop, false);
+        muted = gui_glass_text_color(backdrop, true);
+    }
 
-    gui_draw_window_frame(s, x, y, w, menu_h, radius, g_gui_style.app_surface);
-
-    int check_size = gui_font_line_height(gui_font_default()) * 2 / 3;
-    int check_gap = gui_scaled_metric(4);
+    const int check_size = gui_font_line_height(gui_font_default()) * 2 / 3;
+    const int check_gap = gui_scaled_metric(4);
     for (int i = 0; i < count; i++) {
-        bool hovered = i == hovered_index && !items[i].separator && items[i].enabled;
-        uint32_t row_bg = hovered ? g_gui_style.chrome_bg_alt : g_gui_style.app_surface;
-        uint32_t fg = items[i].enabled ? g_gui_style.text : g_gui_style.text_muted;
+        const bool hovered = i == hovered_index && !items[i].separator && items[i].enabled;
+        const uint32_t row_bg = hovered ? g_gui_style.chrome_bg_alt : g_gui_style.app_surface;
+        const uint32_t text_bg = translucent ? 0 : row_bg;
+        const uint32_t fg = items[i].enabled ? primary : muted;
         if (items[i].separator) {
-            int separator_y = y_cursor + popup_menu_separator_h() / 2;
-            gui_fill_rect(s, x + separator_inset, separator_y, w - separator_inset * 2, 1, g_gui_style.chrome_edge);
+            const int separator_y = y_cursor + popup_menu_separator_h() / 2;
+            fill_popup_rect(s, {x + separator_inset, separator_y, w - separator_inset * 2, 1}, clip,
+                            g_gui_style.chrome_edge);
         } else {
             if (hovered) {
-                int row_x = x + outer_pad_x;
-                int row_w = w - outer_pad_x * 2;
+                const int row_x = x + outer_pad_x;
+                const int row_w = w - outer_pad_x * 2;
                 int row_r = radius - outer_pad_x;
                 if (row_r < gui_radius_sm())
                     row_r = gui_radius_sm();
-                gui_fill_rounded_rect(s, row_x, y_cursor, row_w, item_h, row_r, row_bg);
+                fill_popup_rounded_rect(s, {row_x, y_cursor, row_w, item_h}, row_r, clip,
+                                        translucent ? gui_hover_wash_color() : row_bg);
             }
-            bool checked = checked_flags && checked_flags[i];
+            const bool checked = checked_flags && checked_flags[i];
             const char *accel = accel_labels ? accel_labels[i] : nullptr;
             int accel_w = 0;
             if (accel && accel[0])
                 accel_w = gui_measure_text(gui_font_default(), accel);
-            int text_y = gui_align_text_y(gui_font_default(), y_cursor, item_h);
+            const int text_y = gui_align_text_y(gui_font_default(), y_cursor, item_h);
             int text_x = x + outer_pad_x + row_pad_x;
             if (checked) {
-                // ascent*5/8 = Inter cap-height midpoint; sit the tick on the
-                // text optical axis instead of the taller row box.
-                int check_y = text_y + (gui_font_ascent(gui_font_default()) * 5) / 8 - check_size / 2;
-                draw_popup_checkmark(s, text_x, check_y, check_size, fg);
+                const int check_y = text_y + (gui_font_ascent(gui_font_default()) * 5) / 8 - check_size / 2;
+                draw_popup_checkmark(s, text_x, check_y, check_size, fg, clip);
                 text_x += check_size + check_gap;
             }
             int text_right = x + w - outer_pad_x - row_pad_x;
             if (accel_w > 0) {
-                gui_draw_text_clipped(s, gui_font_default(), text_right - accel_w, text_y, accel_w, accel,
-                                      items[i].enabled ? g_gui_style.text_muted : fg, row_bg);
+                gui_draw_text_rect_clipped(s, gui_font_default(), text_right - accel_w, text_y, accel_w, clip.x, clip.y,
+                                           clip.w, clip.h, accel, muted, text_bg);
                 text_right -= accel_w + check_gap * 2;
             }
-            int text_w = text_right - text_x;
+            const int text_w = text_right - text_x;
             if (text_w > 0)
-                gui_draw_text_clipped(s, gui_font_default(), text_x, text_y, text_w,
-                                      items[i].label ? items[i].label : "", fg, row_bg);
+                gui_draw_text_rect_clipped(s, gui_font_default(), text_x, text_y, text_w, clip.x, clip.y, clip.w,
+                                           clip.h, items[i].label ? items[i].label : "", fg, text_bg);
         }
         y_cursor += items[i].separator ? popup_menu_separator_h() : item_h;
         if (i + 1 < count)

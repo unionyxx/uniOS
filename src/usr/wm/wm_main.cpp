@@ -1,6 +1,7 @@
 #include "wm_main.h"
 
 #include "wm_damage.h"
+#include "wm_desktop.h"
 #include "wm_fd_server.h"
 #include "wm_input.h"
 #include "wm_metrics.h"
@@ -30,6 +31,8 @@ extern "C" int main(int argc, char **argv)
 
         wm_sync_registry(registry);
         wm_fd_server_poll();
+        if (g_context_menu.open || g_storage_prompt.visible || g_index.active || g_control_center.open)
+            wm_desktop_cancel();
 
         registry->mouse_x = g_input.mouse_x;
         registry->mouse_y = g_input.mouse_y;
@@ -44,10 +47,12 @@ extern "C" int main(int argc, char **argv)
         wm_commit_windows(registry);
         wm_apply_focus_requests();
 
-        bool manip = g_input.pointer_down && g_input.drag_index >= 2;
+        bool desktop_manip = wm_desktop_rubber_band_active();
+        bool window_manip = g_input.pointer_down && g_input.drag_index >= WM_FIRST_USER_WINDOW;
+        bool manip = window_manip || desktop_manip;
         bool inter = manip || g_input.hover_resize_edges != RESIZE_NONE || g_input.hover_button >= 0 ||
                      g_context_menu.open || g_storage_prompt.visible;
-        bool resizing = manip && g_input.drag_edges != RESIZE_NONE;
+        bool resizing = window_manip && g_input.drag_edges != RESIZE_NONE;
         uint32_t limit = g_display_copy_path ? 1u : MAX_PENDING_PRESENTS;
 
         wm_reap_dead_owners();

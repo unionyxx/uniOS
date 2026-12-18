@@ -1,16 +1,65 @@
 #include "wm_damage.h"
+#include "wm_desktop.h"
 #include "wm_metrics.h"
 #include "wm_overlays.h"
 #include "wm_present.h"
 #include "wm_render.h"
 #include "wm_window.h"
 
+DirtyRect menubar_dropdown_bounds(const Registry *registry)
+{
+    if (!registry)
+        return {};
+    for (int attempt = 0; attempt < 4; ++attempt) {
+        const uint32_t sequence = registry->mb_dropdown_seq;
+        if (sequence & 1u)
+            continue;
+        smp_rmb();
+        DirtyRect body = {registry->mb_dropdown_x, registry->mb_dropdown_y, registry->mb_dropdown_w,
+                          registry->mb_dropdown_h};
+        smp_rmb();
+        if (sequence != registry->mb_dropdown_seq || (sequence & 1u))
+            continue;
+        if (body.w <= 0 || body.h <= 0)
+            return {};
+        const int64_t right = static_cast<int64_t>(body.x) + body.w;
+        const int64_t bottom = static_cast<int64_t>(body.y) + body.h;
+        if (body.x < 0 || body.y < wm_menubar_h() || right > static_cast<int32_t>(g_screen.width) ||
+            bottom > static_cast<int32_t>(g_screen.height) || bottom > registry->windows[0].h) {
+            return {};
+        }
+        return body;
+    }
+    return {};
+}
+
+static void draw_menubar_glass_under(const DirtyRect &clip, const Registry *registry)
+{
+    const DirtyRect body = menubar_dropdown_bounds(registry);
+    if (body.w <= 0 || body.h <= 0 || !rect_intersection(clip, wm_overlay_damage_bounds(body), nullptr))
+        return;
+    const int radius = gui_corner_radius(body.w, body.h, gui_radius_utility());
+    const uint32_t level = g_control_center.transparency_level;
+    if (wm_optical_overlay_begin(&g_backbuffer, body, radius, level)) {
+        gui_draw_panel_shadow_clipped(&g_backbuffer, body.x, body.y, body.w, body.h, radius, clip.x, clip.y, clip.w,
+                                      clip.h);
+        wm_optical_overlay_emit_panel(&g_backbuffer, body, clip);
+        return;
+    }
+    gui_draw_panel_shadow_clipped(&g_backbuffer, body.x, body.y, body.w, body.h, radius, clip.x, clip.y, clip.w,
+                                  clip.h);
+    const GuiGlassPanelStyle style = gui_glass_menu_style_for_ui(radius, level);
+    gui_draw_glass_panel(&g_backbuffer, {body.x, body.y, body.w, body.h}, {clip.x, clip.y, clip.w, clip.h}, &style);
+}
+
 void compose_rect_unclipped(const DirtyRect &r, int focused_index, int hover_frame_index, int hover_button,
                             const Registry *registry)
 {
+    (void)registry;
     int start_index = find_top_opaque_covering_window(r);
     if (start_index < 0) {
         gui_blit_rect(&g_backbuffer, &g_wallpaper, r.x, r.y, r.x, r.y, r.w, r.h);
+        wm_desktop_draw_clipped(&g_backbuffer, r);
         start_index = 0;
     }
 
@@ -30,18 +79,27 @@ void compose_rect_unclipped(const DirtyRect &r, int focused_index, int hover_fra
             draw_window_decoration_buttons_clipped(&g_backbuffer, w, r, focused, hover_btn);
         }
     }
+}
 
+void compose_shell_rect(const DirtyRect &r, const Registry *registry)
+{
     for (int i = 0; i < WM_FIRST_USER_WINDOW && i < g_window_count; i++) {
         Window &w = g_windows[i];
         if (!g_window_visible_cache[i] || !w.buffer || !w.transparent)
             continue;
-        if (dirty_rects_intersect(g_window_outer_cache[i], r)) {
-            if (i == WM_DOCK_WINDOW)
-                draw_dock_glass_under(&g_backbuffer, r);
-            draw_window_client_clipped(&g_backbuffer, w, r);
-        }
+        DirtyRect visible = {};
+        if (!rect_intersection(r, g_window_outer_cache[i], &visible))
+            continue;
+        if (i == WM_MENUBAR_WINDOW)
+            draw_menubar_glass_under(visible, registry);
+        if (i == WM_DOCK_WINDOW)
+            draw_dock_glass_under(&g_backbuffer, visible);
+        draw_window_client_clipped(&g_backbuffer, w, visible);
     }
+}
 
+void compose_overlays_rect(const DirtyRect &r, const Registry *registry)
+{
     if (g_context_menu.open && rect_intersection(r, context_menu_bounds(), nullptr))
         draw_context_menu_overlay_clipped(r, registry);
     if (g_storage_prompt.visible)
@@ -108,6 +166,7 @@ static bool subtract_rect_local(DirtyRect *regions, int *count, const DirtyRect 
 bool compose_rect_clipped(const DirtyRect &r, int focused_index, int hover_frame_index, int hover_button,
                           const Registry *registry)
 {
+    (void)registry;
     if (!g_backbuffer.buffer)
         return false;
 
@@ -134,6 +193,7 @@ bool compose_rect_clipped(const DirtyRect &r, int focused_index, int hover_frame
         for (int ri = 0; ri < count; ri++) {
             DirtyRect sub = wallpaper_regions[ri];
             gui_blit_rect(&g_backbuffer, &g_wallpaper, sub.x, sub.y, sub.x, sub.y, sub.w, sub.h);
+            wm_desktop_draw_clipped(&g_backbuffer, sub);
         }
         start_index = 0;
     }
@@ -175,30 +235,6 @@ bool compose_rect_clipped(const DirtyRect &r, int focused_index, int hover_frame
         }
     }
 
-    for (int i = 0; i < WM_FIRST_USER_WINDOW && i < g_window_count; i++) {
-        Window &w = g_windows[i];
-        if (!g_window_visible_cache[i] || !w.buffer || !w.transparent)
-            continue;
-
-        DirtyRect visible = {};
-        if (!rect_intersection(r, g_window_outer_cache[i], &visible))
-            continue;
-
-        if (i == WM_DOCK_WINDOW)
-            draw_dock_glass_under(&g_backbuffer, visible);
-        draw_window_client_clipped(&g_backbuffer, w, visible);
-    }
-
-    if (g_context_menu.open && rect_intersection(r, context_menu_bounds(), nullptr))
-        draw_context_menu_overlay_clipped(r, registry);
-    if (g_storage_prompt.visible)
-        draw_storage_prompt_overlay_clipped(r);
-    if (g_index.active)
-        draw_index_overlay_clipped(r, registry);
-    if (g_control_center.open)
-        draw_control_center_overlay_clipped(r);
-    draw_toast_overlay_clipped(r);
-    draw_stats_overlay_clipped(r);
     return true;
 }
 

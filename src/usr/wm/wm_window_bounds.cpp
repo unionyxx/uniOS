@@ -1,4 +1,5 @@
 #include "wm_damage.h"
+#include "wm_desktop.h"
 #include "wm_input.h"
 #include "wm_main.h"
 #include "wm_metrics.h"
@@ -32,10 +33,10 @@ void apply_window_move_snap(const Window &w, int *x, int *y, int width, int heig
         return;
 
     int threshold = wm_snap_threshold();
-    int min_y = wm_menubar_h() + wm_desktop_margin();
-    int left = wm_desktop_margin();
-    int right = (int)g_screen.width - wm_desktop_margin();
-    int bottom = (int)g_screen.height - wm_dock_reserved_h();
+    int min_y = wm_menubar_h();
+    int left = 0;
+    int right = (int)g_screen.width;
+    int bottom = shell_dock_panel_top((int)g_screen.height);
 
     int nx = *x;
     int ny = *y;
@@ -101,6 +102,8 @@ static bool compositor_state_allows_fast_move()
     if (g_context_menu.open || g_storage_prompt.visible || g_index.active || g_control_center.open ||
         toast_overlay_active() || (g_system_flags & SYSTEM_FLAG_SHOW_DEBUG_STATS) != 0)
         return false;
+    if (menubar_dropdown_bounds(gui_registry()).w > 0)
+        return false;
     if (g_input.hover_frame_index >= 0 || g_input.hover_resize_edges != RESIZE_NONE || g_input.hover_button >= 0)
         return false;
     return true;
@@ -133,7 +136,7 @@ static bool can_fast_move_window(int moving_index, const DirtyRect &old_outer, c
     return true;
 }
 
-void set_window_bounds(Window &w, int x, int y, int width, int height)
+static void set_window_bounds_internal(Window &w, int x, int y, int width, int height, bool titlebar_drag)
 {
     if (!w.entry)
         return;
@@ -161,14 +164,16 @@ void set_window_bounds(Window &w, int x, int y, int width, int height)
         width = max_width;
     if (height > max_height)
         height = max_height;
-    int max_x = (int)g_screen.width - width - margin;
-    int max_y = work_bottom - height;
-    if (max_x < margin)
-        max_x = margin;
-    if (max_y < min_y)
-        max_y = min_y;
-    x = x < margin ? margin : (x > max_x ? max_x : x);
-    y = y < min_y ? min_y : (y > max_y ? max_y : y);
+    if (!titlebar_drag) {
+        int max_x = (int)g_screen.width - width - margin;
+        int max_y = work_bottom - height;
+        if (max_x < margin)
+            max_x = margin;
+        if (max_y < min_y)
+            max_y = min_y;
+        x = x < margin ? margin : (x > max_x ? max_x : x);
+        y = y < min_y ? min_y : (y > max_y ? max_y : y);
+    }
     w.target_x = x;
     w.target_y = y;
     w.target_w = width;
@@ -204,6 +209,16 @@ void set_window_bounds(Window &w, int x, int y, int width, int height)
     asm volatile("sfence" ::: "memory");
 }
 
+void set_window_bounds(Window &w, int x, int y, int width, int height)
+{
+    set_window_bounds_internal(w, x, y, width, height, false);
+}
+
+void set_window_drag_bounds(Window &w, int x, int y, int width, int height)
+{
+    set_window_bounds_internal(w, x, y, width, height, true);
+}
+
 // Apply geometry to a window. publish=true additionally writes the registry
 // entry (and issues a resize configure on a size change) — i.e. it claims the
 // new size toward the client; plain moves use it directly. publish=false only
@@ -215,6 +230,7 @@ void apply_window_bounds_now(Window &w, int x, int y, int width, int height, boo
     bool size_changed = (w.w != width) || (w.h != height);
     bool moved = (w.x != x) || (w.y != y);
     if (moved || size_changed) {
+        wm_desktop_cancel();
         Window old = w;
         w.x = x;
         w.y = y;

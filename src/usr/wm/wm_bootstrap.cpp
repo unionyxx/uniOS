@@ -4,6 +4,7 @@
 
 #include "../libgui/gui_pixops.h"
 #include "wm_damage.h"
+#include "wm_desktop.h"
 #include "wm_fd_server.h"
 #include "wm_input.h"
 #include "wm_main.h"
@@ -104,6 +105,7 @@ Registry *wm_bootstrap()
     g_control_center.transparency_level = runtime_settings.transparency_level;
     g_control_center.volume = runtime_settings.volume_level;
     gui_apply_theme(runtime_settings.theme_mode);
+    gui_apply_accent_color(runtime_settings.accent_color);
     refresh_wm_metrics();
 
 #ifdef DEBUG
@@ -220,6 +222,7 @@ Registry *wm_bootstrap()
     registry->mb_shm_id = mb_shm;
     registry->dk_shm_id = dk_shm;
     registry->theme_mode = runtime_settings.theme_mode;
+    registry->accent_color = runtime_settings.accent_color & 0x00FFFFFFu;
     registry->system_flags = runtime_settings.system_flags;
     registry->ethernet_enabled = runtime_settings.ethernet_enabled;
     registry->ethernet_use_dhcp = runtime_settings.ethernet_use_dhcp;
@@ -308,8 +311,10 @@ Registry *wm_bootstrap()
 #endif
     sync_storage_prompt_state(false);
     ensure_default_user_storage_layout();
+    wm_desktop_initialize();
 
     gui_blit_rect(&g_backbuffer, &g_wallpaper, 0, 0, 0, 0, g_screen.width, g_screen.height);
+    wm_desktop_draw_clipped(&g_backbuffer, {0, 0, static_cast<int>(g_screen.width), static_cast<int>(g_screen.height)});
     capture_shell_backdrop_for_rect({0, 0, static_cast<int>(g_screen.width), static_cast<int>(g_screen.height)},
                                     registry);
     // Building the dock Glass lens is the most expensive part of startup. The

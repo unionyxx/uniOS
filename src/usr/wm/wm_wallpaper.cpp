@@ -302,7 +302,8 @@ static bool apply_wallpaper_image(const char *path, uint32_t theme_mode)
     if (!path || !*path)
         return false;
     Surface image = {};
-    if (!gui_load_uowp(path, wallpaper_uowp_variant_for_theme(theme_mode), g_screen.width, g_screen.height, &image))
+    if (!gui_load_wallpaper(path, wallpaper_uowp_variant_for_theme(theme_mode), g_screen.width, g_screen.height, 0,
+                            &image))
         return false;
     gui_blit_scaled_cover(&g_wallpaper, &image);
     gui_destroy_surface(&image);

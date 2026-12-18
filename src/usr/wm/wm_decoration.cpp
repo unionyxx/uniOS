@@ -281,6 +281,7 @@ static void lock_window_decoration_background(Window &w)
         // redraw — without this damage the flat chrome stays on screen
         // until a mouse move or window event happens to re-compose.
         mark_window_frame_damage(w);
+        capture_shell_backdrop_for_rect(window_outer_bounds(w), gui_registry());
     }
 }
 
@@ -405,9 +406,9 @@ static void draw_window_decoration_buttons_to(Surface *dst, const Window &w, int
         gui_fill_circle(dst, cx, cy, r, button_fill);
         gui_draw_circle_stroke(dst, cx, cy, r, 1, enabled ? button_outline : 0x1E000000u);
 
-        // Cluster hover reveals enabled glyphs together; disabled buttons keep
-        // only their muted circle and never show an action glyph.
-        if (enabled && hovered_button >= 0 && icons[i]->buffer) {
+        // Cluster hover on the focused window reveals enabled glyphs together;
+        // disabled buttons keep only their muted circle and never show a glyph.
+        if (enabled && focused && hovered_button >= 0 && icons[i]->buffer) {
             int ix = cx - static_cast<int>(icons[i]->width) / 2;
             int iy = cy - static_cast<int>(icons[i]->height) / 2;
             gui_blit_alpha(dst, icons[i], ix, iy);

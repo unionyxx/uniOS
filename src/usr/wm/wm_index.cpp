@@ -3,6 +3,7 @@
 #include "wm_metrics.h"
 #include "wm_overlays.h"
 #include "wm_present.h"
+#include "wm_render.h"
 #include "wm_settings.h"
 #include "wm_window.h"
 
@@ -239,6 +240,7 @@ void open_index()
     widget_field_reset(&g_index.query_field); // free any undo snapshot before the reset
     g_index = {};
     g_index.active = true;
+    wm_note_backdrop_changed();
     g_index.selected_index = 0;
     g_index.hovered_index = -1;
     widget_field_init(&g_index.query_field, g_index.query, sizeof(g_index.query));
@@ -252,6 +254,7 @@ void close_index()
         return;
     DirtyRect damage = index_damage_bounds();
     g_index.active = false;
+    wm_note_backdrop_changed();
     g_index.hovered_index = -1;
     g_index.query_field.focused = false;
     enqueue_damage_rect(damage.x, damage.y, damage.w, damage.h);

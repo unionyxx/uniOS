@@ -21,6 +21,7 @@ The wallpaper config is a single path on the first line, not key/value. The `/Us
 | Key | Values | Default | Consumers |
 | --- | --- | --- | --- |
 | `theme` | `dark`, `light` | `dark` | WM, terminal, registry |
+| `accent_color` | `0x000000`..`0xFFFFFF` (RGB) | `0x3584E4` | libgui applications, WM chrome, menubar, Dock |
 | `show_desktop_grid` | `0`, `1` | `1` | WM |
 | `clock_show_seconds` | `0`, `1` | `0` | Menubar |
 | `launch_terminal_on_boot` | `0`, `1` | `0` | init |

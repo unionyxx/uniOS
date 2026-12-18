@@ -1,9 +1,11 @@
 #include <sys/stat.h>
 
 #include "wm_damage.h"
+#include "wm_desktop.h"
 #include "wm_metrics.h"
 #include "wm_overlays.h"
 #include "wm_present.h"
+#include "wm_render.h"
 #include "wm_settings.h"
 #include "wm_window.h"
 
@@ -38,8 +40,12 @@ void sync_storage_prompt_state(bool force)
         g_storage_prompt.visible = true;
         g_storage_prompt.hovered_button = -1;
     }
-    if (g_storage_prompt.visible)
+    if (g_storage_prompt.visible) {
+        wm_desktop_cancel();
         clear_hover_feedback_state();
+    }
+    if (was != g_storage_prompt.visible)
+        wm_note_backdrop_changed();
     if (was != g_storage_prompt.visible || force)
         enqueue_damage_rect(0, 0, g_screen.width, g_screen.height);
 }
@@ -56,6 +62,7 @@ void dismiss_storage_prompt()
     if (!g_storage_prompt.visible)
         return;
     g_storage_prompt.visible = false;
+    wm_note_backdrop_changed();
     g_storage_prompt.dismissed = true;
     g_storage_prompt.hovered_button = -1;
     enqueue_damage_rect(0, 0, g_screen.width, g_screen.height);
@@ -126,9 +133,8 @@ void ensure_default_user_storage_layout()
     struct StandardDir
     {
         const char *c;
-    } dirs[] = {{"/Users/root/Desktop"},  {"/Users/root/Documents"}, {"/Users/root/Downloads"},
-                {"/Users/root/Library"},  {"/Users/root/Movies"},    {"/Users/root/Music"},
-                {"/Users/root/Pictures"}, {"/Users/root/Public"}};
+    } dirs[] = {{"/Users/root/Desktop"}, {"/Users/root/Documents"}, {"/Users/root/Downloads"}, {"/Users/root/Library"},
+                {"/Users/root/Movies"},  {"/Users/root/Music"},     {"/Users/root/Pictures"},  {"/Users/root/Public"}};
     for (auto d : dirs) {
         if (stat(d.c, &st) == 0 && S_ISDIR(st.st_mode))
             continue;
@@ -144,6 +150,7 @@ bool apply_storage_mode_request(Registry *registry, int mode)
         return false;
     if (mode == STORAGE_MODE_WRITABLE)
         ensure_default_user_storage_layout();
+    wm_desktop_reload();
     registry->storage_mode = mode;
     registry->storage_request_mode = mode;
     asm volatile("sfence" ::: "memory");

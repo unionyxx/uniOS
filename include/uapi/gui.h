@@ -64,6 +64,7 @@ static inline bool gui_window_can_maximize(uint32_t flags)
 }
 
 #define REGISTRY_MAGIC 0x52454749u
+#define GUI_ACCENT_DEFAULT 0x3584E4u
 #define WIN_SHM_INVALID (-1)
 #define WIN_SHM_RESERVED (-2)
 #define WALLPAPER_STATUS_DEFAULT 1u
@@ -215,6 +216,10 @@ typedef struct Registry
     // button exactly. 0 = not yet published (WM falls back to a margin).
     volatile int32_t mb_cc_zone_x;
     volatile bool mb_menu_dismiss_requested;
+    // Seqlocked screen-space body of the active menu-bar dropdown. The WM
+    // renders its Glass underlay; the menu publishes contents only.
+    volatile uint32_t mb_dropdown_seq;
+    volatile int32_t mb_dropdown_x, mb_dropdown_y, mb_dropdown_w, mb_dropdown_h;
     volatile bool cp_toggle_requested;
     volatile bool dk_clicked;
     // Mean luma (0..255) of the wallpaper strip behind the menubar, published
@@ -227,6 +232,8 @@ typedef struct Registry
     volatile int focused_window;
     volatile uint32_t focused_owner_pid;
     volatile uint32_t theme_mode;
+    // System-wide accent color, 0x00RRGGBB.
+    volatile uint32_t accent_color;
     volatile uint32_t settings_generation;
     volatile uint32_t system_flags;
     volatile bool ethernet_enabled;

@@ -25,9 +25,19 @@ static uint32_t cfg_uint_clamped(const char *value, uint32_t fallback, uint32_t 
     return (uint32_t)parsed;
 }
 
+static uint32_t cfg_rgb(const char *value, uint32_t fallback)
+{
+    if (!value || !*value)
+        return fallback;
+    char *end = nullptr;
+    const unsigned long parsed = strtoul(value, &end, 0);
+    return end != value && end && *end == '\0' && parsed <= 0xFFFFFFul ? static_cast<uint32_t>(parsed) : fallback;
+}
+
 RuntimeGuiSettings load_runtime_settings()
 {
-    RuntimeGuiSettings s = {GUI_THEME_DARK, SYSTEM_FLAG_SHOW_DESKTOP_GRID, true, true, true, 180, 75, 256, 500, 33};
+    RuntimeGuiSettings s = {
+        GUI_THEME_DARK, GUI_ACCENT_DEFAULT, SYSTEM_FLAG_SHOW_DESKTOP_GRID, true, true, true, 180, 75, 256, 500, 33};
     char cfg[512], val[64];
     const char *cands[] = {SYSTEM_CONFIG_PATH, SYSTEM_BOOTSTRAP_CONFIG_PATH};
     if (cfg_read_text_from_candidates(cands, 2, cfg, sizeof(cfg))) {
@@ -37,6 +47,8 @@ RuntimeGuiSettings load_runtime_settings()
             else if (strcmp(val, "dark") == 0)
                 s.theme_mode = GUI_THEME_DARK;
         }
+        if (cfg_line_value(cfg, "accent_color", val, sizeof(val)))
+            s.accent_color = cfg_rgb(val, s.accent_color);
         if (cfg_line_value(cfg, "show_desktop_grid", val, sizeof(val))) {
             if (cfg_value_enabled(val, (s.system_flags & SYSTEM_FLAG_SHOW_DESKTOP_GRID) != 0))
                 s.system_flags |= SYSTEM_FLAG_SHOW_DESKTOP_GRID;
@@ -107,9 +119,10 @@ bool persist_runtime_settings(const Registry *registry)
             repeat_rate = cfg_uint_clamped(val, repeat_rate, 10, 500);
     }
 
-    char contents[384];
+    char contents[416];
     int n = snprintf(contents, sizeof(contents),
                      "theme=%s\n"
+                     "accent_color=0x%06X\n"
                      "show_desktop_grid=%s\n"
                      "clock_show_seconds=%s\n"
                      "launch_terminal_on_boot=%s\n"
@@ -121,8 +134,8 @@ bool persist_runtime_settings(const Registry *registry)
                      "input_pointer_speed=%u\n"
                      "input_repeat_delay=%u\n"
                      "input_repeat_rate=%u\n",
-                     mode == GUI_THEME_LIGHT ? "light" : "dark", flag_text(flags, SYSTEM_FLAG_SHOW_DESKTOP_GRID),
-                     flag_text(flags, SYSTEM_FLAG_CLOCK_SHOW_SECONDS),
+                     mode == GUI_THEME_LIGHT ? "light" : "dark", registry->accent_color & 0x00FFFFFFu,
+                     flag_text(flags, SYSTEM_FLAG_SHOW_DESKTOP_GRID), flag_text(flags, SYSTEM_FLAG_CLOCK_SHOW_SECONDS),
                      flag_text(flags, SYSTEM_FLAG_LAUNCH_TERMINAL_ON_BOOT), registry->ethernet_enabled ? 1 : 0,
                      registry->ethernet_use_dhcp ? 1 : 0, registry->animations_enabled ? 1 : 0,
                      registry->transparency_level, registry->volume_level <= 100 ? registry->volume_level : 100,
