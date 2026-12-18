@@ -225,7 +225,8 @@ int vfs_access(const char *path, int mode);
 int vfs_truncate(const char *path, uint64_t length);
 // `times` holds the access and modification times; a nanosecond field of
 // UTIME_NOW or UTIME_OMIT selects that special case, and NULL means now for both.
-int vfs_utimens(const char *path, const struct timespec *times);
+// follow_final controls only the last path component, not intermediate links.
+int vfs_utimens(const char *path, const struct timespec *times, bool follow_final);
 int vfs_futimens(int fd, const struct timespec *times);
 [[nodiscard]] bool is_file_open(const char *path);
 [[nodiscard]] uint64_t vfs_next_device_id();

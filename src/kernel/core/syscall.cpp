@@ -2653,8 +2653,6 @@ extern "C" uint64_t syscall_handler(uint64_t syscall_num, uint64_t arg1, uint64_
             }
             if (syscall_num == SYS_FUTIMENS)
                 return static_cast<uint64_t>(vfs_futimens(static_cast<int>(arg1), requested));
-            // Paths are resolved from the working directory. There are no
-            // symbolic links, so AT_SYMLINK_NOFOLLOW is accepted and ignored.
             if (arg3 != 0 && arg3 != static_cast<uint64_t>(AT_SYMLINK_NOFOLLOW))
                 return static_cast<uint64_t>(-EINVAL);
             char path[512];
@@ -2665,7 +2663,8 @@ extern "C" uint64_t syscall_handler(uint64_t syscall_num, uint64_t arg1, uint64_
                 return static_cast<uint64_t>(-EPERM);
             char resolved[512];
             vfs_resolve_relative_path(current->cwd, path, resolved);
-            return static_cast<uint64_t>(vfs_utimens(resolved, requested));
+            return static_cast<uint64_t>(
+                vfs_utimens(resolved, requested, (arg3 & static_cast<uint64_t>(AT_SYMLINK_NOFOLLOW)) == 0));
         }
         case SYS_IOCTL:
             return static_cast<uint64_t>(sys_ioctl(static_cast<int>(arg1), arg2, arg3));

@@ -12,7 +12,7 @@ Path resolution merges relative paths against the process cwd, normalizes `.`/`.
 
 ## Links
 
-`stat` and ordinary `open` follow symbolic links, including intermediate components, with relative targets resolved against the link's parent and a depth limit of eight. `lstat` and `readlink` stop at the final link. Unlink and rename also operate on the link itself rather than its target. `vfs_realpath` exposes the resolved physical path used by `getcwd`, while `pwd -L` can retain a logical `$PWD`. Hard links require one filesystem and a non-directory source; they share identity and data rather than copying.
+`stat` and ordinary `open` follow symbolic links, including intermediate components, with relative targets resolved against the link's parent and a depth limit of eight. `lstat` and `readlink` stop at the final link. Unlink and rename also operate on the link itself rather than its target. `utimensat` follows the final link by default and honors `AT_SYMLINK_NOFOLLOW`, including for dangling links; intermediate links are always followed. `vfs_realpath` exposes the resolved physical path used by `getcwd`, while `pwd -L` can retain a logical `$PWD`. Hard links require one filesystem and a non-directory source; they share identity and data rather than copying.
 
 ## Permissions
 

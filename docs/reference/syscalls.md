@@ -39,7 +39,7 @@ Error conventions: a failing call returns a negative errno value (`-4` EINTR, `-
 | 309 | `SYS_FCHMOD` | Change an open file's mode |
 | 310 | `SYS_CHOWN` | Confirm root as owner; any other owner fails with `EPERM` |
 | 311 | `SYS_FCHOWN` | Confirm root as owner of an open file |
-| 312 | `SYS_UTIMENSAT` | Set access and modification times; `UTIME_NOW`/`UTIME_OMIT`, or NULL for now |
+| 312 | `SYS_UTIMENSAT` | Set access and modification times; `UTIME_NOW`/`UTIME_OMIT`, NULL for now, and `AT_SYMLINK_NOFOLLOW` |
 | 313 | `SYS_FUTIMENS` | Set times on an open file |
 | 314 | `SYS_STATFS` | Read the owning filesystem's block size, total blocks and free blocks |
 | 315 | `SYS_LINK` | Create a hard link to a regular file on the same filesystem |

@@ -2733,12 +2733,12 @@ static int vfs_set_times(VNode *node, const struct timespec *times)
     return vfs_setattr(node, &attrs, mask);
 }
 
-int vfs_utimens(const char *path, const struct timespec *times)
+int vfs_utimens(const char *path, const struct timespec *times, bool follow_final)
 {
     char resolved[512];
     vfs_resolve(path, resolved);
     int err = 0;
-    VNode *node = vfs_lookup_vnode_ex(resolved, &err);
+    VNode *node = vfs_lookup_vnode_ex_flags(resolved, &err, follow_final);
     if (!node)
         return -err;
     const int res = vfs_set_times(node, times);
