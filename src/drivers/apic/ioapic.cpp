@@ -251,7 +251,7 @@ static uint32_t irq_next_destination_slot()
 {
     for (uint32_t step = 0; step < CONFIG_SMP_MAX_CPUS; ++step) {
         const uint32_t slot = (g_irq_dest_cursor + 1u + step) % CONFIG_SMP_MAX_CPUS;
-        // Acquire pairs with the release store in scheduler_enter_idle():
+        // Acquire pairs with the release store in smp_idle_entry():
         // once online is observed set, this slot's apic_id (written by
         // start_ap on the BSP before the release) is visible here.
         if (__atomic_load_n(&g_cpus[slot].online, __ATOMIC_ACQUIRE)) {

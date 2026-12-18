@@ -70,6 +70,16 @@ inline size_t blob_offset(const void *sym)
 // runnable work from the global runqueue via scheduler_yield().
 extern "C" [[gnu::target("no-sse")]] void smp_idle_entry()
 {
+    // kernel_task_wrapper has released the scheduler lock and enabled
+    // interrupts before calling us. Publish online only now: an AP that is
+    // still in the handoff cannot service a shootdown IPI and must not make
+    // invalidators wait for an acknowledgement it cannot provide.
+    vmm_tlb_mark_this_cpu_synced();
+    __atomic_store_n(&cpu_get_local()->online, true, __ATOMIC_RELEASE);
+    __sync_fetch_and_add(&g_cpu_online_count, 1);
+    BOOT_LOG("smp: core %u online (%d CPUs total)", cpu_get_local()->cpu_id,
+             __atomic_load_n(&g_cpu_online_count, __ATOMIC_ACQUIRE));
+
     for (;;) {
         asm volatile("sti\n"
                      "hlt\n"
@@ -120,9 +130,9 @@ extern "C" [[gnu::target("no-sse")]] void ap_main(PerCpu *cpu)
     apic_timer_start_this_core(ap_initcnt);
 
     // Adopt the per-core idle context and start pulling work from the global
-    // runqueue. Never returns; the online flag and count are published inside
-    // the scheduler handoff (under the sched lock) so this core is only
-    // visible to IPI/shootdown senders once its LAPIC is enabled.
+    // runqueue. Never returns; smp_idle_entry publishes the online flag and
+    // count only after the task wrapper enables interrupts, so this core is
+    // visible to IPI/shootdown senders only once it can actually receive them.
     scheduler_enter_idle(cpu->idle);
 }
 

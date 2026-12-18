@@ -29,7 +29,7 @@ Each AP gets, in order:
 2. PAT programming (index 2 = write-combining) — mandatory per core, or `PTE_WC` mappings behave as UC.
 3. Its own GDT + TSS with dedicated rsp0 and IST stacks (#DF, NMI, #PF), then the shared IDT.
 4. LAPIC enable and LAPIC timer start from the BSP calibration multiplied by the AP divisor (APs tick at 100 Hz, one tenth of the BSP's 1 kHz clock, to keep idle cores off the scheduler lock).
-5. Entry into its private idle task, which publishes the core online only after the LAPIC is enabled — so IPI senders that observe the online flag can actually reach the core.
+5. Entry into its private idle task, which publishes the core online only after the LAPIC is enabled, the scheduler handoff has released its lock, and the task wrapper has enabled interrupts. IPI senders that observe the online flag can therefore reach the core. The TLB acknowledgement sequence is synchronized immediately before this publication.
 
 Each AP also gets a separate bootstrap stack that is abandoned after handoff; it must not share storage with the idle task's stack.
 
