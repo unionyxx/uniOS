@@ -71,6 +71,18 @@ The USB suite boots the ISO with an xHCI controller, USB keyboard, and USB mouse
 meson test -C build/debug --suite smoke-usb
 ```
 
+The poweroff suite uses an alternate rootfs sentinel to launch `/bin/poweroff-smoke.elf` with two CPUs. The helper leaves a dirty `/data` file open and starts four workers, then requests `SYS_POWEROFF` while those tasks occupy running, ready, and sleeping states. `qemu_smoke.py --expect-exit 0` requires the serial shutdown markers and natural QEMU exit with status 0; a marker followed by a halted guest or harness termination does not pass. This covers shutdown writeback and the rule that live tasks must not become fake zombies before `vfs_sync()`.
+
+```sh
+meson test -C build/debug --suite smoke-poweroff --print-errorlogs
+```
+
+The live suite boots `boot-live.img` as a real xHCI USB mass-storage device. It requires the marked FAT32 root and the ordinary desktop/debug markers. Its debug two-boot scenario creates `/live-persist.txt` and `/data/Users/root/live-persist.txt`, closes and syncs them, then reads them back through the root and `/Users/root` alias on the next boot before removing and syncing them. The host independently reads both payloads with `mcopy`, confirms their removal with `mdir`, and checks that `/etc/passwd` was not changed by UNIFS-only tests. The persistence test uses a copied writable image without `-snapshot`; the single-boot live test remains hermetic.
+
+```sh
+meson test -C build/debug --suite smoke-live --print-errorlogs
+```
+
 The audio suite boots with the silent AC97 card attached so the ktest sound branch actually runs:
 
 ```sh
@@ -98,11 +110,11 @@ The current matrix covers errno translation, native system information, process 
 ## What to Run When
 
 - **Boot / kernel start / display / init changes**: must boot in QEMU (serial + graphical) and pass the smoke suite.
-- **Storage / `/data` changes**: exercise a path that mounts the FAT32 `UNI_DATA` volume (the default `boot.img` run does this). Debug ktests verify the boot directories and canonical home, `/Users` alias identity and guarded access, single data-volume registration, and the volatile no-data fallback. The smoke suite's ISO cases cover that fallback.
+- **Storage / `/data` changes**: exercise a path that mounts the FAT32 `UNI_DATA` volume (the default `boot.img` run does this). Debug ktests verify the boot directories and canonical home, `/Users` alias identity and guarded access, data-volume registration, and the volatile no-data fallback. The smoke suite's ISO cases cover that fallback. Live-root or alias changes also require `--suite smoke-live`.
 - **Network stack changes**: `--suite smoke-net` (DHCP, ARP, ICMP, TCP download E2E).
 - **Sound / streaming playback changes**: `--suite smoke-audio` (ktest stream lifecycle incl. the pause latch, on the AC97 card).
 - **ISO, xHCI, or USB lifetime changes**: the plain smoke suite plus `--suite smoke-usb`.
-- **Scheduler / SMP changes**: the SMP suites, plus `smp-soak` for scheduling work.
+- **Scheduler / SMP changes**: the SMP suites, plus `smp-soak` for scheduling work. Shutdown changes also require `--suite smoke-poweroff`.
 - **Thread / pthread changes**: the plain smoke suite — the debug threadtest markers assert the pthread surface end-to-end.
 - **Anything touching docs build**: `meson compile -C build/debug wiki` (strict link checking fails on broken references).
 

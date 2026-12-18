@@ -107,6 +107,15 @@ meson compile -C build/debug smp-soak           # repeated 4-core boots
 meson compile -C build/debug smp8-soak          # repeated 8-core boots with full smoke checks
 ```
 
+Additional integration suites cover guest-initiated poweroff and the persistent live USB:
+
+```sh
+meson test -C build/debug --suite smoke-poweroff --print-errorlogs
+meson test -C build/debug --suite smoke-live --print-errorlogs
+```
+
+The live suite uses a copied writable image for its two-boot persistence check and verifies the FAT contents from the host with `mtools`. Another copied image appends trailing data to `/LIVE.ROOT`; the suite requires that candidate to be rejected and the UNIFS fallback to boot.
+
 See [Testing](testing.md) for the test framework and validation guidance.
 
 ## Developer Checks

@@ -12,6 +12,7 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Run QEMU until expected serial smoke-test markers appear.")
     parser.add_argument("--timeout", type=float, default=30.0, help="Maximum runtime in seconds.")
     parser.add_argument("--hold", type=float, default=0.0, help="Seconds to keep QEMU running after success markers.")
+    parser.add_argument("--expect-exit", type=int, help="Require QEMU to exit naturally with this status after the markers.")
     parser.add_argument("--repeat", type=int, default=1, help="Number of complete QEMU runs.")
     parser.add_argument("--success", action="append", default=[], help="Required output substring.")
     parser.add_argument("--fail", action="append", default=[], help="Fail immediately if this substring appears.")
@@ -75,7 +76,7 @@ def run_once(args: argparse.Namespace, iteration: int) -> int:
             if failure_seen:
                 break
 
-            if all(pattern in text for pattern in args.success):
+            if all(pattern in text for pattern in args.success) and not success_seen:
                 success_seen = True
                 if args.hold > 0:
                     hold_deadline = time.monotonic() + args.hold
@@ -86,7 +87,8 @@ def run_once(args: argparse.Namespace, iteration: int) -> int:
                         if failure_seen:
                             break
                         time.sleep(0.1)
-                break
+                if args.expect_exit is None:
+                    break
 
             if proc.poll() is not None:
                 break
@@ -117,6 +119,18 @@ def run_once(args: argparse.Namespace, iteration: int) -> int:
         print(f"\nqemu-smoke[{iteration}]: missing success marker(s): {', '.join(missing)} ({detail})",
               file=sys.stderr)
         return 1
+
+    if args.expect_exit is not None:
+        if exit_before_cleanup is None:
+            print(f"\nqemu-smoke[{iteration}]: guest did not exit naturally before the timeout", file=sys.stderr)
+            return 1
+        if exit_before_cleanup != args.expect_exit:
+            print(
+                f"\nqemu-smoke[{iteration}]: guest exited with status {exit_before_cleanup}, "
+                f"expected {args.expect_exit}",
+                file=sys.stderr,
+            )
+            return 1
 
     print(f"\nqemu-smoke[{iteration}]: success markers observed")
     return 0

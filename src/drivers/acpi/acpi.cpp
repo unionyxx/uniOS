@@ -379,7 +379,7 @@ bool acpi_reboot()
 
 bool acpi_poweroff()
 {
-    KLOG(LogModule::Hw, LogLevel::Info, "acpi: starting shutdown sequence");
+    KLOG(LogModule::Hw, LogLevel::Notice, "acpi: starting shutdown sequence");
 
     if (acpi_available && pm1a_cnt != 0) {
         asm volatile("cli");

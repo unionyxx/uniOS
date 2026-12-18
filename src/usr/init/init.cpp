@@ -214,6 +214,8 @@ extern "C" int main(int argc, char **argv)
     // alongside the desktop can starve both the WM and network self-test.
     spawn_process("threadtest", "/bin/threadtest.elf");
     spawn_process("posixtest", "/bin/posixtest.elf");
+    if (access("/poweroff-smoke-request", F_OK) == 0)
+        spawn_process("poweroff smoke", "/bin/poweroff-smoke.elf");
 #endif
 
     char config_buf[768];

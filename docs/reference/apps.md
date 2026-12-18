@@ -9,8 +9,9 @@ Startup order:
 1. Spawn the window manager.
 2. Wait for the shared registry to become valid (magic + menubar/dock block ids), up to 3000 attempts at 10 ms. The bounded 30-second window covers cold asset reads from slower live USB media.
 3. Spawn the menubar, then the dock.
-4. Read `SYSTEM.CFG`: apply the configured display zone (`time_apply_config_timezone`) so the first desktop frames show local time, optionally spawn the terminal (`launch_terminal_on_boot`), and always spawn `/bin/timesync.elf`.
-5. Supervision loop on `waitpid(-1)`:
+4. In debug builds, start `threadtest` and `posixtest` after the desktop is ready, plus the poweroff fixture only when its test sentinel is present. This keeps cold storage I/O from starving desktop startup.
+5. Read `SYSTEM.CFG`: apply the configured display zone (`time_apply_config_timezone`) so the first desktop frames show local time, optionally spawn the terminal (`launch_terminal_on_boot`), and always spawn `/bin/timesync.elf`.
+6. Supervision loop on `waitpid(-1)`:
    - WM exits → menubar and dock are terminated and the whole desktop restarts (retries with backoff, reaping partial children before any replacement can bind its singleton).
    - Menubar or dock exit → respawned individually with the same bounded backoff policy.
    - Stopping a child uses SIGTERM with a 250 ms reap window, then SIGKILL and a blocking reap if needed. Init never discards a live PID and starts a singleton replacement before the old process has exited.

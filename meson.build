@@ -510,6 +510,7 @@ app_sources = {
   'threadtest' : ['src/usr/threadtest'],
   'posixtest' : ['src/usr/posixtest'],
   'jobtest' : ['src/usr/jobtest'],
+  'poweroff-smoke' : ['src/usr/poweroff_smoke'],
 }
 
 user_apps = {}
@@ -531,7 +532,7 @@ foreach app_name, search_roots : app_sources
   app_files = files(source_paths)
   app_link_with = [crt0, libc]
   # Boot self-tests, the shell, and headless services use only crt0 + libc.
-  libc_only_apps = ['uosh', 'init', 'threadtest', 'timesync', 'posixtest', 'jobtest']
+  libc_only_apps = ['uosh', 'init', 'threadtest', 'timesync', 'posixtest', 'jobtest', 'poweroff-smoke']
   if not libc_only_apps.contains(app_name)
     app_link_with += [libapp, libgui]
   endif
@@ -883,6 +884,47 @@ boot_live_disk = custom_target(
     '--no-data-partition',
     '@OUTPUT@',
   ],
+)
+
+# A sentinel in this alternate rootfs launches the poweroff helper while other
+# tasks are live. Normal images never contain the sentinel.
+poweroff_smoke_rootfs = custom_target(
+  'poweroff-smoke-rootfs',
+  input : [stage_rootfs_script, rootfs_stamp, files('tools/qemu_poweroff.marker')],
+  output : 'poweroff-rootfs.stamp',
+  command : [
+    py,
+    stage_rootfs_script,
+    '--source-rootfs', build_root / 'rootfs',
+    '--build-rootfs', build_root / 'poweroff-rootfs',
+    '--stamp', '@OUTPUT@',
+    '--overlay', 'poweroff-smoke-request', files('tools/qemu_poweroff.marker'),
+  ],
+)
+poweroff_smoke_unifs = custom_target(
+  'poweroff-smoke-unifs',
+  input : [mkunifs, poweroff_smoke_rootfs],
+  output : 'poweroff-smoke-unifs.img',
+  command : [py, mkunifs, build_root / 'poweroff-rootfs', '@OUTPUT@'],
+)
+poweroff_smoke_efi = custom_target(
+  'poweroff-smoke-efi',
+  input : [build_efi_image, uefi_bootloader, kernel, poweroff_smoke_unifs],
+  output : 'poweroff-smoke-efi.img',
+  command : [
+    py, build_efi_image,
+    '--mode', 'fat',
+    '--bootloader', uefi_bootloader,
+    '--kernel', kernel,
+    '--unifs', poweroff_smoke_unifs,
+    '@OUTPUT@',
+  ],
+)
+poweroff_smoke_disk = custom_target(
+  'poweroff-smoke-disk',
+  input : [build_efi_image, poweroff_smoke_efi],
+  output : 'poweroff-smoke.img',
+  command : [py, build_efi_image, '--mode', 'disk', '--efi-image', poweroff_smoke_efi, '@OUTPUT@'],
 )
 
 iso_image = custom_target(
@@ -1398,6 +1440,31 @@ if qemu.found() and ovmf_code != '' and fs.exists(ovmf_code)
     suite : 'smoke-smp',
     timeout : smoke_smp_test_timeout,
   )
+
+  if build_is_debug
+    # A real guest-initiated ACPI poweroff with live tasks and pending storage
+    # writeback. Natural QEMU exit is required; serial markers alone do not pass.
+    test(
+      'qemu-smoke-poweroff',
+      py,
+      args : [
+        qemu_smoke,
+        '--timeout', smoke_smp_qemu_timeout,
+        '--expect-exit', '0',
+        '--success', 'poweroff smoke: requesting',
+        '--success', 'system powering off',
+        '--success', 'acpi: starting shutdown sequence',
+      ] + qemu_smoke_fail_args + [
+        '--',
+      ] + qemu_base_command + qemu_smp2 + [
+        '-drive', 'file=@0@,format=raw,if=ide,index=0'.format(poweroff_smoke_disk.full_path()),
+      ] + qemu_headless + qemu_no_reboot + qemu_test_hermetic,
+      depends : [poweroff_smoke_disk],
+      suite : 'smoke-poweroff',
+      is_parallel : false,
+      timeout : smoke_smp_test_timeout,
+    )
+  endif
 
   qemu_live_success_args = qemu_smoke_success_args
   qemu_live_fail_args = qemu_smoke_fail_args

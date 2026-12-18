@@ -1375,7 +1375,7 @@ static void shutdown_prepare(uint32_t action, const char *message)
         halt_forever();
     }
 
-    KLOG(LogModule::Sched, LogLevel::Info, "%s", message);
+    KLOG(LogModule::Sched, LogLevel::Notice, "%s", message);
     // Do not turn live tasks into fake zombies here. Scheduling and device
     // I/O continue during sync, and normal wait/reap paths could otherwise
     // free a process that is still queued or running on another CPU.
