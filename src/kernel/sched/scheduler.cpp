@@ -1374,22 +1374,6 @@ static void shutdown_io_delay(unsigned rounds = 64)
         io_wait();
 }
 
-static void shutdown_mark_user_processes_zombie()
-{
-    const uint64_t flags = interrupts_save_disable();
-    spinlock_acquire(&g_sched_lock);
-    Process *p = g_proc_list;
-    if (p) {
-        do {
-            if (p->pid > 1 && p != current_proc())
-                p->state = ProcessState_Zombie;
-            p = p->next;
-        } while (p != g_proc_list);
-    }
-    spinlock_release(&g_sched_lock);
-    interrupts_restore(flags);
-}
-
 static void shutdown_prepare(uint32_t action, const char *message)
 {
     uint32_t expected = 0;
@@ -1400,7 +1384,9 @@ static void shutdown_prepare(uint32_t action, const char *message)
     }
 
     KLOG(LogModule::Sched, LogLevel::Info, "%s", message);
-    shutdown_mark_user_processes_zombie();
+    // Do not turn live tasks into fake zombies here. Scheduling and device
+    // I/O continue during sync, and normal wait/reap paths could otherwise
+    // free a process that is still queued or running on another CPU.
     vfs_sync();
     apic_stop_other_cpus();
     asm volatile("cli" ::: "memory");

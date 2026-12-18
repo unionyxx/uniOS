@@ -49,7 +49,7 @@ The switch path compares the next task's page table against the CR3 actually loa
 
 ## Shutdown
 
-`system_reboot` / `system_poweroff` serialize on a single initiator, mark user processes as zombies, sync the filesystems, stop the other CPUs with the STOP IPI (see [SMP](smp.md)), then:
+`system_reboot` / `system_poweroff` serialize on a single initiator, sync the filesystems, stop the other CPUs with the STOP IPI (see [SMP](smp.md)), disable interrupts on the initiating CPU, then leave scheduler operation permanently. They do not mark live processes as zombies: sync can schedule and perform device I/O, so normal wait/reap paths must never see a still-running or queued task as dead. No userspace teardown is needed because neither operation resumes normal execution.
 
 - Reboot: `wbinvd`, ACPI reset register, keyboard controller `0x64/0xFE`, PCI reset `0xCF9`, and finally a triple fault.
 - Poweroff: ACPI PM1a/PM1b sleep with the parsed `_S5_` values, then a halt loop.
