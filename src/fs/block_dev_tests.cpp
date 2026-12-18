@@ -33,6 +33,21 @@ KTEST(block_dev_flush_skips_clean_devices_and_clears_dirty)
     KTEST_EXPECT_EQ(g_flush_calls, 1u);
 }
 
+KTEST(block_dev_flush_forwards_partitions_to_parent)
+{
+    BlockDevice parent = {};
+    parent.flush = counting_flush;
+    parent.cache_dirty = true;
+    BlockDevice partition = {};
+    partition.is_partition = true;
+    partition.parent = &parent;
+    g_flush_calls = 0;
+
+    KTEST_EXPECT_EQ(block_dev_flush(&partition), 0);
+    KTEST_EXPECT_EQ(g_flush_calls, 1u);
+    KTEST_EXPECT(!parent.cache_dirty);
+}
+
 KTEST(block_dev_flush_handles_missing_device_and_flush_op)
 {
     KTEST_EXPECT_EQ(block_dev_flush(nullptr), 0);
