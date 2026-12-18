@@ -93,7 +93,26 @@ static void terminate_child(int &pid, const char *label)
     if (pid <= 0)
         return;
     LOG_WARN("init", "stopping %s (pid %d)", label, pid);
-    syscall2(SYS_KILL, (uint64_t)pid, SIGTERM);
+    const pid_t child = pid;
+    syscall2(SYS_KILL, (uint64_t)child, SIGTERM);
+
+    int status = 0;
+    bool reaped = false;
+    for (unsigned attempt = 0; attempt < 25; attempt++) {
+        const pid_t result = waitpid(child, &status, WNOHANG);
+        if (result == child || (result < 0 && errno == ECHILD)) {
+            reaped = true;
+            break;
+        }
+        if (result < 0 && errno != EINTR)
+            break;
+        sleep_ms(10);
+    }
+    if (!reaped) {
+        syscall2(SYS_KILL, (uint64_t)child, SIGKILL);
+        while (waitpid(child, &status, 0) < 0 && errno == EINTR) {
+        }
+    }
     pid = -1;
 }
 
@@ -102,7 +121,10 @@ static Registry *wait_for_desktop_registry()
     syscall1(SYS_SHM_UNMAP, 0);
 
     Registry *registry = nullptr;
-    for (int attempt = 0; attempt < 500; attempt++) {
+    // A cold FAT32 live root may need to read large assets from slow USB media.
+    // Keep the wait bounded, but do not start duplicate WMs while that I/O is
+    // still making progress.
+    for (int attempt = 0; attempt < 3000; attempt++) {
         if (!registry) {
             uint64_t reg_ptr = syscall1(SYS_SHM_MAP, 0);
             if (reg_ptr != 0 && reg_ptr != (uint64_t)-1)
