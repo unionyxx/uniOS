@@ -2,7 +2,9 @@
 
 Block devices register into a singly linked list (`src/fs/block_dev.cpp`) with name, model, display name, block size, total blocks, read/write callbacks, and an optional `flush` callback. Partitions are child devices named `<parent>p<index>` (e.g. `usb0p1`).
 
-Write-back caching: drivers set `cache_dirty` when accepted data may still sit in the device's volatile write cache and no longer flush after every request. `block_dev_flush(dev)` issues the device flush command only when dirty; `block_dev_flush_all()` flushes every registered device and runs from `vfs_sync()` (so `SYS_SYNC`, reboot, and poweroff all commit caches before reset). Closing the last fd of a FAT32 file also flushes its backing device once the page cache purge completes.
+Write-back caching: drivers set `cache_dirty` when accepted data may still sit in the device's volatile write cache and no longer flush after every request. `block_dev_flush(dev)` issues the device flush command only when dirty; a partition forwards the request to its parent device, so last-close flushing works through partition block devices too. `block_dev_flush_all()` flushes every registered device and runs from `vfs_sync()` (so `SYS_SYNC`, reboot, and poweroff all commit caches before reset). Closing the last fd of a FAT32 file also flushes its backing device once the page cache purge completes.
+
+FAT32 positioned reads walk the cluster chain with a per-vnode cursor and coalesce contiguous runs into bounded 64 KiB block requests. This preserves short-read and corruption behavior while avoiding one device transaction per cluster on large live-root assets.
 
 Device names: `ata0`, `ahci0`..`ahci3`, `usb0`..`usb7`. Writes at every layer are gated by the storage guard (see [Filesystems](filesystems.md)).
 

@@ -1958,7 +1958,10 @@ static int64_t fat32_vfs_read(VNode *node, void *buf, uint64_t size, uint64_t of
         }
     }
 
-    uint8_t *cluster_buf = static_cast<uint8_t *>(malloc(cluster_size));
+    static constexpr uint32_t MAX_READ_IO_BYTES = 64 * 1024;
+    const uint64_t io_bytes = (to_read + cluster_size < MAX_READ_IO_BYTES) ? to_read + cluster_size : MAX_READ_IO_BYTES;
+    const uint32_t run_capacity = static_cast<uint32_t>((io_bytes + cluster_size - 1) / cluster_size);
+    uint8_t *cluster_buf = static_cast<uint8_t *>(malloc(run_capacity * cluster_size));
     if (!cluster_buf) {
         spinlock_release(&fs->lock);
         return -1;
@@ -1969,18 +1972,35 @@ static int64_t fat32_vfs_read(VNode *node, void *buf, uint64_t size, uint64_t of
 
     while (bytes_read < to_read && fat_cluster_valid(fs, cluster) && cluster < FAT_CLUSTER_EOF &&
            chain_steps <= fs->cluster_count) {
-        if (fs->dev->read_blocks(fs->dev, cluster_to_lba(fs, cluster), fs->sectors_per_cluster, cluster_buf) < 0)
+        const uint64_t remaining = to_read - bytes_read;
+        const uint32_t needed = static_cast<uint32_t>((remaining + cluster_offset + cluster_size - 1) / cluster_size);
+        const uint32_t run_limit = needed < run_capacity ? needed : run_capacity;
+        uint32_t run = 1;
+        uint32_t next_cluster = cluster;
+        while (run < run_limit) {
+            next_cluster = fat_next_cluster(fs, cluster + run - 1);
+            if (next_cluster != cluster + run)
+                break;
+            run++;
+        }
+
+        if (fs->dev->read_blocks(fs->dev, cluster_to_lba(fs, cluster), run * fs->sectors_per_cluster, cluster_buf) < 0)
             break;
-        uint64_t chunk = cluster_size - cluster_offset;
-        if (chunk > to_read - bytes_read)
-            chunk = to_read - bytes_read;
+        uint64_t chunk = run * cluster_size - cluster_offset;
+        if (chunk > remaining)
+            chunk = remaining;
         kstring::memcpy(out + bytes_read, cluster_buf + cluster_offset, chunk);
         bytes_read += chunk;
         cluster_offset = 0;
+        cluster += run - 1;
+        cluster_index += run - 1;
+        chain_steps += run;
         if (bytes_read < to_read) {
-            cluster = fat_next_cluster(fs, cluster);
+            if (run < run_limit)
+                cluster = next_cluster;
+            else
+                cluster++;
             cluster_index++;
-            chain_steps++;
         }
     }
 
@@ -3174,7 +3194,10 @@ VNode *fat32_get_root(FAT32Filesystem *fs)
     node_data->read_cluster_index = UINT64_MAX;
     node_data->read_cluster = 0;
     node_data->write_time_pending = false;
-    return vfs_create_vnode(fs->root_dir_cluster, 0, true, &fat32_dir_ops, node_data);
+    VNode *root = vfs_create_vnode(fs->root_dir_cluster, 0, true, &fat32_dir_ops, node_data);
+    if (!root)
+        free(node_data);
+    return root;
 }
 
 int fat32_statfs(VNode *root, struct statfs *out)

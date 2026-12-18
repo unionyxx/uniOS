@@ -132,6 +132,7 @@ struct RamDisk
     BlockDevice dev;
     uint8_t *data;
     uint64_t reads;
+    uint64_t read_calls;
     uint64_t writes;
     uint64_t fail_write_lba;
     bool fail_write_once;
@@ -150,6 +151,7 @@ static int64_t ramdisk_read(BlockDevice *dev, uint64_t lba, uint32_t count, void
         return -1;
     kstring::memcpy(buffer, disk->data + lba * 512, static_cast<uint64_t>(count) * 512);
     disk->reads += count;
+    disk->read_calls++;
     return count;
 }
 
@@ -281,6 +283,36 @@ static void ramdisk_destroy(RamDisk *disk)
 }
 
 } // namespace
+
+KTEST(fat32_read_coalesces_contiguous_clusters)
+{
+    RamDisk *disk = ramdisk_create();
+    KTEST_EXPECT(disk != nullptr);
+    FAT32Filesystem fs = {};
+    KTEST_EXPECT(fat32_init(&disk->dev, &fs));
+    VNode *root = fat32_get_root(&fs);
+    VNode *file = create_ramdisk_file(root, "READSEQ.BIN");
+    KTEST_EXPECT(file != nullptr);
+
+    static uint8_t input[3 * 4096];
+    static uint8_t output[3 * 4096];
+    for (size_t i = 0; i < sizeof(input); i++)
+        input[i] = static_cast<uint8_t>(i % 251);
+    KTEST_EXPECT_EQ(file->ops->write(file, input, sizeof(input), 0, nullptr), static_cast<int64_t>(sizeof(input)));
+
+    disk->reads = 0;
+    disk->read_calls = 0;
+    kstring::zero_memory(output, sizeof(output));
+    KTEST_EXPECT_EQ(file->ops->read(file, output, sizeof(output), 0, nullptr), static_cast<int64_t>(sizeof(output)));
+    KTEST_EXPECT(kstring::memcmp(input, output, sizeof(input)) == 0);
+    KTEST_EXPECT_EQ(disk->read_calls, 1u);
+    KTEST_EXPECT_EQ(disk->reads, 3u * RAMDISK_SPC);
+
+    vfs_close_vnode(file);
+    KTEST_EXPECT_EQ(root->ops->unlink(root, "READSEQ.BIN"), 0);
+    vfs_close_vnode(root);
+    ramdisk_destroy(disk);
+}
 
 KTEST(fat32_write_coalesces_aligned_sectors_and_skips_rmw)
 {
