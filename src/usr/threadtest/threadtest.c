@@ -1875,6 +1875,115 @@ out:
     return ok;
 }
 
+/* ---- make: the staged GNU Make binary and its real runtime makefile. */
+
+static const char make_fixture_dir[] = "/make-test";
+
+static bool make_runtime_check(const char *target, const char *expected, char *output, size_t capacity)
+{
+    static const char make_path[] = "/bin/make.elf";
+    static const char runtime_path[] = "/usr/share/make/runtime.mk";
+    char *args[] = {
+        (char *)"make",
+        (char *)"-s",
+        (char *)"--no-print-directory",
+        (char *)"-f",
+        (char *)runtime_path,
+        (char *)"-C",
+        (char *)make_fixture_dir,
+        (char *)target,
+        NULL,
+    };
+    size_t output_len = 0;
+    output[0] = '\0';
+    if (!run_captured("make", make_path, args, output, capacity, &output_len) || strcmp(output, expected) != 0) {
+        LOG_ERROR(LOG_SCOPE, "scenario make: %s output was: %s", target, output);
+        return false;
+    }
+    return true;
+}
+
+static bool scenario_make(void)
+{
+    static const char input_path[] = "/make-test/make-input.txt";
+    static const char output_path[] = "/make-test/make-output.txt";
+    static const char initial_recipe[] = "recipe-make-runtime-make-input.txt-make-output.txt\n";
+    static char output[4096];
+    struct stat input_info = {0};
+    struct stat target_info = {0};
+    bool ok = false;
+
+    unlink(input_path);
+    unlink(output_path);
+    rmdir(make_fixture_dir);
+    if (mkdir(make_fixture_dir, 0755) != 0 && errno != EEXIST) {
+        LOG_ERROR(LOG_SCOPE, "scenario make: could not create the fixture directory, errno %d", errno);
+        goto out;
+    }
+
+    // The fixture uses years-separated, whole-minute timestamps. This is
+    // deterministic on the RAM root and fits FAT32's two-second resolution.
+    if (!make_runtime_check("prepare", "", output, sizeof(output)) || stat(input_path, &input_info) != 0 ||
+        stat(output_path, &target_info) != 0 || input_info.st_mtime <= target_info.st_mtime ||
+        !zlib_file_matches(input_path, "make-runtime\n", sizeof("make-runtime\n") - 1) ||
+        !zlib_file_matches(output_path, "stale\n", sizeof("stale\n") - 1)) {
+        LOG_ERROR(LOG_SCOPE, "scenario make: prepare did not establish the initial timestamps and contents", 0);
+        goto out;
+    }
+
+    if (!make_runtime_check("all", initial_recipe, output, sizeof(output)) ||
+        !zlib_file_matches(output_path, "make-runtime\n", sizeof("make-runtime\n") - 1) ||
+        stat(input_path, &input_info) != 0 || stat(output_path, &target_info) != 0 ||
+        input_info.st_mtime != target_info.st_mtime) {
+        LOG_ERROR(LOG_SCOPE,
+                  "scenario make: initial build or cp -p failed: input mtime=%lld target mtime=%lld errno=%d",
+                  (long long)input_info.st_mtime, (long long)target_info.st_mtime, errno);
+        goto out;
+    }
+    const time_t initial_build_time = target_info.st_mtime;
+
+    // Silent successful invocations have no output. Any repeated recipe would
+    // print its automatic-variable line and fail this exact comparison.
+    if (!make_runtime_check("all", "", output, sizeof(output)) ||
+        !zlib_file_matches(output_path, "make-runtime\n", sizeof("make-runtime\n") - 1) ||
+        stat(output_path, &target_info) != 0 || target_info.st_mtime != initial_build_time) {
+        LOG_ERROR(LOG_SCOPE, "scenario make: an up-to-date target was rebuilt", 0);
+        goto out;
+    }
+
+    if (!make_runtime_check("newer", "", output, sizeof(output)) ||
+        !zlib_file_matches(input_path, "make-runtime-rebuilt\n", sizeof("make-runtime-rebuilt\n") - 1) ||
+        !zlib_file_matches(output_path, "make-runtime\n", sizeof("make-runtime\n") - 1) ||
+        stat(input_path, &input_info) != 0 || stat(output_path, &target_info) != 0 ||
+        input_info.st_mtime <= target_info.st_mtime) {
+        LOG_ERROR(LOG_SCOPE, "scenario make: the input update did not make the target out of date", 0);
+        goto out;
+    }
+
+    if (!make_runtime_check("all", initial_recipe, output, sizeof(output)) ||
+        !zlib_file_matches(output_path, "make-runtime-rebuilt\n", sizeof("make-runtime-rebuilt\n") - 1) ||
+        stat(input_path, &input_info) != 0 || stat(output_path, &target_info) != 0 ||
+        input_info.st_mtime != target_info.st_mtime) {
+        LOG_ERROR(LOG_SCOPE, "scenario make: the changed input did not trigger exactly one rebuild", 0);
+        goto out;
+    }
+    const time_t rebuild_time = target_info.st_mtime;
+
+    if (!make_runtime_check("all", "", output, sizeof(output)) ||
+        !zlib_file_matches(output_path, "make-runtime-rebuilt\n", sizeof("make-runtime-rebuilt\n") - 1) ||
+        stat(output_path, &target_info) != 0 || target_info.st_mtime != rebuild_time) {
+        LOG_ERROR(LOG_SCOPE, "scenario make: the rebuilt target was not up to date", 0);
+        goto out;
+    }
+    ok = true;
+
+out:
+    unlink(input_path);
+    unlink(output_path);
+    rmdir(make_fixture_dir);
+    return ok;
+}
+
 /* ---- coreutils: the native multi-call utilities under their own names. */
 
 #define CU_ARGS(...)                                                                                                   \
@@ -3280,9 +3389,21 @@ static bool scenario_net(void)
     pfd.fd = fd;
     pfd.events = POLLOUT;
     pfd.revents = 0;
-    /* Connected: writable. Refused or timed out: error and hangup. Either
-     * way poll answers within the timeout. */
-    if (poll(&pfd, 1, 5000) != 1 || (pfd.revents & (POLLOUT | POLLERR | POLLHUP)) == 0) {
+    /* Connected: writable. Refused or timed out: error and hangup. Native
+     * process-event wakeups may also return a spurious empty result, so retry
+     * those with the same bounded per-call timeout. */
+    bool poll_ready = false;
+    for (unsigned int attempt = 0; attempt < 4; attempt++) {
+        pfd.revents = 0;
+        const int result = poll(&pfd, 1, 5000);
+        if (result > 0 && (pfd.revents & (POLLOUT | POLLERR | POLLHUP)) != 0) {
+            poll_ready = true;
+            break;
+        }
+        if (result < 0 && errno != EINTR)
+            break;
+    }
+    if (!poll_ready) {
         LOG_ERROR(LOG_SCOPE, "scenario net: poll revents %d", pfd.revents);
         return false;
     }
@@ -3362,6 +3483,324 @@ static bool scenario_net(void)
     }
     close(fd);
     return true;
+}
+
+/* ---- curl: the HTTP-only upstream client against the smoke-net endpoints. */
+
+#define CURL_PROCESS_TIMEOUT_MS 20000
+#define CURL_REAP_TIMEOUT_MS 2000
+#define CURL_CAPTURE_LIMIT 8192
+#define CURL_LARGE_BYTES (256 * 257)
+
+static const char curl_program[] = "/bin/curl.elf";
+static bool g_curl_skipped;
+
+static int64_t curl_monotonic_ms(void)
+{
+    struct timespec now;
+    if (clock_gettime(CLOCK_MONOTONIC, &now) != 0)
+        return -1;
+    return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
+}
+
+/* Curl's own transfer deadlines do not bound process creation, a stalled
+ * exec, or a broken wait. Keep the parent bounded too, and always reap a
+ * child before returning. */
+static bool curl_run(const char *name, char *const argv[], int expected_status, char *output, size_t capacity,
+                     size_t *output_len)
+{
+    int descriptors[2];
+    *output_len = 0;
+    if (capacity == 0 || pipe(descriptors) != 0) {
+        LOG_ERROR(LOG_SCOPE, "scenario curl: %s capture setup failed, errno %d", name, errno);
+        return false;
+    }
+
+    const pid_t child = fork();
+    if (child == 0) {
+        close(descriptors[0]);
+        if (dup2(descriptors[1], STDOUT_FILENO) < 0 || dup2(descriptors[1], STDERR_FILENO) < 0)
+            _exit(126);
+        if (descriptors[1] > STDERR_FILENO)
+            close(descriptors[1]);
+        execv(curl_program, argv);
+        _exit(127);
+    }
+    close(descriptors[1]);
+    if (child < 0) {
+        close(descriptors[0]);
+        LOG_ERROR(LOG_SCOPE, "scenario curl: %s fork failed, errno %d", name, errno);
+        return false;
+    }
+
+    bool ok = true;
+    bool reaped = false;
+    bool eof = false;
+    bool overflow = false;
+    int status = 0;
+    size_t used = 0;
+    const int64_t started = curl_monotonic_ms();
+    if (started < 0)
+        ok = false;
+
+    while (ok && (!reaped || !eof)) {
+        const int64_t now = curl_monotonic_ms();
+        if (now < 0 || now - started >= CURL_PROCESS_TIMEOUT_MS) {
+            LOG_ERROR(LOG_SCOPE, "scenario curl: %s exceeded its process deadline", name);
+            ok = false;
+            break;
+        }
+
+        if (!eof) {
+            struct pollfd pfd = {.fd = descriptors[0], .events = POLLIN, .revents = 0};
+            const int polled = poll(&pfd, 1, 50);
+            if (polled < 0 && errno != EINTR) {
+                LOG_ERROR(LOG_SCOPE, "scenario curl: %s output poll failed, errno %d", name, errno);
+                ok = false;
+                break;
+            }
+            if (polled > 0 && (pfd.revents & POLLNVAL) != 0) {
+                LOG_ERROR(LOG_SCOPE, "scenario curl: %s output descriptor became invalid", name);
+                ok = false;
+                break;
+            }
+            if (polled > 0 && (pfd.revents & (POLLIN | POLLHUP | POLLERR)) != 0) {
+                uint8_t buffer[512];
+                const ssize_t got = zlib_read_some(descriptors[0], buffer, sizeof(buffer));
+                if (got < 0) {
+                    LOG_ERROR(LOG_SCOPE, "scenario curl: %s output read failed, errno %d", name, errno);
+                    ok = false;
+                    break;
+                }
+                if (got == 0) {
+                    eof = true;
+                } else {
+                    const size_t available = capacity - 1 - used;
+                    const size_t copied = (size_t)got < available ? (size_t)got : available;
+                    memcpy(output + used, buffer, copied);
+                    used += copied;
+                    if (copied != (size_t)got)
+                        overflow = true;
+                }
+            }
+        }
+
+        if (!reaped) {
+            const pid_t waited = waitpid(child, &status, WNOHANG);
+            if (waited == child) {
+                reaped = true;
+            } else if (waited < 0 && errno != EINTR) {
+                LOG_ERROR(LOG_SCOPE, "scenario curl: %s wait failed, errno %d", name, errno);
+                ok = false;
+                break;
+            }
+        }
+        if (eof && !reaped)
+            sleep_ms(2);
+    }
+
+    if (!reaped) {
+        (void)kill(child, SIGKILL);
+        const int64_t reap_started = curl_monotonic_ms();
+        while (!reaped && reap_started >= 0) {
+            const pid_t waited = waitpid(child, &status, WNOHANG);
+            if (waited == child) {
+                reaped = true;
+                break;
+            }
+            if (waited < 0 && errno != EINTR)
+                break;
+            const int64_t now = curl_monotonic_ms();
+            if (now < 0 || now - reap_started >= CURL_REAP_TIMEOUT_MS)
+                break;
+            sleep_ms(2);
+        }
+        if (!reaped) {
+            LOG_ERROR(LOG_SCOPE, "scenario curl: %s child could not be reaped", name);
+            ok = false;
+        }
+    }
+    close(descriptors[0]);
+    output[used] = '\0';
+    *output_len = used;
+
+    if (overflow) {
+        LOG_ERROR(LOG_SCOPE, "scenario curl: %s output exceeded %u bytes", name, (unsigned int)(capacity - 1));
+        ok = false;
+    }
+    if (reaped && (!WIFEXITED(status) || WEXITSTATUS(status) != expected_status)) {
+        LOG_ERROR(LOG_SCOPE, "scenario curl: %s status was %x, expected exit %d; output: %s", name, status,
+                  expected_status, output);
+        ok = false;
+    }
+    return ok && reaped;
+}
+
+static bool curl_request(const char *name, int expected_status, const char *url, char *const options[], char *output,
+                         size_t capacity, size_t *output_len)
+{
+    char *argv[32];
+    size_t count = 0;
+    argv[count++] = (char *)"curl";
+    argv[count++] = (char *)"-q";
+    argv[count++] = (char *)"--silent";
+    argv[count++] = (char *)"--show-error";
+    argv[count++] = (char *)"--noproxy";
+    argv[count++] = (char *)"*";
+    argv[count++] = (char *)"--connect-timeout";
+    argv[count++] = (char *)"3";
+    argv[count++] = (char *)"--max-time";
+    argv[count++] = (char *)"15";
+    for (size_t i = 0; options[i]; i++) {
+        if (count + 2 > sizeof(argv) / sizeof(argv[0])) {
+            LOG_ERROR(LOG_SCOPE, "scenario curl: %s has too many arguments", name);
+            return false;
+        }
+        argv[count++] = options[i];
+    }
+    argv[count++] = (char *)url;
+    argv[count] = NULL;
+    return curl_run(name, argv, expected_status, output, capacity, output_len);
+}
+
+static bool curl_version_matches(const char *output)
+{
+    static const char version[] = "curl 8.24.0 ";
+    static const char protocols_expected[] = "Protocols: http";
+    const char *protocols = strstr(output, "\nProtocols: ");
+    if (protocols)
+        protocols++;
+    const char *line_end = protocols ? strchr(protocols, '\n') : NULL;
+    if (!line_end && protocols)
+        line_end = protocols + strlen(protocols);
+    return strncmp(output, version, sizeof(version) - 1) == 0 && strstr(output, "libcurl/8.24.0") != NULL &&
+           protocols && (size_t)(line_end - protocols) == sizeof(protocols_expected) - 1 &&
+           memcmp(protocols, protocols_expected, sizeof(protocols_expected) - 1) == 0 &&
+           strstr(output, "https") == NULL && strstr(output, "HTTPS") == NULL;
+}
+
+static bool scenario_curl(void)
+{
+    static const char get_url[] = "http://10.0.2.2:8931/curl/get";
+    static const char chunked_url[] = "http://10.0.2.2:8931/curl/chunked";
+    static const char redirect_url[] = "http://10.0.2.2:8931/curl/redirect";
+    static const char echo_url[] = "http://10.0.2.2:8931/curl/echo";
+    static const char large_url[] = "http://10.0.2.2:8931/curl/large";
+    static const char notfound_url[] = "http://10.0.2.2:8931/curl/notfound";
+    static const char https_url[] = "https://10.0.2.2:8931/curl/get";
+    static const char get_body[] = "uniOS-curl-get\n";
+    static const char echo_body[] = "uniOS-curl-echo-request\n";
+    static const char large_path[] = "/curl-large.bin";
+    static const char output_path[] = "/curl-output.txt";
+    static char output[CURL_CAPTURE_LIMIT];
+    static uint8_t large_expected[CURL_LARGE_BYTES];
+    size_t output_len = 0;
+    bool ok = false;
+
+    NetStatus status;
+    if (net_status(&status) != 0) {
+        LOG_ERROR(LOG_SCOPE, "scenario curl: network status failed, errno %d", errno);
+        return false;
+    }
+    if (status.nic == NET_NIC_NONE) {
+        g_curl_skipped = true;
+        return true;
+    }
+    if (!wait_for_network()) {
+        LOG_ERROR(LOG_SCOPE, "scenario curl: the interface did not become configured", 0);
+        return false;
+    }
+
+    unlink(large_path);
+    unlink(output_path);
+
+    char *version_args[] = {(char *)"curl", (char *)"--version", NULL};
+    if (!curl_run("version", version_args, 0, output, sizeof(output), &output_len) || !curl_version_matches(output)) {
+        LOG_ERROR(LOG_SCOPE, "scenario curl: unexpected HTTP-only version output: %s", output);
+        goto out;
+    }
+
+    char *get_options[] = {
+        (char *)"--user-agent", (char *)"uniOS-curl-smoke/1.0", (char *)"--write-out", (char *)"%{http_code}", NULL,
+    };
+    if (!curl_request("GET", 0, get_url, get_options, output, sizeof(output), &output_len) ||
+        strcmp(output, "uniOS-curl-get\n200") != 0) {
+        LOG_ERROR(LOG_SCOPE, "scenario curl: GET body or status differs: %s", output);
+        goto out;
+    }
+
+    char *no_options[] = {NULL};
+    if (!curl_request("chunked", 0, chunked_url, no_options, output, sizeof(output), &output_len) ||
+        strcmp(output, "uniOS-curl-chunked\n") != 0) {
+        LOG_ERROR(LOG_SCOPE, "scenario curl: chunked body differs: %s", output);
+        goto out;
+    }
+
+    char *redirect_options[] = {(char *)"--location", NULL};
+    if (!curl_request("redirect", 0, redirect_url, redirect_options, output, sizeof(output), &output_len) ||
+        strcmp(output, "uniOS-curl-final\n") != 0) {
+        LOG_ERROR(LOG_SCOPE, "scenario curl: redirected body differs: %s", output);
+        goto out;
+    }
+
+    char *echo_options[] = {
+        (char *)"--request",
+        (char *)"POST",
+        (char *)"--header",
+        (char *)"X-UniOS-Smoke: curl-echo",
+        (char *)"--data-binary",
+        (char *)echo_body,
+        NULL,
+    };
+    if (!curl_request("POST echo", 0, echo_url, echo_options, output, sizeof(output), &output_len) ||
+        output_len != sizeof(echo_body) - 1 || memcmp(output, echo_body, sizeof(echo_body) - 1) != 0) {
+        LOG_ERROR(LOG_SCOPE, "scenario curl: POST echo body differs: %s", output);
+        goto out;
+    }
+
+    for (size_t i = 0; i < sizeof(large_expected); i++)
+        large_expected[i] = (uint8_t)i;
+    char *large_options[] = {(char *)"--output", (char *)large_path, NULL};
+    if (!curl_request("large body", 0, large_url, large_options, output, sizeof(output), &output_len) ||
+        output_len != 0 || !zlib_file_matches(large_path, large_expected, sizeof(large_expected))) {
+        LOG_ERROR(LOG_SCOPE, "scenario curl: the 65792-byte response differs, errno %d", errno);
+        goto out;
+    }
+
+    char *file_options[] = {
+        (char *)"--user-agent",
+        (char *)"uniOS-curl-smoke/1.0",
+        (char *)"--write-out",
+        (char *)"%{http_code}",
+        (char *)"--output",
+        (char *)output_path,
+        NULL,
+    };
+    if (!curl_request("output file", 0, get_url, file_options, output, sizeof(output), &output_len) ||
+        strcmp(output, "200") != 0 || !zlib_file_matches(output_path, get_body, sizeof(get_body) - 1)) {
+        LOG_ERROR(LOG_SCOPE, "scenario curl: output file or status differs: %s", output);
+        goto out;
+    }
+
+    char *fail_options[] = {(char *)"--fail", NULL};
+    if (!curl_request("not found", 22, notfound_url, fail_options, output, sizeof(output), &output_len) ||
+        strstr(output, "(22)") == NULL || strstr(output, "404") == NULL) {
+        LOG_ERROR(LOG_SCOPE, "scenario curl: --fail did not report the 404 with status 22: %s", output);
+        goto out;
+    }
+
+    if (!curl_request("HTTPS rejection", 1, https_url, no_options, output, sizeof(output), &output_len) ||
+        strcmp(output, "curl: (1) Protocol \"https\" is disabled\n") != 0) {
+        LOG_ERROR(LOG_SCOPE, "scenario curl: HTTPS was not rejected as unsupported: %s", output);
+        goto out;
+    }
+
+    ok = true;
+
+out:
+    unlink(large_path);
+    unlink(output_path);
+    return ok;
 }
 
 /* ---- sig: a handler runs on the register frame the kernel saved at the
@@ -7218,8 +7657,10 @@ int main(int argc, char **argv)
     const bool exec_ok = scenario_exec();
     const bool zlib_ok = scenario_zlib();
     const bool dash_ok = scenario_dash() && scenario_dash_job_control();
+    const bool make_ok = scenario_make();
     const bool coreutils_ok = scenario_coreutils();
     const bool net_ok = scenario_net();
+    const bool curl_ok = scenario_curl();
     const bool sig_ok = scenario_signal();
     const bool fault_ok = scenario_fault();
     const bool child_ok = scenario_sigchld();
@@ -7235,20 +7676,21 @@ int main(int argc, char **argv)
     LOG_INFO(
         LOG_SCOPE,
         "thread self-test summary: create=%s mutex=%s cond=%s join=%s detach=%s tls=%s wavprobe=%s proc=%s priv=%s "
-        "exec=%s net=%s sig=%s fault=%s child=%s jobs=%s time=%s pty=%s libc=%s stdio=%s zlib=%s dash=%s coreutils=%s "
-        "filevm=%s "
-        "unix=%s term=%s",
+        "exec=%s net=%s curl=%s sig=%s fault=%s child=%s jobs=%s time=%s pty=%s libc=%s stdio=%s zlib=%s dash=%s "
+        "make=%s coreutils=%s filevm=%s unix=%s term=%s",
         create_ok ? "PASS" : "FAIL", mutex_ok ? "PASS" : "FAIL", cond_ok ? "PASS" : "FAIL", join_ok ? "PASS" : "FAIL",
         detach_ok ? "PASS" : "FAIL", tls_ok ? "PASS" : "FAIL", wavprobe_ok ? "PASS" : "FAIL", proc_ok ? "PASS" : "FAIL",
         priv_ok ? "PASS" : "FAIL", exec_ok ? "PASS" : "FAIL", net_ok ? (g_net_skipped ? "SKIP" : "PASS") : "FAIL",
-        sig_ok ? "PASS" : "FAIL", fault_ok ? "PASS" : "FAIL", child_ok ? "PASS" : "FAIL", jobs_ok ? "PASS" : "FAIL",
-        time_ok ? "PASS" : "FAIL", pty_ok ? "PASS" : "FAIL", libc_ok ? "PASS" : "FAIL", stdio_ok ? "PASS" : "FAIL",
-        zlib_ok ? "PASS" : "FAIL", dash_ok ? "PASS" : "FAIL", coreutils_ok ? "PASS" : "FAIL",
-        filevm_ok ? "PASS" : "FAIL", unix_ok ? "PASS" : "FAIL", term_ok ? "PASS" : "FAIL");
+        curl_ok ? (g_curl_skipped ? "SKIP" : "PASS") : "FAIL", sig_ok ? "PASS" : "FAIL", fault_ok ? "PASS" : "FAIL",
+        child_ok ? "PASS" : "FAIL", jobs_ok ? "PASS" : "FAIL", time_ok ? "PASS" : "FAIL", pty_ok ? "PASS" : "FAIL",
+        libc_ok ? "PASS" : "FAIL", stdio_ok ? "PASS" : "FAIL", zlib_ok ? "PASS" : "FAIL", dash_ok ? "PASS" : "FAIL",
+        make_ok ? "PASS" : "FAIL", coreutils_ok ? "PASS" : "FAIL", filevm_ok ? "PASS" : "FAIL",
+        unix_ok ? "PASS" : "FAIL", term_ok ? "PASS" : "FAIL");
 
-    return (create_ok && mutex_ok && cond_ok && join_ok && detach_ok && tls_ok && wavprobe_ok && proc_ok && priv_ok &&
-            exec_ok && net_ok && sig_ok && fault_ok && child_ok && jobs_ok && time_ok && pty_ok && libc_ok &&
-            stdio_ok && zlib_ok && dash_ok && coreutils_ok && filevm_ok && unix_ok && term_ok)
+    return (create_ok && mutex_ok && cond_ok && join_ok && detach_ok && tls_ok && wavprobe_ok &&
+            proc_ok && priv_ok && exec_ok && net_ok && curl_ok && sig_ok && fault_ok && child_ok && jobs_ok &&
+            time_ok && pty_ok && libc_ok && stdio_ok && zlib_ok && dash_ok && make_ok && coreutils_ok && filevm_ok &&
+            unix_ok && term_ok)
                ? 0
                : 1;
 }

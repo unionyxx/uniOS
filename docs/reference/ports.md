@@ -105,6 +105,24 @@ Debug boots run the threadtest `dash` scenario, which covers:
 
 The supporting libc surface remains deliberately narrow. `wait3` accepts only a null rusage pointer, `faccessat` supports `AT_FDCWD` (and absolute paths regardless of the ignored descriptor), there are no supplementary groups, and uid/gid each have one real/effective value under the native credential model. Decimal floating conversions support `%f`, `%e`, and `%g` with at most 18 digits of precision; hexadecimal `%a` conversions and out-of-range fixed conversions report errors instead of printing fabricated text. `times()` reports timer-sampled user/system CPU time and waited-child time in `CLK_TCK` units, not cycle-exact hardware accounting.
 
+## Upstream GNU Make
+
+`ports/make/recipe.json` pins unmodified GNU Make 4.4.1 at <https://ftp.gnu.org/gnu/make/make-4.4.1.tar.gz>, with SHA-256 `dd16fb1d67bfab79a72f5e8390735c49e3e8e70b4945a15ab1f81ddb78658fb3`. `tools/port_make.py` follows the same verified-download, safe-extraction, out-of-tree, cross-only model as dash. It emits `make.elf` and `make-COPYING` and checks that the result is a static x86-64 `ET_EXEC` without an interpreter, dynamic section, or shared-library dependency.
+
+Build it with `meson compile -C build/debug ports-make`, or through the combined `ports` alias. Boot images stage `/bin/make.elf`, `/bin/make`, the license under `/usr/share/licenses/make/`, and the deterministic runtime fixture under `/usr/share/make/runtime.mk`.
+
+The first port is deliberately sequential and bounded. Its configure/build selection uses upstream's bundled glob, fnmatch, and getloadavg implementations and disables NLS, Guile, dynamic `load`, `posix_spawn`, and the jobserver. `NO_ARCHIVES=1` and `NO_OUTPUT_SYNC=1` select upstream source-level feature paths because uniOS does not yet provide the required archive scanner, record locking, or output-sync support. These are implementation boundaries, not claims of full GNU Make feature coverage.
+
+The guest scenario runs the real executable through initial build, up-to-date, and changed-input rebuild passes. It checks variable expansion, dependencies, automatic `$<` and `$@`, external `/bin/cp` and `/bin/echo` recipes, exact output files, and that an up-to-date target does not run its recipe again. Explicit timestamps make the checks independent of sleeps and filesystem timestamp resolution. `make=PASS` is a required debug smoke marker and `make=FAIL` fails the boot.
+
+## Upstream curl
+
+`ports/curl/recipe.json` pins unmodified curl 8.24.0 at <https://curl.se/download/curl-8.24.0.tar.xz>, with SHA-256 `fc2186817a3966cc99567da5d7284bcd5ed0538d654a634f666ebeeeebe4b174`. `tools/port_curl.py` verifies cached and downloaded archives, rejects unsafe archive members, probes the actual sysroot APIs, configures out of tree, and rejects dynamic outputs and upstream-source contamination. Build it with `meson compile -C build/debug ports-curl` or through the combined `ports` alias.
+
+The initial executable is deliberately **HTTP/1.1-only over IPv4**. It has no TLS, HTTPS, IPv6, HTTP/2, HTTP/3, proxy support, or optional third-party library dependencies. The build enables blocking `getaddrinfo` resolution and the real nonblocking socket/poll/select paths; all other protocols are disabled. Output is a static x86-64 `ET_EXEC` with no `PT_INTERP`, `PT_DYNAMIC`, or `DT_NEEDED`. Do not infer HTTPS support from the presence of `/bin/curl`.
+
+Boot images stage `/bin/curl.elf`, `/bin/curl`, and the license under `/usr/share/licenses/curl/`. Deterministic guest checks use the host server in `tools/smoke_net.py`, covering ordinary GET, chunked responses, redirects, POST upload, large downloads, output files, error statuses, and `--write-out`. The HTTP-only executable must reject an `https://` URL rather than silently downgrading it.
+
 ## Supported Surface and Porting Limits
 
 The sysroot exports the current native libc surface, including subsets of `stdio.h`, `stdlib.h`, `string.h`, `math.h`, `time.h`, `signal.h`, `pthread.h`, `unistd.h`, descriptor and directory APIs, sockets, and native `uapi/` structures and constants. Clang supplies freestanding compiler headers such as `stddef.h`, `stdint.h`, `stdarg.h`, and `stdbool.h`.

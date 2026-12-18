@@ -45,6 +45,11 @@ zlib_recipe = files('ports/zlib/recipe.json')[0]
 port_dash_script = files('tools/port_dash.py')[0]
 dash_recipe = files('ports/dash/recipe.json')[0]
 dash_runtime_script = files('ports/dash/runtime.sh')[0]
+port_make_script = files('tools/port_make.py')[0]
+make_recipe = files('ports/make/recipe.json')[0]
+make_runtime_script = files('ports/make/runtime.mk')[0]
+port_curl_script = files('tools/port_curl.py')[0]
+curl_recipe = files('ports/curl/recipe.json')[0]
 unios_cc_script = files('tools/unios_cc.py')[0]
 mkunifs = files('tools/mkunifs.py')[0]
 create_iso = files('tools/create_iso.py')[0]
@@ -410,10 +415,39 @@ dash_port = custom_target(
     '--license', '@OUTPUT1@',
   ],
 )
-alias_target('ports', zlib_port, dash_port)
+make_port = custom_target(
+  'ports-make',
+  input : [sysroot, port_make_script, make_recipe, make_runtime_script],
+  output : ['make.elf', 'make-COPYING'],
+  command : [
+    py,
+    port_make_script,
+    '--recipe', make_recipe,
+    '--sysroot', sysroot_dir,
+    '--work-dir', build_root / 'ports/make',
+    '--executable', '@OUTPUT0@',
+    '--license', '@OUTPUT1@',
+  ],
+)
+curl_port = custom_target(
+  'ports-curl',
+  input : [sysroot, port_curl_script, curl_recipe],
+  output : ['curl.elf', 'curl-COPYING'],
+  command : [
+    py,
+    port_curl_script,
+    '--recipe', curl_recipe,
+    '--sysroot', sysroot_dir,
+    '--work-dir', build_root / 'ports/curl',
+    '--executable', '@OUTPUT0@',
+    '--license', '@OUTPUT1@',
+  ],
+)
+alias_target('ports', zlib_port, dash_port, make_port, curl_port)
 
 # The image packer stores identical contents once.
 test('mkunifs', py, args: [mkunifs, '--self-test'], suite: 'tools')
+test('build-efi-image', py, args: [files('tools/test_build_efi_image.py')], suite: 'tools')
 
 libgui = static_library(
   'uni_libgui',
@@ -608,6 +642,13 @@ stage_overlays += [
   '--overlay', 'bin/dash', dash_port[0],
   '--overlay', 'usr/share/licenses/dash/COPYING', dash_port[1],
   '--overlay', 'usr/share/dash/runtime.sh', dash_runtime_script,
+  '--overlay', 'bin/make.elf', make_port[0],
+  '--overlay', 'bin/make', make_port[0],
+  '--overlay', 'usr/share/licenses/make/COPYING', make_port[1],
+  '--overlay', 'usr/share/make/runtime.mk', make_runtime_script,
+  '--overlay', 'bin/curl.elf', curl_port[0],
+  '--overlay', 'bin/curl', curl_port[0],
+  '--overlay', 'usr/share/licenses/curl/COPYING', curl_port[1],
   '--overlay', 'bin/coreutils', coreutils_program,
 ]
 foreach command : coreutils_commands
@@ -677,7 +718,16 @@ stage_overlays += ['--overlay-tree', 'usr/share/appicons', build_root / 'generat
 
 rootfs_stamp = custom_target(
   'stage-rootfs',
-  input : user_app_targets + [zlib_port, dash_port, coreutils_program, default_wallpaper, demo_track, appicon_assets],
+  input : user_app_targets + [
+    zlib_port,
+    dash_port,
+    make_port,
+    curl_port,
+    coreutils_program,
+    default_wallpaper,
+    demo_track,
+    appicon_assets,
+  ],
   output : 'rootfs.stamp',
   command : [
     py,
@@ -861,6 +911,8 @@ if qemu.found() and ovmf_code != '' and fs.exists(ovmf_code)
     '-m',
     '512M',
     '-device', 'virtio-vga,xres=1920,yres=1080',
+    # No implicit QEMU NIC. Networked targets add an explicit e1000 below.
+    '-nic', 'none',
   ]
   qemu_kvm = false
   if build_machine.system() == 'linux'
@@ -1083,12 +1135,14 @@ if qemu.found() and ovmf_code != '' and fs.exists(ovmf_code)
       '--success', 'stdio=PASS',
       '--success', 'zlib=PASS',
       '--success', 'dash=PASS',
+      '--success', 'make=PASS',
       '--success', 'coreutils=PASS',
       '--success', 'filevm=PASS',
       '--success', 'unix=PASS',
-      # net is PASS on a networked boot and SKIP otherwise; only its failure
-      # is a failure everywhere.
+      # net and curl are PASS on a networked boot and SKIP otherwise; only
+      # their failures are failures everywhere.
       '--fail', 'net=FAIL',
+      '--fail', 'curl=FAIL',
     ]
     # The boot teardown audit task's verdict line: proves every kernel
     # task created during boot was reaped and freed.
@@ -1165,6 +1219,7 @@ if qemu.found() and ovmf_code != '' and fs.exists(ovmf_code)
       '--fail', 'stdio=FAIL',
       '--fail', 'zlib=FAIL',
       '--fail', 'dash=FAIL',
+      '--fail', 'make=FAIL',
       '--fail', 'coreutils=FAIL',
       '--fail', 'filevm=FAIL',
       '--fail', 'unix=FAIL',
@@ -1329,6 +1384,10 @@ if qemu.found() and ovmf_code != '' and fs.exists(ovmf_code)
       # The userspace socket self-test (threadtest) needs the host servers too.
       '--success',
       'net=PASS',
+      '--success',
+      'curl=PASS',
+      '--fail',
+      'curl=SKIP',
       '--fail',
       'arp=FAIL',
       '--fail',
