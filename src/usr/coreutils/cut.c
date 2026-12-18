@@ -39,7 +39,8 @@ static bool parse_list(const char *text, Range *ranges, size_t capacity, size_t 
         while (*end >= '0' && *end <= '9')
             end++;
         // No leading number means the range starts at the first unit.
-        if (end == text)
+        const bool has_first = end != text;
+        if (!has_first)
             lo = 1;
         else if (!parse_number(text, end, &lo))
             return false;
@@ -48,10 +49,13 @@ static bool parse_list(const char *text, Range *ranges, size_t capacity, size_t 
             const char *last = end;
             while (*last >= '0' && *last <= '9')
                 last++;
-            if (last == end)
+            if (last == end) {
+                if (!has_first)
+                    return false; // a bare '-' is not a range
                 hi = SIZE_MAX;
-            else if (!parse_number(end, last, &hi))
+            } else if (!parse_number(end, last, &hi)) {
                 return false;
+            }
             end = last;
         } else {
             hi = lo;
@@ -184,7 +188,7 @@ static bool cut_file(int fd, const Options *options)
 
 COREUTIL_COMMAND(cut)
 {
-    Options options = {{0}, 0, false, '\t', false};
+    Options options = {.delimiter = '\t'};
     const char *list = NULL;
     char mode = '\0';
     bool delimiter_given = false;

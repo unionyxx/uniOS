@@ -16,45 +16,78 @@ typedef struct
 
 static bool parse_number(const char *text, Number *number)
 {
-    if (!cu_parse_double(text, &number->value))
+    if (!cu_parse_double(text, &number->value) || !__builtin_isfinite(number->value))
         return false;
-    number->decimals = 0;
-    for (const char *dot = strchr(text, '.'); dot && *++dot;)
-        number->decimals++;
+    size_t decimals = 0;
+    const char *dot = strchr(text, '.');
+    if (dot) {
+        for (dot++; *dot; dot++)
+            decimals++;
+    }
+    // libc's fixed-point formatter supports at most 18 fractional digits.
+    if (decimals > 18)
+        return false;
+    number->decimals = (unsigned)decimals;
     return true;
 }
 
-// Writes `value` with `decimals` places, or exactly when it is an integer
-// that fits in 64 bits. Returns the number of characters written.
-static int format(char *out, size_t capacity, double value, unsigned decimals)
+static bool format_supported(double value, unsigned decimals)
 {
-    // Outside this range the conversion to int64_t is not defined.
-    const bool fits = value >= -9.0e18 && value <= 9.0e18;
-    if (decimals == 0 && fits) {
+    if (decimals == 0 && value >= -0x1p63 && value < 0x1p63) {
+        const int64_t integer = (int64_t)value;
+        if ((double)integer == value)
+            return true; // the exact integer path below does not use libc
+    }
+    long double scaled = (long double)value;
+    if (scaled < 0.0L)
+        scaled = -scaled;
+    for (unsigned i = 0; i < decimals; i++)
+        scaled *= 10.0L;
+    return scaled <= 9.0e18L;
+}
+
+// Replaces `out` with `value` formatted to `decimals` places, or exactly when
+// it is an integer that fits in 64 bits. The sizing pass prevents truncation.
+static bool format(CuBuf *out, double value, unsigned decimals)
+{
+    out->size = 0;
+    if (!__builtin_isfinite(value))
+        return false;
+    // The upper bound is exclusive: positive 2^63 is not an int64_t.
+    if (decimals == 0 && value >= -0x1p63 && value < 0x1p63) {
         const int64_t integer = (int64_t)value;
         if ((double)integer == value) {
-            CuBuf digits = {NULL, 0, 0};
-            cu_buf_put_i64(&digits, integer);
-            const int length = digits.size < capacity ? (int)digits.size : 0;
-            memcpy(out, digits.data, (size_t)length);
-            out[length] = '\0';
-            free(digits.data);
-            return length;
+            cu_buf_put_i64(out, integer);
+            return true;
         }
     }
-    return snprintf(out, capacity, decimals ? "%.*f" : "%.0f", (int)decimals, value);
+
+    const char *pattern = decimals ? "%.*f" : "%.0f";
+    const int length = snprintf(NULL, 0, pattern, (int)decimals, value);
+    if (length < 0)
+        return false;
+    char local[64];
+    char *text = (size_t)length < sizeof(local) ? local : cu_alloc((size_t)length + 1);
+    const int written = snprintf(text, (size_t)length + 1, pattern, (int)decimals, value);
+    if (written == length)
+        cu_buf_put(out, text, (size_t)length);
+    if (text != local)
+        free(text);
+    return written == length;
 }
 
 // Appends `text` zero-padded on the left to `width` characters in all,
 // counting a leading sign.
-static void put_padded(CuBuf *out, const char *text, size_t width)
+static void put_padded(CuBuf *out, const CuBuf *text, size_t width)
 {
-    const size_t length = strlen(text);
-    if (*text == '-' || *text == '+')
-        cu_buf_putc(out, *text++);
-    for (size_t padding = length < width ? width - length : 0; padding > 0; padding--)
+    size_t offset = 0;
+    if (text->size > 0 && (text->data[0] == '-' || text->data[0] == '+')) {
+        cu_buf_putc(out, text->data[0]);
+        offset = 1;
+    }
+    for (size_t padding = text->size < width ? width - text->size : 0; padding > 0; padding--)
         cu_buf_putc(out, '0');
-    cu_buf_puts(out, text);
+    cu_buf_put(out, text->data + offset, text->size - offset);
 }
 
 COREUTIL_COMMAND(seq)
@@ -85,52 +118,76 @@ COREUTIL_COMMAND(seq)
         return 1;
     }
 
-    // The number of terms. The tolerance lets "0 0.1 0.3" reach its last term
-    // although the division lands just below an integer in binary floating
-    // point. A step that points away from the last term prints nothing.
-    const double span = (last.value - first.value) / increment.value;
-    uint64_t count = 0;
-    if (span >= 0.0) {
-        const double eased = span + 1e-9;
-        // Truncation is floor here, as the value is not negative.
-        count = eased >= 1e15 ? UINT64_MAX : (uint64_t)eased + 1;
-    }
-
     unsigned decimals = first.decimals;
     if (increment.decimals > decimals)
         decimals = increment.decimals;
     if (last.decimals > decimals)
         decimals = last.decimals;
+    for (int i = 0; i < operands; i++) {
+        if (!format_supported(parsed[i].value, decimals))
+            cu_bad_number("operand", argv[optind + i]);
+    }
+
+    // The number of terms. The tolerance lets "0 0.1 0.3" reach its last term
+    // although the division lands just below an integer in binary floating
+    // point. A step that points away from the last term prints nothing. Long
+    // double intermediates avoid overflowing on a finite, cancellable range.
+    const long double span = ((long double)last.value - (long double)first.value) / (long double)increment.value;
+    uint64_t count = 0;
+    if (span >= 0.0) {
+        const long double eased = span + 1e-9L;
+        if (!__builtin_isfinite(eased) || eased >= (long double)UINT64_MAX) {
+            cu_error("sequence is too long");
+            return 2;
+        }
+        // Truncation is floor here, as the value is not negative. The bound
+        // above also leaves room for the final + 1.
+        count = (uint64_t)eased + 1;
+    }
 
     // Every term is first + i * increment: multiplying instead of adding
     // keeps the terms from drifting away from the operands' precision.
-    char text[64];
+    CuBuf text = {NULL, 0, 0};
     size_t width = 0;
     if (pad) {
         // The widest term is always one of the two ends.
-        const double ends[2] = {first.value, count > 0 ? first.value + (double)(count - 1) * increment.value : 0.0};
+        const long double end =
+            count > 0 ? (long double)first.value + (long double)(count - 1) * (long double)increment.value : 0.0L;
+        const double ends[2] = {first.value, (double)end};
         for (int i = 0; i < 2 && (i == 0 || count > 0); i++) {
-            const int length = format(text, sizeof(text), ends[i], decimals);
-            if (length > 0 && (size_t)length > width)
-                width = (size_t)length;
+            if (!format(&text, ends[i], decimals)) {
+                cu_error("number formatting failed");
+                free(text.data);
+                return 1;
+            }
+            if (text.size > width)
+                width = text.size;
         }
     }
 
+    bool ok = true;
     CuBuf out = {NULL, 0, 0};
     for (uint64_t i = 0; i < count; i++) {
         if (i > 0)
             cu_buf_puts(&out, separator);
-        format(text, sizeof(text), first.value + (double)i * increment.value, decimals);
+        const long double term = (long double)first.value + (long double)i * (long double)increment.value;
+        if (!format(&text, (double)term, decimals)) {
+            cu_error("number formatting failed");
+            ok = false;
+            break;
+        }
         if (pad)
-            put_padded(&out, text, width);
+            put_padded(&out, &text, width);
         else
-            cu_buf_puts(&out, text);
+            cu_buf_put(&out, text.data, text.size);
     }
-    if (count > 0)
+    if (ok && count > 0)
         cu_buf_putc(&out, '\n');
-    const bool ok = cu_write_all(STDOUT_FILENO, out.data, out.size) == CU_COPY_OK;
-    free(out.data);
-    if (!ok)
+    if (ok && cu_write_all(STDOUT_FILENO, out.data, out.size) != CU_COPY_OK) {
         cu_fail("stdout");
+        ok = false;
+    }
+    free(text.data);
+    free(out.data);
     return ok ? 0 : 1;
 }

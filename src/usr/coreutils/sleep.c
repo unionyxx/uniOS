@@ -1,6 +1,5 @@
 #include <errno.h>
 #include <stdlib.h>
-#include <string.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -8,46 +7,47 @@
 
 static const char synopsis[] = "duration ...";
 
-// A duration in seconds: a non-negative number with an optional s, m, h or
-// d suffix.
+// A duration in seconds: a non-negative finite number with an optional s, m,
+// h or d suffix. The exclusive limit is 2^63, one past time_t's largest value.
 static bool parse_duration(const char *text, double *seconds)
 {
-    size_t length = strlen(text);
+    errno = 0;
+    char *end;
+    const double value = strtod(text, &end);
+    if (end == text || errno == ERANGE || !__builtin_isfinite(value) || value < 0.0)
+        return false;
+
     double scale = 1.0;
-    switch (length > 0 ? text[length - 1] : '\0') {
-        case 's':
-            scale = 1.0;
-            length--;
-            break;
-        case 'm':
-            scale = 60.0;
-            length--;
-            break;
-        case 'h':
-            scale = 3600.0;
-            length--;
-            break;
-        case 'd':
-            scale = 86400.0;
-            length--;
-            break;
-        default:
-            break;
+    if (*end != '\0') {
+        if (end[1] != '\0')
+            return false;
+        switch (*end) {
+            case 's':
+                break;
+            case 'm':
+                scale = 60.0;
+                break;
+            case 'h':
+                scale = 3600.0;
+                break;
+            case 'd':
+                scale = 86400.0;
+                break;
+            default:
+                return false;
+        }
     }
-    char number[32];
-    if (length == 0 || length >= sizeof(number))
+    const double scaled = value * scale;
+    if (!__builtin_isfinite(scaled) || scaled >= 0x1p63)
         return false;
-    memcpy(number, text, length);
-    number[length] = '\0';
-    double value;
-    if (!cu_parse_double(number, &value) || value < 0.0)
-        return false;
-    *seconds = value * scale;
+    *seconds = scaled;
     return true;
 }
 
 COREUTIL_COMMAND(sleep)
 {
+    while (cu_getopt(argc, argv, "", synopsis) != -1) {
+    }
     if (optind == argc)
         cu_usage(synopsis);
     double total = 0.0;
@@ -56,6 +56,8 @@ COREUTIL_COMMAND(sleep)
         if (!parse_duration(argv[i], &seconds))
             cu_bad_number("time interval", argv[i]);
         total += seconds;
+        if (!__builtin_isfinite(total) || total >= 0x1p63)
+            cu_bad_number("time interval", argv[i]);
     }
 
     struct timespec remaining;

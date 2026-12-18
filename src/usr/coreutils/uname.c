@@ -14,7 +14,7 @@ COREUTIL_COMMAND(uname)
     while ((option = cu_getopt(argc, argv, "asnrvmpo", synopsis)) != -1) {
         if (option == 'a') {
             all = true;
-            break;
+            continue;
         }
         const char *names = "snrvmpo";
         const char *found = strchr(names, option);

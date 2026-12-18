@@ -12,6 +12,9 @@ static const char k_alphabet[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrst
 
 static int decode_char(uint8_t c)
 {
+    // strchr would otherwise report NUL as the alphabet's terminator.
+    if (c == 0)
+        return -1;
     const char *found = strchr(k_alphabet, c);
     return found ? (int)(found - k_alphabet) : -1;
 }
@@ -94,64 +97,94 @@ static bool encode(int fd, size_t wrap)
 }
 
 // Decodes groups of four characters, ignoring newlines. Anything else that is
-// not in the alphabet, or padding anywhere but at the end, is invalid.
+// not in the alphabet, noncanonical trailing bits, or padding anywhere but at
+// the end is invalid. Input and output both move in chunks.
 static bool decode(int fd)
 {
+    enum
+    {
+        DECODE_INVALID = 1,
+        DECODE_READ_FAILED,
+        DECODE_WRITE_FAILED
+    };
+    uint8_t *input = cu_alloc(CU_IO_BYTES);
+    CuBuf out = {NULL, 0, 0};
     uint8_t group[4];
     size_t used = 0;
     bool saw_end = false;
-    bool ok = true;
+    int failure = 0;
     for (;;) {
-        uint8_t c;
-        const ssize_t got = read(fd, &c, 1);
+        const ssize_t got = read(fd, input, CU_IO_BYTES);
         if (got < 0) {
             if (errno == EINTR)
                 continue;
-            ok = false;
+            failure = DECODE_READ_FAILED;
             break;
         }
         if (got == 0)
             break;
-        if (c == '\n')
-            continue;
-        if (saw_end) {
-            // Anything after a padded group is invalid, padding included.
-            ok = false;
-            break;
-        }
-        group[used++] = c;
-        if (used < 4)
-            continue;
+        for (ssize_t i = 0; i < got; i++) {
+            const uint8_t c = input[i];
+            if (c == '\n')
+                continue;
+            if (saw_end) {
+                // Anything after a padded group is invalid, padding included.
+                failure = DECODE_INVALID;
+                break;
+            }
+            group[used++] = c;
+            if (used < 4)
+                continue;
 
-        const int a = decode_char(group[0]);
-        const int b = decode_char(group[1]);
-        const int c2 = group[2] == '=' ? 0 : decode_char(group[2]);
-        const int d = group[3] == '=' ? 0 : decode_char(group[3]);
-        int bytes = 3;
-        if (group[2] == '=') {
-            bytes = group[3] == '=' ? 1 : 0; // a lone '=' there is not padding
-        } else if (group[3] == '=') {
-            bytes = 2;
+            const int a = decode_char(group[0]);
+            const int b = decode_char(group[1]);
+            const int c2 = group[2] == '=' ? 0 : decode_char(group[2]);
+            const int d = group[3] == '=' ? 0 : decode_char(group[3]);
+            int bytes = 3;
+            if (group[2] == '=') {
+                // One decoded byte uses all but the low four bits of b.
+                bytes = group[3] == '=' && (b & 15) == 0 ? 1 : 0;
+            } else if (group[3] == '=') {
+                // Two decoded bytes use all but the low two bits of c2.
+                bytes = (c2 & 3) == 0 ? 2 : 0;
+            }
+            if (bytes == 0 || a < 0 || b < 0 || c2 < 0 || d < 0) {
+                failure = DECODE_INVALID;
+                break;
+            }
+            const uint32_t value = ((uint32_t)a << 18) | ((uint32_t)b << 12) | ((uint32_t)c2 << 6) | (uint32_t)d;
+            const uint8_t decoded[3] = {(uint8_t)(value >> 16), (uint8_t)(value >> 8), (uint8_t)value};
+            cu_buf_put(&out, decoded, (size_t)bytes);
+            used = 0;
+            if (bytes != 3)
+                saw_end = true;
         }
-        if (bytes == 0 || a < 0 || b < 0 || c2 < 0 || d < 0) {
-            ok = false;
+        // Preserve a valid prefix when invalid input follows it, and never
+        // confuse an output failure with malformed base64.
+        if (out.size > 0) {
+            if (cu_write_all(STDOUT_FILENO, out.data, out.size) != CU_COPY_OK) {
+                failure = DECODE_WRITE_FAILED;
+                break;
+            }
+            out.size = 0;
+        }
+        if (failure != 0)
             break;
-        }
-        const uint32_t value = ((uint32_t)a << 18) | ((uint32_t)b << 12) | ((uint32_t)c2 << 6) | (uint32_t)d;
-        uint8_t decoded[3] = {(uint8_t)(value >> 16), (uint8_t)(value >> 8), (uint8_t)value};
-        if (cu_write_all(STDOUT_FILENO, decoded, (size_t)bytes) != CU_COPY_OK) {
-            ok = false;
-            break;
-        }
-        used = 0;
-        if (bytes != 3)
-            saw_end = true;
     }
-    if (used != 0)
-        ok = false; // an incomplete group is invalid input
-    if (!ok)
+    if (failure == 0 && used != 0)
+        failure = DECODE_INVALID; // an incomplete group is invalid input
+
+    const int saved = errno;
+    free(input);
+    free(out.data);
+    errno = saved;
+    if (failure == DECODE_READ_FAILED)
+        cu_fail("input");
+    else if (failure == DECODE_WRITE_FAILED)
+        cu_fail("stdout");
+    else if (failure == DECODE_INVALID)
         cu_error("invalid input");
-    return ok;
+    return failure == 0;
 }
 
 COREUTIL_COMMAND(base64)
@@ -173,7 +206,8 @@ COREUTIL_COMMAND(base64)
     const int count = argc - optind;
     int status = 0;
     if (count == 0) {
-        status = decode_input ? decode(STDIN_FILENO) : encode(STDIN_FILENO, wrap) ? 0 : 1;
+        const bool ok = decode_input ? decode(STDIN_FILENO) : encode(STDIN_FILENO, wrap);
+        status = ok ? 0 : 1;
     }
     for (int i = optind; i < argc; i++) {
         const bool standard_input = strcmp(argv[i], "-") == 0;

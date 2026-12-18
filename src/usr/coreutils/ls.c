@@ -27,8 +27,8 @@ typedef struct
 
 typedef struct
 {
-    char name[256];
-    char link_target[256];
+    char *name;
+    char *link_target;
     struct stat info;
 } LsEntry;
 
@@ -42,10 +42,51 @@ typedef struct
 
 static LsOptions g_options;
 
-static void read_link_target(const char *path, char target[256])
+static char *copy_text(const char *text)
 {
-    const ssize_t length = readlink(path, target, 255);
-    target[length > 0 ? length : 0] = '\0';
+    const size_t size = strlen(text) + 1;
+    char *copy = cu_alloc(size);
+    memcpy(copy, text, size);
+    return copy;
+}
+
+static char *read_link_target(const char *path)
+{
+    size_t capacity = 256;
+    for (;;) {
+        char *target = cu_alloc(capacity + 1);
+        const ssize_t length = readlink(path, target, capacity);
+        if (length < 0) {
+            const int saved = errno;
+            free(target);
+            errno = saved;
+            return NULL;
+        }
+        if ((size_t)length < capacity) {
+            target[length] = '\0';
+            return target;
+        }
+        free(target);
+        if (capacity > (SIZE_MAX - 1) / 2) {
+            errno = ENAMETOOLONG;
+            return NULL;
+        }
+        capacity *= 2;
+    }
+}
+
+static void release_entry(LsEntry *entry)
+{
+    free(entry->name);
+    free(entry->link_target);
+}
+
+static void entries_destroy(LsEntries *entries)
+{
+    for (size_t i = 0; i < entries->count; i++)
+        release_entry(&entries->items[i]);
+    free(entries->items);
+    free(entries->out.data);
 }
 
 static int operand_stat(const char *path, struct stat *info)
@@ -86,7 +127,7 @@ static void mode_text(mode_t mode, char text[11])
     text[10] = '\0';
 }
 
-static void append_name(LsEntries *entries, const char *name, const char *full_path, const struct stat *info)
+static bool append_name(LsEntries *entries, const char *name, const char *full_path, const struct stat *info)
 {
     if (entries->count == entries->capacity) {
         const size_t capacity = entries->capacity ? entries->capacity * 2 : 32;
@@ -102,12 +143,19 @@ static void append_name(LsEntries *entries, const char *name, const char *full_p
         entries->items = grown;
         entries->capacity = capacity;
     }
-    LsEntry *entry = &entries->items[entries->count++];
-    strlcpy(entry->name, name, sizeof(entry->name));
-    entry->link_target[0] = '\0';
-    if (S_ISLNK(info->st_mode))
-        read_link_target(full_path, entry->link_target);
-    entry->info = *info;
+    LsEntry entry = {copy_text(name), NULL, *info};
+    if (g_options.long_format && S_ISLNK(info->st_mode)) {
+        entry.link_target = read_link_target(full_path);
+        if (!entry.link_target) {
+            const int saved = errno;
+            release_entry(&entry);
+            errno = saved;
+            cu_fail(full_path);
+            return false;
+        }
+    }
+    entries->items[entries->count++] = entry;
+    return true;
 }
 
 static int entry_compare(const void *a, const void *b)
@@ -121,6 +169,8 @@ static int entry_compare(const void *a, const void *b)
     } else if (g_options.by_time) {
         if (left->info.st_mtime != right->info.st_mtime)
             result = left->info.st_mtime > right->info.st_mtime ? -1 : 1;
+        else if (left->info.st_mtim.tv_nsec != right->info.st_mtim.tv_nsec)
+            result = left->info.st_mtim.tv_nsec > right->info.st_mtim.tv_nsec ? -1 : 1;
     }
     if (result == 0)
         result = strcmp(left->name, right->name);
@@ -198,13 +248,9 @@ static bool list_file(const char *path, LsEntries *entries)
         cu_fail(path);
         return false;
     }
-    LsEntry entry;
-    strlcpy(entry.name, path, sizeof(entry.name));
-    entry.link_target[0] = '\0';
-    if (S_ISLNK(info.st_mode))
-        read_link_target(path, entry.link_target);
-    entry.info = info;
-    append_entry(entries, &entry);
+    if (!append_name(entries, path, path, &info))
+        return false;
+    append_entry(entries, &entries->items[entries->count - 1]);
     return true;
 }
 
@@ -218,11 +264,15 @@ static bool list_directory(const char *path, LsEntries *entries)
     bool ok = true;
     if (g_options.all) {
         struct stat info;
-        if (stat(path, &info) == 0)
-            append_name(entries, ".", path, &info);
+        if (stat(path, &info) == 0 && !append_name(entries, ".", path, &info))
+            ok = false;
         char parent[CU_PATH_MAX];
-        if (cu_path_join(parent, sizeof(parent), path, "..") && stat(parent, &info) == 0)
-            append_name(entries, "..", parent, &info);
+        if (!cu_path_join(parent, sizeof(parent), path, "..")) {
+            cu_fail(path);
+            ok = false;
+        } else if (stat(parent, &info) == 0 && !append_name(entries, "..", parent, &info)) {
+            ok = false;
+        }
     }
     for (;;) {
         errno = 0;
@@ -252,7 +302,8 @@ static bool list_directory(const char *path, LsEntries *entries)
             ok = false;
             continue;
         }
-        append_name(entries, entry->d_name, full, &info);
+        if (!append_name(entries, entry->d_name, full, &info))
+            ok = false;
     }
     if (closedir(dir) != 0) {
         cu_fail(path);
@@ -305,18 +356,17 @@ COREUTIL_COMMAND(ls)
         const bool ok = g_options.directory_only ? list_file(".", &entries) : list_directory(".", &entries);
         if (cu_write_all(STDOUT_FILENO, entries.out.data, entries.out.size) != CU_COPY_OK) {
             cu_fail("stdout");
-            free(entries.out.data);
-            free(entries.items);
+            entries_destroy(&entries);
             return 1;
         }
-        free(entries.out.data);
-        free(entries.items);
+        entries_destroy(&entries);
         return ok ? 0 : 1;
     }
 
     int status = 0;
     bool wrote = false;
     const int operands = argc - optind;
+    LsEntries files = {0};
     for (int i = optind; i < argc; i++) {
         struct stat info;
         if (operand_stat(argv[i], &info) != 0) {
@@ -324,19 +374,20 @@ COREUTIL_COMMAND(ls)
             status = 1;
             continue;
         }
-        if (S_ISDIR(info.st_mode) && !g_options.directory_only)
-            continue;
-        LsEntries entries = {0};
-        if (!list_file(argv[i], &entries))
+        if ((!S_ISDIR(info.st_mode) || g_options.directory_only) && !append_name(&files, argv[i], argv[i], &info))
             status = 1;
-        if (cu_write_all(STDOUT_FILENO, entries.out.data, entries.out.size) != CU_COPY_OK) {
-            cu_fail("stdout");
-            status = 1;
-        }
-        wrote = wrote || entries.out.size != 0;
-        free(entries.out.data);
-        free(entries.items);
     }
+    if (files.count > 1)
+        qsort(files.items, files.count, sizeof(*files.items), entry_compare);
+    for (size_t i = 0; i < files.count; i++)
+        append_entry(&files, &files.items[i]);
+    if (cu_write_all(STDOUT_FILENO, files.out.data, files.out.size) != CU_COPY_OK) {
+        cu_fail("stdout");
+        status = 1;
+    }
+    wrote = files.out.size != 0;
+    entries_destroy(&files);
+
     for (int i = optind; i < argc; i++) {
         struct stat info;
         if (operand_stat(argv[i], &info) != 0 || !S_ISDIR(info.st_mode) || g_options.directory_only)
@@ -363,8 +414,7 @@ COREUTIL_COMMAND(ls)
             status = 1;
         }
         wrote = wrote || entries.out.size != 0 || operands > 1;
-        free(entries.out.data);
-        free(entries.items);
+        entries_destroy(&entries);
     }
     return status;
 }

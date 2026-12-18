@@ -8,6 +8,8 @@ static const char synopsis[] = "string [suffix]";
 
 COREUTIL_COMMAND(basename)
 {
+    while (cu_getopt(argc, argv, "", synopsis) != -1) {
+    }
     const int operands = argc - optind;
     if (operands < 1 || operands > 2)
         cu_usage(synopsis);

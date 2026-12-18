@@ -144,24 +144,45 @@ bool cu_view_file(int fd, size_t size, CuView *view)
     view->size = 0;
     view->mapped = false;
     view->heap = NULL;
-    if (size == 0)
+
+    // A view is the unread suffix, not the whole file. This matters for stdin,
+    // whose inherited offset may be nonzero and which can occur more than once
+    // in a command's operand list.
+    const off_t start = lseek(fd, 0, SEEK_CUR);
+    if (start < 0)
+        return false;
+    if ((uint64_t)start > (uint64_t)size)
+        return true; // a read at this offset would immediately return EOF
+    if (size > (uint64_t)INT64_MAX) {
+        errno = EOVERFLOW;
+        return false;
+    }
+    const size_t remaining = size - (size_t)start;
+    if (remaining == 0)
         return true;
 
-    void *mapping = mmap(NULL, size, PROT_READ, MAP_PRIVATE, fd, 0);
+    void *mapping = mmap(NULL, remaining, PROT_READ, MAP_PRIVATE, fd, start);
     if (mapping != MAP_FAILED) {
+        if (lseek(fd, start + (off_t)remaining, SEEK_SET) < 0) {
+            const int saved = errno;
+            munmap(mapping, remaining);
+            errno = saved;
+            return false;
+        }
         view->data = mapping;
-        view->size = size;
+        view->size = remaining;
         view->mapped = true;
         return true;
     }
 
-    // Not mappable, or no room for a mapping: fall back to a heap copy.
-    uint8_t *heap = malloc(size);
+    // Not mappable (including an unaligned inherited offset), or no room for
+    // a mapping: fall back to a heap copy of the unread suffix.
+    uint8_t *heap = malloc(remaining);
     if (!heap)
         return false; // ENOMEM from malloc
     size_t done = 0;
-    while (done < size) {
-        const ssize_t got = pread(fd, heap + done, size - done, (off_t)done);
+    while (done < remaining) {
+        const ssize_t got = pread(fd, heap + done, remaining - done, start + (off_t)done);
         if (got < 0) {
             if (errno == EINTR)
                 continue;
@@ -173,6 +194,12 @@ bool cu_view_file(int fd, size_t size, CuView *view)
         if (got == 0)
             break; // the file shrank: expose what is there
         done += (size_t)got;
+    }
+    if (lseek(fd, start + (off_t)done, SEEK_SET) < 0) {
+        const int saved = errno;
+        free(heap);
+        errno = saved;
+        return false;
     }
     view->data = heap;
     view->size = done;
@@ -245,16 +272,124 @@ CuCopyResult cu_copy(int out, int in)
                 const size_t remaining = view.size - offset;
                 result = cu_write_all(out, view.data + offset, remaining < CU_IO_BYTES ? remaining : CU_IO_BYTES);
             }
-            const off_t end = (off_t)view.size;
             cu_view_release(&view);
-            // Leave the descriptor where a read loop would have put it.
-            lseek(in, end, SEEK_SET);
+            // cu_view_file consumed the suffix, just as a read loop would.
             return result;
         }
         // No view (unsupported mapping, no memory, a shrunken file): a read
         // loop reports the same content, or the same read error.
     }
     return cu_stream(out, in);
+}
+
+void cu_lines_init(CuLines *reader, int fd)
+{
+    reader->fd = fd;
+    reader->chunk = cu_alloc(CU_IO_BYTES);
+    reader->offset = 0;
+    reader->used = 0;
+}
+
+int cu_lines_next(CuLines *reader, CuBuf *line, bool *newline)
+{
+    line->size = 0;
+    if (!line->data) {
+        line->data = cu_alloc(1);
+        line->capacity = 1;
+    }
+    *newline = false;
+    for (;;) {
+        if (reader->offset == reader->used) {
+            const ssize_t got = read(reader->fd, reader->chunk, CU_IO_BYTES);
+            if (got < 0) {
+                if (errno == EINTR)
+                    continue;
+                return -1;
+            }
+            if (got == 0)
+                return line->size > 0 ? 1 : 0;
+            reader->offset = 0;
+            reader->used = (size_t)got;
+        }
+        const uint8_t *next = reader->chunk + reader->offset;
+        const size_t left = reader->used - reader->offset;
+        const uint8_t *found = memchr(next, '\n', left);
+        const size_t size = found ? (size_t)(found - next) : left;
+        cu_buf_put(line, next, size);
+        reader->offset += size;
+        if (found) {
+            reader->offset++;
+            *newline = true;
+            return 1;
+        }
+    }
+}
+
+void cu_lines_destroy(CuLines *reader)
+{
+    free(reader->chunk);
+    reader->chunk = NULL;
+}
+
+void cu_out_init(CuOut *out, int fd)
+{
+    out->fd = fd;
+    out->data = cu_alloc(CU_IO_BYTES);
+    out->used = 0;
+}
+
+bool cu_out_flush(CuOut *out)
+{
+    if (cu_write_all(out->fd, out->data, out->used) != CU_COPY_OK)
+        return false;
+    out->used = 0;
+    return true;
+}
+
+bool cu_out_write(CuOut *out, const void *data, size_t size)
+{
+    if (size == 0)
+        return true;
+    if (size >= CU_IO_BYTES) {
+        return cu_out_flush(out) && cu_write_all(out->fd, data, size) == CU_COPY_OK;
+    }
+    if (size > CU_IO_BYTES - out->used && !cu_out_flush(out))
+        return false;
+    memcpy(out->data + out->used, data, size);
+    out->used += size;
+    return true;
+}
+
+bool cu_out_putc(CuOut *out, int c)
+{
+    return cu_out_write(out, &(uint8_t){(uint8_t)c}, 1);
+}
+
+bool cu_out_puts(CuOut *out, const char *text)
+{
+    return cu_out_write(out, text, strlen(text));
+}
+
+bool cu_out_u64(CuOut *out, uint64_t value)
+{
+    char digits[20];
+    size_t used = 0;
+    do {
+        digits[used++] = (char)('0' + value % 10);
+        value /= 10;
+    } while (value);
+    for (size_t i = used; i > 0; i--) {
+        if (!cu_out_putc(out, digits[i - 1]))
+            return false;
+    }
+    return true;
+}
+
+void cu_out_destroy(CuOut *out)
+{
+    free(out->data);
+    out->data = NULL;
+    out->used = 0;
 }
 
 // ---- numbers ----------------------------------------------------------------

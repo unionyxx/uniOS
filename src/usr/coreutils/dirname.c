@@ -37,6 +37,8 @@ static void put_dirname(CuBuf *out, const char *string)
 
 COREUTIL_COMMAND(dirname)
 {
+    while (cu_getopt(argc, argv, "", synopsis) != -1) {
+    }
     if (optind == argc)
         cu_usage(synopsis);
     CuBuf out = {NULL, 0, 0};

@@ -54,7 +54,8 @@ COREUTIL_COMMAND(tee)
                 continue;
             if (cu_write_all(fds[i], buffer, (size_t)got) != CU_COPY_OK) {
                 cu_fail(argv[optind + i]);
-                close(fds[i]);
+                if (close(fds[i]) != 0)
+                    cu_fail(argv[optind + i]);
                 fds[i] = -1;
                 status = 1;
             }
@@ -62,8 +63,10 @@ COREUTIL_COMMAND(tee)
     }
 
     for (int i = 0; i < count; i++) {
-        if (fds[i] >= 0)
-            close(fds[i]);
+        if (fds[i] >= 0 && close(fds[i]) != 0) {
+            cu_fail(argv[optind + i]);
+            status = 1;
+        }
     }
     free(buffer);
     free(fds);

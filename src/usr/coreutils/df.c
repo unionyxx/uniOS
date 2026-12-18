@@ -8,6 +8,34 @@
 
 static const char synopsis[] = "[-kP] [file ...]";
 
+// ceil(used * 100 / total), using binary double-and-add so neither the
+// multiplication nor the intermediate remainder can overflow.
+static uint64_t capacity_percent(uint64_t used, uint64_t total)
+{
+    if (total == 0)
+        return 0;
+    uint64_t quotient = 0;
+    uint64_t remainder = 0;
+    for (unsigned bit = 1u << 6; bit != 0; bit >>= 1) {
+        if (remainder >= total - remainder) {
+            remainder -= total - remainder;
+            quotient = quotient * 2 + 1;
+        } else {
+            remainder += remainder;
+            quotient *= 2;
+        }
+        if ((100u & bit) != 0) {
+            if (remainder >= total - used) {
+                remainder -= total - used;
+                quotient++;
+            } else {
+                remainder += used;
+            }
+        }
+    }
+    return quotient + (remainder != 0 ? 1u : 0u);
+}
+
 static uint64_t scale_blocks(uint64_t count, uint64_t block_size, bool round_up)
 {
     if (count != 0 && block_size > UINT64_MAX / count)
@@ -18,20 +46,26 @@ static uint64_t scale_blocks(uint64_t count, uint64_t block_size, bool round_up)
 
 static void print_row(CuBuf *out, const char *source, const char *mount, const struct statfs *stats)
 {
-    const uint64_t block_size = stats->f_frsize != 0 ? stats->f_frsize : (uint64_t)stats->f_bsize;
+    const uint64_t block_size = stats->f_frsize != 0 ? (uint64_t)stats->f_frsize : (uint64_t)stats->f_bsize;
     const uint64_t available_blocks = stats->f_bavail < stats->f_blocks ? stats->f_bavail : stats->f_blocks;
     const uint64_t used_blocks = stats->f_blocks - available_blocks;
     const uint64_t total = scale_blocks(stats->f_blocks, block_size, true);
     const uint64_t used = scale_blocks(used_blocks, block_size, true);
     const uint64_t available = scale_blocks(available_blocks, block_size, false);
-    const uint64_t capacity = stats->f_blocks == 0 ? 0 : (used_blocks * 100 + stats->f_blocks - 1) / stats->f_blocks;
+    const uint64_t capacity = capacity_percent(used_blocks, stats->f_blocks);
 
-    char line[512];
-    const int length =
-        snprintf(line, sizeof(line), "%-16s %12llu %12llu %12llu %4llu%% %s\n", source, (unsigned long long)total,
-                 (unsigned long long)used, (unsigned long long)available, (unsigned long long)capacity, mount);
-    if (length > 0)
-        cu_buf_put(out, line, (size_t)length < sizeof(line) ? (size_t)length : sizeof(line));
+    const char *format = "%-16s %12llu %12llu %12llu %4llu%% %s\n";
+    const int length = snprintf(NULL, 0, format, source, (unsigned long long)total, (unsigned long long)used,
+                                (unsigned long long)available, (unsigned long long)capacity, mount);
+    if (length < 0) {
+        cu_error("output too large");
+        exit(1);
+    }
+    char *line = cu_alloc((size_t)length + 1);
+    snprintf(line, (size_t)length + 1, format, source, (unsigned long long)total, (unsigned long long)used,
+             (unsigned long long)available, (unsigned long long)capacity, mount);
+    cu_buf_put(out, line, (size_t)length);
+    free(line);
 }
 
 static bool print_path(CuBuf *out, const char *path, const char *source, const char *mount)
@@ -51,10 +85,13 @@ static void source_for(const char *path, const struct VolumeInfo *volumes, int c
     size_t best = 0;
     *source = *mount = path;
     for (int i = 0; i < count; i++) {
-        const size_t length = strlen(volumes[i].mount_path);
-        if (length < best || strncmp(path, volumes[i].mount_path, length) != 0)
+        char normalized_mount[CU_PATH_MAX];
+        if (!cu_path_normalize(normalized_mount, sizeof(normalized_mount), volumes[i].mount_path))
             continue;
-        if (path[length] != '\0' && path[length] != '/' && !(length == 1 && volumes[i].mount_path[0] == '/'))
+        const size_t length = strlen(normalized_mount);
+        if (length < best || strncmp(path, normalized_mount, length) != 0)
+            continue;
+        if (path[length] != '\0' && path[length] != '/' && !(length == 1 && normalized_mount[0] == '/'))
             continue;
         best = length;
         *source = volumes[i].source_device;
@@ -86,9 +123,15 @@ COREUTIL_COMMAND(df)
         }
     } else {
         for (int i = optind; i < argc; i++) {
+            char normalized[CU_PATH_MAX];
+            if (!cu_path_normalize(normalized, sizeof(normalized), argv[i])) {
+                cu_fail(argv[i]);
+                status = 1;
+                continue;
+            }
             const char *source;
             const char *mount;
-            source_for(argv[i], volumes, count, &source, &mount);
+            source_for(normalized, volumes, count, &source, &mount);
             if (!print_path(&out, argv[i], source, mount))
                 status = 1;
         }

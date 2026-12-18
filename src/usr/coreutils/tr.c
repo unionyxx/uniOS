@@ -198,30 +198,28 @@ static bool parse_set(const char *text, Set *set, bool second)
     return true;
 }
 
-// Translates one character by position, padding SET2 with its last character.
-static int map_char(const Set *from, const Set *to, bool complement, int c)
+// Precomputes positional translation, including padding SET2 with its last
+// character. Complemented sets map in ascending byte order.
+static void build_map(uint8_t map[256], const Set *from, const Set *to, bool complement)
 {
-    if (!complement) {
-        if (!from->member[c])
-            return c;
-        for (size_t i = 0; i < from->count; i++) {
-            if (from->order[i] == c)
-                return i < to->count ? to->order[i] : to->order[to->count - 1];
-        }
-        return c;
-    }
-    if (!from->member[c])
-        return c;
-    size_t index = 0;
-    for (int i = 0; i < c; i++) {
-        if (from->member[i])
+    for (int c = 0; c < 256; c++)
+        map[c] = (uint8_t)c;
+    if (complement) {
+        size_t index = 0;
+        for (int c = 0; c < 256; c++) {
+            if (!from->member[c])
+                continue;
+            map[c] = to->order[index < to->count ? index : to->count - 1];
             index++;
+        }
+        return;
     }
-    return index < to->count ? to->order[index] : to->order[to->count - 1];
+    for (size_t i = 0; i < from->count; i++)
+        map[from->order[i]] = to->order[i < to->count ? i : to->count - 1];
 }
 
-static bool translate(int fd, bool complement, bool delete_chars, bool squeeze, const Set *from, const Set *to,
-                      const Set *squeeze_set)
+static bool translate(int fd, bool translate_chars, bool delete_chars, bool squeeze, const Set *from,
+                      const uint8_t map[256], const Set *squeeze_set)
 {
     uint8_t *input = cu_alloc(CU_IO_BYTES);
     CuBuf out = {NULL, 0, 0};
@@ -241,9 +239,7 @@ static bool translate(int fd, bool complement, bool delete_chars, bool squeeze, 
             const int c = input[i];
             if (delete_chars && from->member[c])
                 continue;
-            int mapped = c;
-            if (!delete_chars && from->member[c] && to->count > 0)
-                mapped = map_char(from, to, complement, c);
+            const int mapped = translate_chars ? map[c] : c;
             if (squeeze && squeeze_set->member[mapped] && mapped == previous)
                 continue;
             cu_buf_putc(&out, mapped);
@@ -311,6 +307,17 @@ COREUTIL_COMMAND(tr)
             return 2;
         }
     }
+    const bool translate_chars = has_second && !delete_chars;
+    bool effective_from_empty = true;
+    for (int c = 0; c < 256; c++)
+        effective_from_empty = effective_from_empty && !from.member[c];
+    if (translate_chars && !effective_from_empty && to.count == 0) {
+        cu_error("SET2 cannot be empty when translation is required");
+        return 2;
+    }
+    uint8_t map[256];
+    if (translate_chars)
+        build_map(map, &from, &to, complement);
     const Set *squeeze_set = has_second ? &to : &from;
-    return translate(STDIN_FILENO, complement, delete_chars, squeeze, &from, &to, squeeze_set) ? 0 : 1;
+    return translate(STDIN_FILENO, translate_chars, delete_chars, squeeze, &from, map, squeeze_set) ? 0 : 1;
 }

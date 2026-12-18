@@ -7,8 +7,6 @@
 
 #include "coreutils.h"
 
-static const char synopsis[] = "[!] [operand ...]";
-
 // A test is a boolean, or a usage error when its shape is invalid.
 typedef struct
 {
@@ -121,11 +119,17 @@ static bool test_binary(TestParser *p)
     struct stat first;
     struct stat second;
     if (strcmp(op, "-nt") == 0 || strcmp(op, "-ot") == 0) {
+        const bool newer = strcmp(op, "-nt") == 0;
         const bool have_first = stat(left, &first) == 0;
         const bool have_second = stat(right, &second) == 0;
-        if (!have_first || !have_second)
-            return false;
-        return strcmp(op, "-nt") == 0 ? first.st_mtime > second.st_mtime : first.st_mtime < second.st_mtime;
+        if (!have_first || !have_second) {
+            // An existing file is newer than a missing one; a missing file is
+            // older than an existing one. Two missing files are unordered.
+            return newer ? have_first && !have_second : !have_first && have_second;
+        }
+        if (first.st_mtime != second.st_mtime)
+            return newer ? first.st_mtime > second.st_mtime : first.st_mtime < second.st_mtime;
+        return newer ? first.st_mtim.tv_nsec > second.st_mtim.tv_nsec : first.st_mtim.tv_nsec < second.st_mtim.tv_nsec;
     }
     if (strcmp(op, "-ef") == 0) {
         return stat(left, &first) == 0 && stat(right, &second) == 0 && first.st_dev == second.st_dev &&
@@ -221,6 +225,18 @@ static bool test_or(TestParser *p)
     return value;
 }
 
+// The two-argument grammar is negation of a string, or one unary primary.
+static bool test_two_arguments(char **args, bool *value)
+{
+    if (strcmp(args[0], "!") == 0) {
+        *value = args[1][0] == '\0';
+        return true;
+    }
+    TestParser p = {2, args, 0, false};
+    *value = test_unary(&p);
+    return !p.usage_error && p.index == 2;
+}
+
 COREUTIL_COMMAND(test)
 {
     // Invoked as "test" or as "["; the latter must end with a closing bracket.
@@ -235,30 +251,27 @@ COREUTIL_COMMAND(test)
     const int count = end - optind;
     char **args = argv + optind;
     if (count == 1) {
-        if (args[0][0] == '-' && args[0][1] != '\0') {
-            cu_error("unary operator expected: %s", args[0]);
-            return 2;
-        }
+        // With one argument there are no operators: every nonempty string,
+        // including "-n" and "!", is true.
         return args[0][0] == '\0' ? 1 : 0;
     }
     if (count == 2) {
-        if (strcmp(args[0], "!") == 0)
-            return args[1][0] == '\0' ? 0 : 1;
-        TestParser p = {2, args, 0, false};
-        const bool value = test_unary(&p);
-        return !p.usage_error && p.index == count ? (value ? 0 : 1) : 2;
+        bool value;
+        return test_two_arguments(args, &value) ? (value ? 0 : 1) : 2;
     }
     if (count == 3) {
-        if (strcmp(args[0], "!") == 0) {
-            TestParser p = {3, args, 1, false};
-            const bool value = test_unary(&p);
-            return !p.usage_error && p.index == count ? (!value ? 0 : 1) : 2;
-        }
+        // Binary recognition takes precedence over a leading '!'.
         if (test_is_binary(args[1])) {
             TestParser p = {3, args, 0, false};
             const bool value = test_binary(&p);
             return p.usage_error ? 2 : (value ? 0 : 1);
         }
+        if (strcmp(args[0], "!") == 0) {
+            bool value;
+            return test_two_arguments(args + 1, &value) ? (!value ? 0 : 1) : 2;
+        }
+        if (strcmp(args[0], "(") == 0 && strcmp(args[2], ")") == 0)
+            return args[1][0] == '\0' ? 1 : 0;
         cu_error("binary operator expected: %s", args[1]);
         return 2;
     }
