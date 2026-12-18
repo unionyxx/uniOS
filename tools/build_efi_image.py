@@ -434,7 +434,9 @@ def compute_fat32_sectors_per_fat(total_sectors: int, sectors_per_cluster: int) 
 
 
 def choose_fat32_layout(total_sectors: int) -> tuple[int, int, int]:
-    for sectors_per_cluster in (1, 2, 4, 8, 16, 32, 64):
+    # Prefer efficient 4 KiB clusters, falling back only when the FAT32
+    # cluster-count floor requires smaller allocations on small volumes.
+    for sectors_per_cluster in (8, 4, 2, 1):
         sectors_per_fat, cluster_count = compute_fat32_sectors_per_fat(total_sectors, sectors_per_cluster)
         if cluster_count >= MIN_FAT32_CLUSTERS:
             return sectors_per_cluster, sectors_per_fat, cluster_count
